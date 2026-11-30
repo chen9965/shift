@@ -25,7 +25,7 @@
 | git | ≥ 2.30 | `git --version` |
 | 一个 harness | claude / codex / aider / gemini 任一在 PATH | `which claude` |
 | npm 账号 | **已开 2FA** | `npm whoami` |
-| GitHub repo | `shift-run/shift`，public，MIT | — |
+| GitHub repo | `chen9965/shift`，public，MIT | — |
 
 ### 1.1 npm 包名（这个坑必须先知道）
 
@@ -771,7 +771,7 @@ gemini: bin gemini, args ["-p",prompt,"--approval-mode","yolo"]
 package.json 最终确认：
 name "@shift-run/cli"，bin {"shift":"./dist/cli.js"}，
 files ["dist","README.md","LICENSE"]，dependencies {}，
-repository/homepage/bugs 指向 github.com/shift-run/shift
+repository/homepage/bugs 指向 github.com/chen9965/shift
 
 跑 npm pack --dry-run 检查：只能有 dist/README/LICENSE/package.json，
 不能有 .shift/src/docs/experiments

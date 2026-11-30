@@ -42,7 +42,7 @@ npm publish --access public
 
 ### ④ 建一个空的 GitHub repo
 
-`shift-run/shift`，public，MIT，**description 先写**：
+`chen9965/shift`，public，MIT，**description 先写**：
 
 ```
 Hire agents, not sessions.

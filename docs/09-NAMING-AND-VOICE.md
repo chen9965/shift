@@ -165,7 +165,7 @@ delight               magical               state-of-the-art
 | 平台 | 建议 | 备注 |
 |---|---|---|
 | GitHub org | `shift-run` | 已实测可用 |
-| GitHub repo | `shift-run/shift` | 组织名和仓库名重复是标准做法（如 `astral-sh/uv`） |
+| GitHub repo | `chen9965/shift` | 组织名和仓库名重复是标准做法（如 `astral-sh/uv`） |
 | npm | `shift` | 若被占，用 `@shift-run/cli` |
 | 域名 | `shift.dev` | 若被占，退 `shift.run` / `getshift.dev` |
 | X / Twitter | `@shift_dev` | 若被占，退 `@shiftrun` |

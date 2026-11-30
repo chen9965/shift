@@ -7,10 +7,10 @@
 <p align="center">Give coding agents a shift, close your laptop, wake up to merged work.</p>
 
 <p align="center">
-  <a href="https://github.com/shift-run/shift/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/shift-run/shift?style=flat-square&color=F5A524"></a>
-  <a href="https://github.com/shift-run/shift/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/shift-run/shift/total?style=flat-square&color=F5A524"></a>
-  <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/shift-run/shift?style=flat-square&color=22C55E"></a>
-  <a href="https://github.com/shift-run/shift"><img alt="Stars" src="https://img.shields.io/github/stars/shift-run/shift?style=flat-square&color=22C55E"></a>
+  <a href="https://github.com/chen9965/shift/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/chen9965/shift?style=flat-square&color=F5A524"></a>
+  <a href="https://github.com/chen9965/shift/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/chen9965/shift/total?style=flat-square&color=F5A524"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/chen9965/shift?style=flat-square&color=22C55E"></a>
+  <a href="https://github.com/chen9965/shift"><img alt="Stars" src="https://img.shields.io/github/stars/chen9965/shift?style=flat-square&color=22C55E"></a>
 </p>
 
 ```bash

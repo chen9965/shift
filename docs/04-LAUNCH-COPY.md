@@ -225,13 +225,13 @@ MIT. Zero runtime deps.
 
 ```
 Repo, MIT, TypeScript, zero runtime deps:
-github.com/shift-run/shift
+github.com/chen9965/shift
 
 Works with claude / codex / aider / gemini — whatever you already pay for.
 
 If you've ever run 5 terminals and lost track: start with 4 workers tonight, not 8.
 
-github.com/shift-run/shift
+github.com/chen9965/shift
 ```
 
 > 权重 257（实测）。**全 thread 唯一出现 URL 的一条，而且出现两次**——第 10 条已经不需要担心外链降权了，因为流量已经走完 9 条。
@@ -247,7 +247,7 @@ We gave 8 coding agents 240 night shifts in 30 nights — one repo, 8 concurrenc
 
 Merge rate rises until hour 3.5. After that it drops below revert rate and stays below.
 
-The curve, the config, and the tool: github.com/shift-run/shift
+The curve, the config, and the tool: github.com/chen9965/shift
 ```
 
 > 权重 241（实测）。
@@ -387,7 +387,7 @@ worktree 是 git 自带的，零安装。
 
 MIT，零依赖，支持 claude / codex / aider / gemini。
 
-github.com/shift-run/shift
+github.com/chen9965/shift
 
 第一次别上 8 个，上 4 个。
 ```
@@ -1122,7 +1122,7 @@ harness 都在给自己造子 agent，没人做一个跨会话的调度层。
   本地 workaround。这个平衡点我到现在没找到，现在是一个 flag 加一个猜
 - 16 并发我做到的不是"修好",是"默认拒绝调度"
 
-repo 在 github.com/shift-run/shift，experiments/ 目录里是 30 天的原始 JSONL、
+repo 在 github.com/chen9965/shift，experiments/ 目录里是 30 天的原始 JSONL、
 每晚的配置、分析脚本。文案里任何一个数字都能在那找到出处，找不到的别信。
 
 欢迎各位厉评，尤其是切分器那块，我知道它现在很脆。
@@ -1522,7 +1522,7 @@ in the repo.
 Either way — happy to send the raw JSONL if it's useful for something you're writing.
 
 {your_name}
-github.com/shift-run/shift
+github.com/chen9965/shift
 ```
 
 > 143 词。
