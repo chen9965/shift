@@ -1,0 +1,46 @@
+{
+  "name": "@shift-run/cli",
+  "version": "0.1.0",
+  "description": "Hire agents, not sessions. Give coding agents a shift, close your laptop, wake up to merged work.",
+  "keywords": [
+    "ai",
+    "agents",
+    "coding-agent",
+    "claude-code",
+    "codex",
+    "aider",
+    "orchestration",
+    "git-worktree",
+    "parallel"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "shift": "./dist/cli.js"
+  },
+  "main": "./dist/cli.js",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.17"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "watch": "tsc -p tsconfig.json --watch",
+    "dev": "node --enable-source-maps dist/cli.js",
+    "prepublishOnly": "npm run build",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.10",
+    "typescript": "^5.5.3"
+  },
+  "dependencies": {},
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shift-run/shift.git"
+  }
+}

@@ -1,0 +1,32 @@
+node_modules/
+dist/
+*.log
+
+# shift runtime state (never commit)
+.shift/
+.shift-worktrees/
+
+# assets 中间产物不进 git（原始素材 / 抽帧）
+# 注意：assets/out/ 必须提交 —— README 直接引用 assets/out/demo.gif 与 assets/logo.svg
+assets/raw/
+assets/frames/
+marketing/facts/*.db
+marketing/facts/*.db-journal
+marketing/.cache/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# env
+.env
+.env.*
+!.env.example
+
+# ── 调研中间产物（绝不进仓库：含他人完整 README，有版权问题）──
+docs/_raw/
+.research/
+.cache/
+
+# ── 竞品抓取缓存 ──
+*.readme-cache.md
