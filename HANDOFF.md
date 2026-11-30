@@ -151,6 +151,7 @@ D+180  = 10k 的中位落点
 | `docs/15-FIELD-NOTES.md` | **所有实测过的事实都在这**，写代码/发布/被质疑时先查这里 |
 | `docs/16-THE-CAST.md` | **对 openclaw 的正面复刻**：把 worker 做成角色、把 8 小时做成可围观的过程 |
 | `docs/17-MARKET-SURVEY.md` | **实测市场调研**（GitHub/HN API 实抓）：openclaw 395k、并行市场分层、6 句用户原话、定位终版 |
+| `docs/18-MARKET-SURVEY-II.md` | **热度机制 + 履历价值调研**：人格订阅模式、角色市场验证通过、简历信号三元组 |
 | `docs/REFERENCE-IMPL.md` | 想知道某些设计决策为什么这么定，以及 7 处**已被证明是错的**做法 |
 | `SECURITY.md` | **上线前必读**。列清了 5 个已知攻击面，包括 `.git/hooks` 那条防不住的 |
 | `CONTRIBUTING.md` | 什么 PR 会被拒、为什么拒。第一条就是"不加运行时依赖" |

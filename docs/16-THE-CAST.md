@@ -189,6 +189,42 @@ SHIFT REPORT · NIGHT 12
 
 ---
 
+## 六.5 角色市场（2026-12-01 决策升级：每个角色 = 一个名人）
+
+> **产品决策定稿**：shift 的每个 worker 角色绑定一位真实专家的工作方式（该专家公开的 skills / CLAUDE.md / instincts 档案）。
+
+### 市场依据（docs/18-MARKET-SURVEY-II.md §5 实测）
+
+- 2026 年 star 增速最快的品类是「人格分身仓库」：mattpocock/skills 336k、karpathy-skills 237k、gstack 143k
+- **star 语义已从「工具订阅」变成「人格订阅」** —— 人们 star 的是"变成他"
+- 第三方打包（multica-ai，2,277 粉丝）超过原作者本人 —— 稀缺的是署名不是内容
+- 零粉丝冷启动已验证：ponytail 202k、taste-skill 123k、agency-agents-zh 22k
+
+### shift 的独特位置
+
+别人卖的是**单人格订阅**（一个 CLAUDE.md 改变一个 agent）。
+**shift 卖多人格并行的团队订阅** —— 这是两个已验证模式（人格订阅 + 并行编排）的缝合，没有人做过。
+
+```
+shift hire --persona karpathy,mattpocock --task "重构 auth 模块"
+→ Rusty 按 Karpathy 的极简主义改代码
+→ Ada 按 mattpocock 的类型严谨写测试
+→ report 显示谁更符合自己的人格承诺
+```
+
+### 角色市场的三层结构
+
+| 层 | 内容 | 对应已验证案例 |
+|---|---|---|
+| **内置角色** | 24 个默认角色（proto/roster.mjs 已实现） | crewAI 的角色池 |
+| **专家档案** | 真实专家的 skills/CLAUDE.md 打包，可导入 | multica 的 karpathy-skills（237k） |
+| **用户档案** | 用户自己调好的角色分享/交易 | agency-agents-zh（22k，277 个中文角色） |
+
+### 纪律（不变）
+
+专家档案必须是**真实公开的资料**（公开的 blog/skills repo/talk 转写），不能编造"某专家会这么做"。
+名字使用遵守各专家的公开许可态度（验证中）。
+
 ## 七、落地顺序
 
 ```
