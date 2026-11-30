@@ -39,6 +39,7 @@
 | `13-OPS-RUNBOOK.md` | 首次运行保姆级步骤、睡前检查清单、早间分诊决策树、15+ 故障排查 | 第一次通宵前 | ✅ |
 | `14-PUBLIC-DATA-SPEC.md` | 运行记录的公开格式与脱敏规范（飞轮的燃料） | 想分享数据时 | ✅ |
 | `15-FIELD-NOTES.md` | **实测事实库**：worktree 限制、CLI 真实参数、X/HN/Reddit 规则、版本 pin、待核实清单 | 所有人，被质疑时先查这里 | ✅ |
+| `17-MARKET-SURVEY.md` | **实测市场调研**（GitHub/HN API 实抓，2026-12-01）：openclaw 395k 爆火机制、并行市场分层、用户原话 | 定位决策时 | ✅ |
 | `REFERENCE-IMPL.md` | 参考实现承载的设计决策 + **7 处已证伪的做法**（GPT 必须修） | 写代码的人 | ✅ |
 
 状态：**16 份全部已交付**（约 130 万字符）
@@ -56,6 +57,7 @@
 2. 02-TECH-SPEC.md           通读，这是权威
 3. REFERENCE-IMPL.md         「已知缺陷」节，7 处不要照着抄
 4. 15-FIELD-NOTES.md         CLI 参数与平台限制
+| `17-MARKET-SURVEY.md` | **实测市场调研**（GitHub/HN API 实抓，2026-12-01）：openclaw 395k 爆火机制、并行市场分层、用户原话 | 定位决策时 | ✅ |
 5. 06-GPT-TASKS.md           开始执行
 ```
 
@@ -66,6 +68,7 @@
 2. 03-EXPERIMENT-PROTOCOL.md 第 6 节（分析方法）必须在开跑前定稿并公开
 3. 13-OPS-RUNBOOK.md         怎么安全跑一整夜
 4. 15-FIELD-NOTES.md         已知的坑
+| `17-MARKET-SURVEY.md` | **实测市场调研**（GitHub/HN API 实抓，2026-12-01）：openclaw 395k 爆火机制、并行市场分层、用户原话 | 定位决策时 | ✅ |
 ```
 
 ### 如果你是「要发布的人」
@@ -107,6 +110,7 @@ _CORE-BRIEF.md
    ├── 05-MARKETING-PIPELINE ──→ 物料 ──↗
    ├── 09-NAMING-AND-VOICE ──→ 04 / 10 / 11 / 12
    └── 15-FIELD-NOTES ──→ 所有文档的事实校验
+| `17-MARKET-SURVEY.md` | **实测市场调研**（GitHub/HN API 实抓，2026-12-01）：openclaw 395k 爆火机制、并行市场分层、用户原话 | 定位决策时 | ✅ |
 ```
 
 **注意**：`04-LAUNCH-COPY.md` 里的数字目前来自母版而非实测。发布前必须逐条对 `experiments/results.json`，**不一致就改文案，不改数据**。

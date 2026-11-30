@@ -2,15 +2,18 @@
 
 <h1 align="center">shift</h1>
 
-<p align="center"><strong>Hire agents, not sessions.</strong></p>
+<p align="center"><strong>Give your AI a night shift.</strong></p>
 
-<p align="center">Give coding agents a shift, close your laptop, wake up to merged work.</p>
+<p align="center">You close your laptop. Four agents keep working, each in its own isolated checkout.<br>
+You wake up to one table that says which ones earned their keep — and which ones got fired.</p>
+
+<p align="center"><sub>For people who already run agents in parallel: <em>Hire agents, not sessions.</em></sub></p>
 
 <p align="center">
-  <a href="https://github.com/chen9965/shift/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/chen9965/shift?style=flat-square&color=F5A524"></a>
-  <a href="https://github.com/chen9965/shift/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/chen9965/shift/total?style=flat-square&color=F5A524"></a>
-  <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/chen9965/shift?style=flat-square&color=22C55E"></a>
+  <a href="https://github.com/chen9965/shift/releases/latest"><img alt="Release" src="https://img.shields.io/github/release/chen9965/shift?style=flat-square&color=F5A524"></a>
   <a href="https://github.com/chen9965/shift"><img alt="Stars" src="https://img.shields.io/github/stars/chen9965/shift?style=flat-square&color=22C55E"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/chen9965/shift?style=flat-square&color=22C55E"></a>
+  <a href="https://github.com/chen9965/shift/commits/main"><img alt="Last commit" src="https://img.shields.io/github/last-commit/chen9965/shift?style=flat-square&color=3F3F46"></a>
 </p>
 
 ```bash
@@ -19,11 +22,11 @@ npm i -g @shift-run/cli && shift init
 
 <p align="center"><img src="assets/out/demo.gif" width="820" alt="four agents working overnight"></p>
 
-- **Hire** 4 workers from one sentence.
-- **Isolate** every worker in its own worktree.
-- **Drop** any branch that touches locked files.
-- **Freeze** at the budget, not after it.
-- **Read** the report, merge what earned it.
+- **You sleep.** They don't.
+- **They can't hurt each other.** Every worker gets its own checkout.
+- **Bad work gets thrown away.** Automatically, not after you notice.
+- **It stops when the money runs out.** Actually stops.
+- **You read one table in the morning.** Then merge what earned it.
 
 ## Quickstart
 

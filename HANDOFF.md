@@ -149,6 +149,8 @@ D+180  = 10k 的中位落点
 | `docs/13-OPS-RUNBOOK.md` | 第一次通宵跑之前 |
 | `docs/14-PUBLIC-DATA-SPEC.md` | 想把运行记录公开时（这是飞轮的燃料条款） |
 | `docs/15-FIELD-NOTES.md` | **所有实测过的事实都在这**，写代码/发布/被质疑时先查这里 |
+| `docs/16-THE-CAST.md` | **对 openclaw 的正面复刻**：把 worker 做成角色、把 8 小时做成可围观的过程 |
+| `docs/17-MARKET-SURVEY.md` | **实测市场调研**（GitHub/HN API 实抓）：openclaw 395k、并行市场分层、6 句用户原话、定位终版 |
 | `docs/REFERENCE-IMPL.md` | 想知道某些设计决策为什么这么定，以及 7 处**已被证明是错的**做法 |
 | `SECURITY.md` | **上线前必读**。列清了 5 个已知攻击面，包括 `.git/hooks` 那条防不住的 |
 | `CONTRIBUTING.md` | 什么 PR 会被拒、为什么拒。第一条就是"不加运行时依赖" |

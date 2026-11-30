@@ -30,3 +30,6 @@ docs/_raw/
 
 # ── 竞品抓取缓存 ──
 *.readme-cache.md
+
+# proto 演示临时目录
+.shift-demo-proto/
