@@ -1,0 +1,6 @@
+{
+  "worker": "worker-11",
+  "model": "minimax-m3.1-flash",
+  "tokens": 6794,
+  "file": "worker-11-11-cold-start.md"
+}

@@ -1,0 +1,6 @@
+{
+  "worker": "worker-10",
+  "model": "glm-5.4",
+  "tokens": 7148,
+  "file": "worker-10-10-curve-spec.md"
+}
