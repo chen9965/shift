@@ -1,0 +1,172 @@
+# shift — 前端任务书（给 Gemini）
+
+> **这不是设计规范。这是需求 + 参考 + 验收标准。**
+> 设计由你决定。我们对审美的判断不如你。你只需要知道：产品是什么、要有哪些界面、参考谁、必须做到什么。
+
+---
+
+## 一、产品是什么
+
+**shift 是一个桌面 AI agent harness。** 用户在里面跟 AI 对话干活，也可以让一队 agent 并行干活。
+
+两个身份：
+1. **主应用**：像 Codex CLI / ChatGPT 那样的对话式工作台，但能同时调度多个 agent
+2. **辅助层**：即使用户用自己的 Claude Code / Codex，shift 也能提供影响分析、跨模型验证、统计
+
+---
+
+## 二、要做哪些界面
+
+| 界面 | 核心内容 |
+|---|---|
+| **主工作台** | 对话流 + 任务卡片（嵌入在对话里，显示多个 agent 的实时进度）+ 底部输入框 |
+| **Agent 团队** | 你的 agent 列表，每个有名字/头像/模型/战绩/权限，可雇佣/解雇/编辑 |
+| **Skill 市场** | 名人 skill（Karpathy、mattpocock、Garry Tan…），可浏览/安装/评价 |
+| **影响图** | 代码改动的依赖可视化：改了 A → B/C/D 受影响 → 哪些已修复/待处理/漏了 |
+| **验证面板** | 跨模型共识报告：N 个模型 review → M 个同意 → PASS / BLOCKED，每个 reviewer 的完整意见 |
+| **统计** | 花费趋势、成功率、模型分布、时间分布 |
+| **Wrapped** | 可分享的战绩卡（类似 Spotify Wrapped），截图发社交平台 |
+| **设置** | 订阅管理（多个 AI 订阅的配额和路由）、API keys、通知偏好 |
+
+---
+
+## 三、参考谁
+
+**主要参考（Harness 类）：**
+- **ChatGPT / Codex** — 对话流布局、侧边栏会话列表、底部输入框
+- **Gemini** — 留白节奏、圆角处理、呼吸感
+- **Cursor** — agent 状态呈现、diff 视图
+- **Claude Code** — 终端美学、任务进度
+
+**次要参考（非 Harness 但值得学）：**
+- **Linear** — 精密感、边框处理、数据密度
+- **Raycast** — 深色下层次、快捷键提示
+
+**核心要求：主布局必须让用户一眼认出"这是个 agent 工作台"。** 不要发明全新的交互范式。
+
+---
+
+## 四、必须做到的
+
+### 4.1 极简
+
+- 只保留必要信息。任何不能帮用户做决定的东西都删掉
+- 一个强调色。其他全是中性灰
+- 留白优先于密度。需要密度的地方靠层级，不靠堆叠
+
+### 4.2 动画（这是差异化重点）
+
+竞品的动画都很平庸。这是我们能拉开差距的地方。
+
+**要求：**
+- 所有交互都有反馈，且是**物理感**的（惯性、阻尼、弹性），不是线性匀速
+- 状态变化有**仪式感**（agent 从 running → done 不是简单变个颜色）
+- 别出心裁但不抢戏 —— 用户看完会觉得"顺"，而不是"花哨"
+- **性能优先**：只动 transform/opacity，60fps
+
+**具体做什么由你决定。** 但下面这些场景必须有动画：
+- 进度条变化
+- agent 状态切换（运行→完成→被辞退）
+- 对话泡泡出现
+- 影响图加载（连线生长）
+- 页面切换
+- 数字变化（成本、任务数）
+
+### 4.3 交互
+
+- 所有操作反馈在 16ms 内出现
+- 动画可中断，不阻塞用户操作
+- 遵循 `prefers-reduced-motion`
+
+---
+
+## 五、禁区
+
+| ❌ |
+|---|
+| 赛博朋克 / 霓虹 / 玻璃拟态 / 新拟态 |
+| 紫蓝渐变（"AI 感"） |
+| 装饰性动画（扫描线、粒子、呼吸光） |
+| 用 emoji 当 UI 图标（agent 头像除外） |
+| 到处都是圆角 |
+| 用 box-shadow 堆层次（用边框 + 背景明度） |
+| 纯黑 #000 / 纯白 #fff |
+| 超过 3 级字号嵌套 |
+
+---
+
+## 六、验收标准
+
+| 标准 | 怎么判断 |
+|---|---|
+| **一眼认出** | 用户截图发出去，别人能看出这是 agent 工具 |
+| **不廉价** | 和 Linear / Vercel / Raycast 放一起，不显土 |
+| **顺** | 连续操作 10 次，没有一次感觉卡顿或跳跃 |
+| **想分享** | 用户会主动截图（尤其是 Wrapped 和完成时的画面） |
+| **看得懂** | 新用户 30 秒内知道"这里是干什么的" |
+
+---
+
+## 七、技术栈
+
+- **Vue 3** + TypeScript + Vite
+- **Tailwind CSS**（或你更熟悉的方式）
+- **Pinia** 状态管理
+- **D3.js / dagre** 影响图
+- **Canvas** Wrapped 卡片导出
+- **WebSocket** 实时推送
+
+如果 Tauri 桌面壳的 WebView 有兼容问题，用 CSS 特性探测降级。
+
+---
+
+## 八、数据结构（后端会给你这些）
+
+```ts
+// Agent 状态
+interface Agent {
+  id: string
+  name: string
+  emoji: string
+  model: string
+  harness: string
+  status: 'idle' | 'running' | 'done' | 'warning' | 'fired'
+  progress: number          // 0-100
+  currentAction: string
+  bubbles: string[]         // 最近的对话泡泡
+  cost: number
+  commits: number
+  elapsedMs: number
+  strayFiles: number
+}
+
+// WebSocket 事件
+type WsEvent =
+  | { type: 'agent:update'; agentId: string; patch: Partial<Agent> }
+  | { type: 'agent:bubble'; agentId: string; text: string }
+  | { type: 'session:stats'; budgetUsed: number; commits: number }
+  | { type: 'impact:update'; nodes: ImpactNode[]; edges: ImpactEdge[] }
+  | { type: 'verify:result'; consensus: 'pass' | 'blocked'; reviewers: Reviewer[] }
+```
+
+---
+
+## 九、优先级
+
+| 阶段 | 做什么 |
+|---|---|
+| **P0** | 主工作台（对话流 + 任务卡片 + 输入框） |
+| **P1** | Agent 团队 + 动画系统 |
+| **P2** | 影响图 + 验证面板 |
+| **P3** | Skill 市场 + 统计 |
+| **P4** | Wrapped + 设置 |
+
+---
+
+## 十、最后一句话
+
+我们不需要"又一个好看的 dashboard"。我们需要一个**用户第一次打开就"卧槽"**的东西。
+
+这个"卧槽"来自哪里，由你判断。
+
+*产品定义、功能清单、后端接口在 docs/21-COMPLETE-PRODUCT.md 和 GPT-FINAL-SPEC.md。*
