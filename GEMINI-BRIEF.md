@@ -284,3 +284,81 @@ type WsEvent =
 1. `emil-emil-design-eng.md` (27.6 KB) — 完整设计工程哲学
 2. `lobe-aesthetics.md` (13 KB) — 19 条反 AI 味清单
 3. `emil-choreograph.md` (15.3 KB) — 多元素编排规则
+
+---
+
+## 十三、⚠️ 重大纠正：Google 风格不是 Material Design 3
+
+**实抓结果（2026-12-01）：**
+
+1. **Google 自己的 agent 工作台 `agentexecutor/studio` 完全不用 MD3。** CSS 里 `--md-sys-*` 出现 0 次。深色主题注释原文：**"strictly zero purple"**。
+2. **`google/ax` 没有 Web UI**，只有 CLI + gRPC（Go）。
+3. **`@material/web` 已进入 maintenance mode**，缺 table/tree/split pane/command palette/card/tooltip/snackbar/navigation rail —— 工作台 70% 的界面它一个都不给。
+4. **`material-components-web` 和 `material-theme-builder` 都已 archived。**
+
+### 正确的抄法：抄 AX Studio 的 Sanctuary Tokens
+
+| 项 | AX Studio 的选择 |
+|---|---|
+| 主按钮 | **墨黑** `#223142 → #0B1219`（深色主题反转纯白 `#FFFFFF`），白字 13:1+ |
+| 品牌色 | sky `#0369A1`，**只用于选中态/焦点/链接，不做大面积填充** |
+| 强调 | `#0284C7`（焦点环、链接） |
+| 字体 | `"Google Sans", "Geist"` + `"Geist Mono"` |
+| 圆角 | **6 / 8 / 10 / 12 / 16px，没有 28px** |
+| 时长 | **130 / 200 / 320ms** |
+| 曲线 | `cubic-bezier(.2, .8, .2, 1)` |
+| 状态色 | **语义化 5 档**：run `#0369A1` / wait `#92400E` / block `#B4340F` / done `#0F6E4A` / fail `#B91C1C`，每档配 10~13% alpha 的 `-soft` 底 |
+| 阴影 | **只有两档**：`--float`（dialog/popover/toast）+ 其余靠 1px `--line` |
+| 焦点 | 双环 `0 0 0 2px var(--bg), 0 0 0 4px var(--key)` |
+| 侧边栏 | 248px |
+
+**深色主题的完整值：**
+```css
+--bg: #0A0F15; --bg-subtle: #070B10; --surface: #111923; --surface-2: #192432;
+--ink: #EEF4F9; --muted: #A1B2C4; --faint: #879AB0;
+--primary: #FFFFFF;  /* 深色下主按钮反转 */
+--accent: #38BDF8; --key: #5CCBF9;
+--run: #5CCBF9; --wait: #FBBF24; --block: #FB923C; --done: #34D399; --fail: #F87171;
+--code-bg: #080C12; --term-bg: #06090E;
+```
+
+### 页面范式（AX Studio 的，直接抄）
+
+- **Home** — 计数卡（运行/待处理/挂起）+ 最近任务列表
+- **Tasks** — 可搜索过滤的表格（操作列：Suspend/Resume/日志/Shell/Delete）
+- **任务详情** — **Activity / Logs / Terminal / YAML 四个 tab** + 右侧 inspector
+- **New task** — 4 步表单 + 旁边实时 YAML 预览 + 底部 sticky commit bar
+- **命令面板** + **xterm.js 多 tab 终端**
+
+### 完整规范
+
+`docs/35-TECH-DECISION-FINAL.md`（终版决策）+ `docs/34-GOOGLE-UI.md`（46 KB 完整调研）
+
+---
+
+## 十四、后端架构：先别做桌面端
+
+**8 个高星 harness 的实抓结论：**
+
+| 项目 | ★ | 前端 | 后端 | 通道 |
+|---|---|---|---|---|
+| openclaw | 395k | SolidJS 2.0-rc | Express 5 + ws | WS 单连接，req/res/event 三帧 |
+| deepseek-harness | 290k | React 19 + 60 个 ui-* 插件 | Cordis + node:http | unary=HTTP `/api`，stream=WS |
+| cc-haha | 15.7k | React 19 + Zustand | Bun.serve :3456 | REST + WS `/ws/<sid>` |
+| agent-orchestrator | 15.4k | React 19 + Electron | Go daemon（六边形） | OpenAPI → openapi-typescript |
+| google/ax | 15k | 无 UI | Go gRPC | protobuf |
+| ekko-studio | 11.8k | **Vue 3 + Pinia + Naive UI** | Koa + Socket.IO | HTTP + Socket.IO |
+
+**shift 的选择：**
+- 后端：Node.js + 自建本地 HTTP server（抄 cc-haha 的做法，不抄它的语言）
+- 通信：**unary = HTTP JSON `/api`；stream = WS `/ws/<sid>`**（抄 dsh）
+- 契约：**zod schema → TS 类型**（不上 gRPC，那是 Google 的规模需求）
+- 前端：**Vue 3 + TS + Vite**（ekko-studio 是唯一 Vue 3 高星 harness）
+- 桌面壳：**暂时不做**。要做时套 Tauri 2.x
+
+**三条硬判断：**
+1. **先别做桌面端** —— cc-haha 的路径对：先把 CLI + 本地 server 做扎实，桌面只是它的一个消费者。反例 CodePilot 从第一天就背着 Electron+Next 耦合的债
+2. **契约必须有，但不必上 gRPC** —— zod schema + 生成的 TS 类型 + 一份 `protocol.schema.json` 够用。关键是 schema 只有一份
+3. **`/health` 语义 + 回环 ≠ 可信** —— 先 bind 端口再初始化，用 `/health` 未答区分"活着但忙"；浏览器里任意网页都能打 `127.0.0.1`，所以任何来源都要校验
+
+**完整架构对比：** `docs/33-HARNESS-ARCHITECTURE.md`（76.8 KB / 961 行）
