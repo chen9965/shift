@@ -43,5 +43,8 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/shift-run/shift.git"
+  },
+  "dependencies": {
+    "playwright": "^1.65.1"
   }
 }

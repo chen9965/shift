@@ -153,6 +153,7 @@ D+180  = 10k 的中位落点
 | `docs/17-MARKET-SURVEY.md` | **实测市场调研**（GitHub/HN API 实抓）：openclaw 395k、并行市场分层、6 句用户原话、定位终版 |
 | `docs/18-MARKET-SURVEY-II.md` | **热度机制 + 履历价值调研**：人格订阅模式、角色市场验证通过、简历信号三元组 |
 | `docs/19-STAR-FARMING-INVESTIGATION.md` | star 刷量生态调查（4.5M 假 star 学术研究）+ 为什么绝不碰 + 合法放大器 |
+| `docs/20-POSITIONING-DECISION.md` | **★ 产品定位最终决策**：从编排工具到代码安全带（被动 daemon）|
 | `docs/REFERENCE-IMPL.md` | 想知道某些设计决策为什么这么定，以及 7 处**已被证明是错的**做法 |
 | `SECURITY.md` | **上线前必读**。列清了 5 个已知攻击面，包括 `.git/hooks` 那条防不住的 |
 | `CONTRIBUTING.md` | 什么 PR 会被拒、为什么拒。第一条就是"不加运行时依赖" |

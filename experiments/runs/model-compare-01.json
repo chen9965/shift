@@ -1,0 +1,16 @@
+{
+  "test": "debounce-promise-bug",
+  "date": "2026-12-01",
+  "task": "Fix debounce function to handle unmounted Promise rejection",
+  "results": [
+    {"model":"glm-5.3-flash","time_ms":5113,"tokens":6384,"fix_relevant":true,"output_len":807},
+    {"model":"glm-5.4","time_ms":5634,"tokens":6462,"fix_relevant":true,"output_len":921},
+    {"model":"kimi-k3.1-pro","time_ms":24162,"tokens":6751,"fix_relevant":false,"output_len":618},
+    {"model":"minimax-m3.1-flash","time_ms":8455,"tokens":6404,"fix_relevant":false,"output_len":541},
+    {"model":"deepseek-v4-pro","time_ms":22430,"tokens":7753,"fix_relevant":false,"output_len":0},
+    {"model":"step-5","time_ms":12338,"tokens":7686,"fix_relevant":false,"output_len":0},
+    {"model":"glm-5.2","time_ms":3064,"tokens":6318,"fix_relevant":false,"output_len":555},
+    {"model":"kimi-k2.8-preview","time_ms":29022,"tokens":6922,"fix_relevant":false,"output_len":324}
+  ],
+  "conclusion": "Only glm-5.3-flash and glm-5.4 produced fix-relevant output. Others either missed the bug or returned empty. Note: gateway token count includes system prompt (~6000 base), actual output tokens are much lower."
+}
