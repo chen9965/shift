@@ -35,10 +35,11 @@
     "smoke": "node scripts/smoke.mjs"
   },
   "devDependencies": {
+    "@ffmpeg-installer/ffmpeg": "^1.1.0",
+    "@ffprobe-installer/ffprobe": "^2.1.2",
     "@types/node": "^20.14.10",
     "typescript": "^5.5.3"
   },
-  "dependencies": {},
   "repository": {
     "type": "git",
     "url": "git+https://github.com/shift-run/shift.git"
