@@ -225,6 +225,51 @@ shift hire --persona karpathy,mattpocock --task "重构 auth 模块"
 专家档案必须是**真实公开的资料**（公开的 blog/skills repo/talk 转写），不能编造"某专家会这么做"。
 名字使用遵守各专家的公开许可态度（验证中）。
 
+## 六.6 多模型角色 —— 用户决策（2026-12-01）：这是最大的噱头
+
+> **每个 worker 不仅有人格，还跑在不同的模型上。**
+> Rusty 跑 Claude、Ada 跑 GPT、Kit 跑 Gemini、Nova 跑 DeepSeek —— 同一夜班，四家模型，一个团队。
+
+### 为什么这是最大的噱头
+
+1. **"谁最强"是全行业永恒的争论** —— 我们把争论变成了一次可观测的实验
+2. **每个 worker 的战绩 = 那个模型的战绩** —— report 变成"Rusty(Claude) vs Ada(GPT) vs Kit(Gemini) vs Nova(DeepSeek)"的对决榜
+3. **每晚的 report 就是每天的 benchmark** —— 不是标准 benchmark（SWE-bench 的纸面数字），是"在我的 repo 上谁干了最多活、谁被辞退了"
+4. **"你的 agent 团队用的是不同公司的 AI"这句话本身就有传播力** —— 它同时击中四个模型的用户社区
+
+### 实现方式
+
+worker brief 的 agent spec 里加 `model` 字段：
+```json
+{ "kind": "claude", "model": "claude-sonnet-4-20250514" }
+{ "kind": "codex", "model": "gpt-5.1-codex" }
+```
+
+shift 的跨 harness 设计（claude/codex/aider/gemini 各自驱动各自的 CLI）天然支持这个 —— **每个 harness 可以接不同的模型供应商**，shift 不需要调 API，只需要把用户配置的 model 传给对应 CLI。
+
+### Autonomy Cliff 的加强版
+
+30 夜实验原来只测"时间 × 并发"的悬崖。
+加入模型变量后变成：**时间 × 并发 × 模型** 的三维矩阵。
+每夜的 report 自动产出"四家模型在同一任务上的表现对比"。
+30 夜 = 30 份跨模型对战数据。**这是没有任何 benchmark 网站有的东西** —— 因为它测的不是抽象能力，是"在真实 repo 上干活的差异"。
+
+### 传播素材形态
+
+```
+NIGHT 5 REPORT
+──────────────────────────────────────────────
+🔧 Rusty (Claude)   ★★★★☆  +18% cover  $1.84
+🧪 Ada (GPT)        ★★★☆☆  +11% cover  $2.10
+🔍 Kit (Gemini)     ★☆☆☆☆  3 stray · FIRED
+⚡ Nova (DeepSeek)  ★★★★☆  +9% cover   $1.31
+──────────────────────────────────────────────
+本夜最佳模型：Claude（性价比 + 质量）
+本夜最贵模型：GPT（$2.10 但只干了一半的活）
+```
+
+**这张图可以每天发。它就是每天的模型对战榜。**
+
 ## 七、落地顺序
 
 ```

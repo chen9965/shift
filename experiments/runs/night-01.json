@@ -1,0 +1,27 @@
+{
+  "night": 1,
+  "date": "2026-12-01",
+  "concurrency": 12,
+  "baseTag": "exp-baseline",
+  "orchestrator": "glm-5.3-flash via dsh session",
+  "workers": [
+    {"id":"worker-1","name":"Rusty","emoji":"🔧","task":"contributing guide","commits":1,"reverts":0,"status":"done","strayFiles":0,"merged":true},
+    {"id":"worker-2","name":"Ada","emoji":"🧪","task":"architecture notes","commits":1,"reverts":0,"status":"done","strayFiles":0,"merged":true},
+    {"id":"worker-3","name":"Kit","emoji":"🔍","task":"risk assessment","commits":1,"reverts":0,"status":"done","strayFiles":0,"merged":true},
+    {"id":"worker-4","name":"Nova","emoji":"⚡","task":"competitive landscape","commits":1,"reverts":0,"status":"done","strayFiles":0,"merged":true},
+    {"id":"worker-5","name":"Ember","emoji":"🕯️","task":"quickstart draft","commits":1,"reverts":0,"status":"done","strayFiles":0,"merged":true},
+    {"id":"worker-6","name":"Pepper","emoji":"🌶️","task":"Windows landmines","commits":1,"reverts":0,"status":"done","strayFiles":0,"merged":true},
+    {"id":"worker-7","name":"Blaze","emoji":"🔥","task":"launch tweets","commits":1,"reverts":0,"status":"done","strayFiles":0,"merged":true},
+    {"id":"worker-8","name":"Vector","emoji":"📐","task":"report design spec","commits":1,"reverts":0,"status":"done","strayFiles":0,"merged":true},
+    {"id":"worker-9","name":"Atlas","emoji":"🗺️","task":"dataset repo design","commits":1,"reverts":0,"status":"done","strayFiles":0,"merged":true},
+    {"id":"worker-10","name":"Curve","emoji":"📊","task":"cliff curve spec","commits":1,"reverts":0,"status":"done","strayFiles":0,"merged":true},
+    {"id":"worker-11","name":"Frost","emoji":"❄️","task":"cold-start calendar","commits":1,"reverts":0,"status":"done","strayFiles":0,"merged":true},
+    {"id":"worker-12","name":"Ghost","emoji":"👻","task":"competitor gaps","commits":1,"reverts":0,"status":"done","strayFiles":0,"merged":true}
+  ],
+  "totalWorkers": 12,
+  "totalCommits": 12,
+  "totalMerged": 12,
+  "totalFired": 0,
+  "totalReverts": 0,
+  "notes": "First night: 12 parallel workers, 12 clean deliveries, 0 reverts, 0 conflicts. All worktrees isolated via git worktree. Orchestration cost: $0 (dsh session LLM)."
+}
