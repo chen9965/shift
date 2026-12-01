@@ -347,6 +347,54 @@ shift wrapped       # 生成可分享的 agent 战绩卡
 
 就像 Vercel 之于 deployment（功能不是新的，但 UI 是最好的），shift 之于 agent 管理是 UI/UX 的碾压。
 
+## 七.7 桌面应用技术选型（子代理调研结论）
+
+### 技术栈最终决定
+
+| 层 | 技术栈 | 谁 | 理由 |
+|---|---|---|---|
+| 桌面壳 | **Tauri 2.x** | GPT | 包体积 20MB（vs Electron 1GB），内存 -80%，2026 生产案例充分 |
+| 后端引擎 | **Rust**（Tauri backend） | GPT | agent 进程发现、文件系统监控、托盘/通知、WebSocket 广播 |
+| 前端 | **Vue 3 + TypeScript + Vite + Tailwind** | Gemini | 直接参照 ekko-studio（11846★）的仪表盘模式 |
+| 状态层 | **Pinia** | Gemini | agent 状态实时更新走 WebSocket + Pinia store |
+| 备选前端 | Svelte 5 runes | — | 如果 Vue 太重可切（Whispering 已验证 Tauri+Svelte5 = 22MB 全平台） |
+
+### 分层架构（ekko-studio 同款策略）
+
+```
+shift
+├── engine/          ← Rust (Tauri backend)
+│   ├── watcher      监听 ~/.claude + ~/.codex + ~/.gemini 的 JSONL 日志
+│   ├── process      发现活跃 agent 进程
+│   ├── tray         系统托盘（常驻 + 通知）
+│   └── ws_bridge    WebSocket 服务器 → 前端实时推送
+├── ui/              ← Vue 3 + TypeScript (Tauri frontend)
+│   ├── views/       Dashboard / AgentDetail / Stats / Settings
+│   ├── components/  AgentCard / SpeechBubble / ProgressBar / StatsBar
+│   └── stores/      Pinia: agents, sessions, costs, notifications
+└── cli/             ← Node.js CLI（shift init / run / hire）
+```
+
+### 产品形态策略
+
+**两条腿走路**（ekko-studio / codeburn 同款策略）：
+- `npx shift dashboard` → 起 localhost Web dashboard（零安装门槛）
+- `shift desktop` → Tauri 桌面 app（常驻托盘 + 系统通知 + 菜单栏）
+
+### 竞品 UI 差异化总结
+
+| 竞品 | UI 风格 | 有角色？ | shift 碾压点 |
+|---|---|---|---|
+| edict 17143★ | 宫廷暗色 web 看板（React） | ✅ 12 官僚角色 | **桌面级**（edict 只是 web）+ **不绑 OpenClaw** + **更简洁** |
+| ekko-studio 11846★ | 功能堆栈（Vue3 + Electron） | ❌ | **有角色** + **有叙事** + **不复杂** |
+| Paradev 16996★ | IDE 风格桌面 | ❌ agent 无名 | **有角色** + **好看** + **免费** |
+| abtop 3891★ | 终端 TUI | ❌ | **Web UI** + **好看** + **有角色** |
+| CCAM 1226★ | DevOps 仪表盘 | ❌ | **有角色** + **简单** + **好看** |
+
+**shift 碾压公式** = edict 的戏剧人格 + Paradev 的执行力 + Open Island 的常驻性 + 第一个"好看"的前端
+
+---
+
 ## 八、下一步
 
 | 时点 | 做什么 |

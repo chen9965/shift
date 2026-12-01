@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>shift — AI Agent Team Command Center</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #0D0D0D;
+    color: #EAEAEA;
+    font-family: 'SF Mono', 'Fira Code', Consolas, monospace;
+    display: flex;
+    justify-content: center;
+    min-height: 100vh;
+    padding: 24px 0;
+  }
+  .dash {
+    width: 1200px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+
+  /* ===== Header ===== */
+  header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    padding: 18px 24px;
+    border: 1px solid #2a2a2a;
+    border-radius: 12px;
+    background: linear-gradient(180deg, #141414, #0D0D0D);
+  }
+  .brand {
+    display: flex;
+    align-items: baseline;
+    gap: 16px;
+  }
+  .logo {
+    font-size: 34px;
+    font-weight: 800;
+    letter-spacing: 2px;
+    color: #F5A524;
+    text-shadow: 0 0 12px rgba(245,165,36,.55), 0 0 32px rgba(245,165,36,.25);
+  }
+  .tag {
+    font-size: 13px;
+    letter-spacing: 4px;
+    color: #888;
+    text-transform: uppercase;
+  }
+  .clock {
+    font-size: 20px;
+    color: #F5A524;
+    text-shadow: 0 0 10px rgba(245,165,36,.5);
+    letter-spacing: 2px;
+  }
+
+  /* ===== Grid ===== */
+  .grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 20px;
+  }
+  .card {
+    border: 1px solid #2a2a2a;
+    border-radius: 12px;
+    background: #131313;
+    padding: 20px 22px;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    transition: border-color .3s;
+  }
+  .card:hover { border-color: #F5A52455; }
+  .card-top {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .avatar {
+    width: 52px;
+    height: 52px;
+    border-radius: 12px;
+    background: #1d1d1d;
+    border: 1px solid #F5A52444;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 26px;
+    box-shadow: 0 0 14px rgba(245,165,36,.15) inset;
+  }
+  .who .name { font-size: 18px; font-weight: 700; letter-spacing: 1px; }
+  .who .role { font-size: 11px; color: #777; letter-spacing: 2px; text-transform: uppercase; margin-top: 3px; }
+  .who .task { font-size: 12px; color: #F5A524; margin-top: 4px; }
+
+  .pct {
+    margin-left: auto;
+    font-size: 22px;
+    font-weight: 700;
+    color: #F5A524;
+    text-shadow: 0 0 8px rgba(245,165,36,.4);
+  }
+
+  /* ===== Progress ===== */
+  .bar {
+    height: 10px;
+    background: #1f1f1f;
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .fill {
+    height: 100%;
+    border-radius: 6px;
+    background: linear-gradient(90deg, #b97815, #F5A524);
+    box-shadow: 0 0 10px rgba(245,165,36,.5);
+    animation: pulse 2s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    0%, 100% { filter: brightness(1); box-shadow: 0 0 8px rgba(245,165,36,.4); }
+    50%      { filter: brightness(1.35); box-shadow: 0 0 16px rgba(245,165,36,.75); }
+  }
+
+  .action {
+    font-size: 13px;
+    color: #aaa;
+  }
+  .action b { color: #ddd; font-weight: 600; }
+  .cost {
+    font-size: 12px;
+    color: #888;
+  }
+  .cost span { color: #F5A524; }
+
+  /* ===== Speech bubbles ===== */
+  .bubble {
+    margin-top: 4px;
+    position: relative;
+    background: #1c1c1c;
+    border: 1px solid #333;
+    border-radius: 10px;
+    padding: 10px 14px;
+    font-size: 13px;
+    font-style: italic;
+    color: #d5d5d5;
+    opacity: 0;
+    animation: fadeBub .8s ease forwards;
+  }
+  .bubble::before {
+    content: '';
+    position: absolute;
+    top: -7px;
+    left: 24px;
+    width: 12px;
+    height: 12px;
+    background: #1c1c1c;
+    border-left: 1px solid #333;
+    border-top: 1px solid #333;
+    transform: rotate(45deg);
+  }
+  @keyframes fadeBub {
+    from { opacity: 0; transform: translateY(6px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+  .b1 { animation-delay: .3s; }
+  .b2 { animation-delay: .9s; }
+  .b3 { animation-delay: 1.5s; }
+  .b4 { animation-delay: 2.1s; }
+
+  /* ===== Bottom bar ===== */
+  .stats {
+    display: flex;
+    align-items: center;
+    border: 1px solid #2a2a2a;
+    border-radius: 12px;
+    background: linear-gradient(180deg, #141414, #0D0D0D);
+    padding: 16px 28px;
+  }
+  .stat { flex: 1; text-align: center; }
+  .stat .v { font-size: 22px; font-weight: 700; color: #F5A524; text-shadow: 0 0 8px rgba(245,165,36,.35); }
+  .stat .l { font-size: 11px; color: #777; letter-spacing: 2px; text-transform: uppercase; margin-top: 4px; }
+  .sep { width: 1px; height: 36px; background: #2a2a2a; }
+
+  .cov-arrow { color: #5fae5f; font-size: 13px; margin-left: 6px; }
+</style>
+</head>
+<body>
+<div class="dash">
+
+  <header>
+    <div class="brand">
+      <div class="logo">shift</div>
+      <div class="tag">NIGHT SHIFT</div>
+    </div>
+    <div class="clock">02:47 AM</div>
+  </header>
+
+  <div class="grid">
+
+    <!-- Rusty -->
+    <div class="card">
+      <div class="card-top">
+        <div class="avatar">🦀</div>
+        <div class="who">
+          <div class="name">Rusty</div>
+          <div class="role">Backend Agent</div>
+          <div class="task">Restructuring auth</div>
+        </div>
+        <div class="pct">80%</div>
+      </div>
+      <div class="bar"><div class="fill" style="width:80%"></div></div>
+      <div class="action">Current action: <b>protracted session refactor</b></div>
+      <div class="cost">Session cost: <span>$2.41</span></div>
+      <div class="bubble b1">Session middleware split into three modules — old monolith finally dying. Another pass and it's clean.</div>
+    </div>
+
+    <!-- Ada -->
+    <div class="card">
+      <div class="card-top">
+        <div class="avatar">🧪</div>
+        <div class="who">
+          <div class="name">Ada</div>
+          <div class="role">Testing Agent</div>
+          <div class="task">Testing suite</div>
+        </div>
+        <div class="pct">60%</div>
+      </div>
+      <div class="bar"><div class="fill" style="width:60%; animation-delay:.4s"></div></div>
+      <div class="action">Current action: <b>3rd failure — mock expired</b></div>
+      <div class="cost">Session cost: <span>$1.68</span></div>
+      <div class="bubble b2">Third failure in a row — the auth mock expired mid-run. Regenerating fixtures, then retrying the full pass.</div>
+    </div>
+
+    <!-- Kit -->
+    <div class="card">
+      <div class="card-top">
+        <div class="avatar">🧰</div>
+        <div class="who">
+          <div class="name">Kit</div>
+          <div class="role">Hygiene Agent</div>
+          <div class="task">Stray file detected</div>
+        </div>
+        <div class="pct">30%</div>
+      </div>
+      <div class="bar"><div class="fill" style="width:30%; animation-delay:.8s"></div></div>
+      <div class="action">Current action: <b>found old TODO</b></div>
+      <div class="cost">Session cost: <span>$0.92</span></div>
+      <div class="bubble b3">Found an old TODO in utils.js from three weeks ago... someone promised to fix the retry loop. Taking care of it now.</div>
+    </div>
+
+    <!-- Nova -->
+    <div class="card">
+      <div class="card-top">
+        <div class="avatar">🚀</div>
+        <div class="who">
+          <div class="name">Nova</div>
+          <div class="role">Ship Agent</div>
+          <div class="task">Commits &amp; merge</div>
+        </div>
+        <div class="pct">100%</div>
+      </div>
+      <div class="bar"><div class="fill" style="width:100%; animation-delay:1.2s"></div></div>
+      <div class="action">Current action: <b>7 commits done</b></div>
+      <div class="cost">Session cost: <span>$1.16</span></div>
+      <div class="bubble b4">All 7 commits landed and pushed. Branch is green, PR opened — ready for review whenever you wake up.</div>
+    </div>
+
+  </div>
+
+  <div class="stats">
+    <div class="stat">
+      <div class="v">42% <span class="cov-arrow">→ 63.8%</span></div>
+      <div class="l">Test Coverage</div>
+    </div>
+    <div class="sep"></div>
+    <div class="stat">
+      <div class="v">$6.17</div>
+      <div class="l">Team Cost</div>
+    </div>
+    <div class="sep"></div>
+    <div class="stat">
+      <div class="v">0h 11m</div>
+      <div class="l">Cliff</div>
+    </div>
+  </div>
+
+</div>
+</body>
+</html>
+
