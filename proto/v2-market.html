@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>shift — Skill Market</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+--bg-base:#0B0B0C;--bg-raised:#131315;--bg-overlay:#1A1A1D;--bg-inset:#08080A;
+--border-default:rgba(255,255,255,0.09);--border-strong:rgba(255,255,255,0.14);
+--text-primary:#EDEDEF;--text-secondary:#9A9AA0;--text-tertiary:#6A6A72;
+--accent:#F5A524;--accent-dim:rgba(245,165,36,0.12);
+--success:#3FB950;--warning:#D29922;--danger:#F85149;
+}
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:var(--bg-base);color:var(--text-primary);font-family:'Inter',sans-serif;font-size:13px;height:100vh;overflow:hidden}
+.mono{font-family:'JetBrains Mono',monospace}
+button{font-family:inherit;cursor:pointer;border:none;background:none;color:inherit}
+
+/* topbar */
+.topbar{height:56px;border-bottom:1px solid var(--border-default);display:flex;align-items:center;padding:0 24px;gap:24px;position:fixed;top:0;left:0;right:0;background:var(--bg-base);z-index:10}
+.logo{font-weight:700;font-size:15px;letter-spacing:.02em}
+.logo .bolt{color:var(--accent)}
+.market-tag{font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:.14em;color:var(--text-tertiary);border:1px solid var(--border-default);border-radius:4px;padding:2px 8px}
+.search{margin-left:auto;display:flex;align-items:center;gap:8px;background:var(--bg-raised);border:1px solid var(--border-default);border-radius:6px;padding:7px 12px;width:280px;color:var(--text-tertiary)}
+.search input{background:none;border:none;outline:none;color:var(--text-primary);font-size:12px;font-family:inherit;width:100%}
+.search input::placeholder{color:var(--text-tertiary)}
+.avatar-btn{width:32px;height:32px;border-radius:50%;background:var(--bg-overlay);border:1px solid var(--border-default);display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--text-secondary);font-weight:600}
+
+/* sidebar */
+.sidebar{width:56px;border-right:1px solid var(--border-default);position:fixed;top:56px;bottom:0;left:0;display:flex;flex-direction:column;align-items:center;padding:16px 0;gap:8px}
+.nav-ic{width:36px;height:36px;border-radius:8px;display:flex;align-items:center;justify-content:center;color:var(--text-tertiary);transition:border-color .12s,color .12s}
+.nav-ic:hover{color:var(--text-secondary);background:var(--bg-raised)}
+.nav-ic.active{color:var(--accent);background:var(--accent-dim)}
+.nav-ic svg{width:18px;height:18px}
+
+/* main */
+.main{margin:56px 0 0 56px;height:calc(100vh - 56px);overflow-y:auto}
+.wrap{max-width:1400px;margin:0 auto;padding:32px}
+.page-head{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:24px}
+.page-head h1{font-size:26px;font-weight:700;letter-spacing:-.01em}
+.page-head p{color:var(--text-secondary);font-size:13px;margin-top:6px}
+.sort{background:var(--bg-raised);border:1px solid var(--border-default);border-radius:6px;color:var(--text-secondary);font-size:12px;padding:8px 12px;display:flex;align-items:center;gap:8px}
+
+/* featured */
+.featured{background:var(--bg-raised);border:1px solid var(--border-default);border-radius:12px;padding:28px;display:flex;align-items:center;gap:32px;margin-bottom:24px}
+.feat-avatar{width:96px;height:96px;border-radius:50%;background:var(--bg-overlay);border:1px solid var(--border-default);display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:700;color:var(--accent);flex-shrink:0}
+.feat-body{flex:1;min-width:0}
+.feat-top{display:flex;align-items:center;gap:12px}
+.feat-top h2{font-size:19px;font-weight:600}
+.stars{font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--accent)}
+.feat-quote{font-size:15px;color:var(--text-secondary);font-style:italic;margin:12px 0 6px}
+.feat-hires{font-size:12px;color:var(--text-tertiary);margin-bottom:16px}
+.btn{border-radius:6px;font-size:12px;font-weight:600;padding:0 16px;height:32px;display:inline-flex;align-items:center;transition:opacity .12s}
+.btn-primary{background:var(--accent);color:#0B0B0C}
+.btn-primary:hover{opacity:.9}
+.btn-ghost{border:1px solid var(--border-default);color:var(--text-secondary);margin-left:8px}
+.btn-ghost:hover{border-color:var(--border-strong);color:var(--text-primary)}
+.feat-actions .btn{height:36px;font-size:13px}
+.radar{flex-shrink:0}
+
+/* chips */
+.chips{display:flex;gap:8px;margin-bottom:24px;flex-wrap:wrap}
+.chip{border:1px solid var(--border-default);border-radius:99px;padding:6px 14px;font-size:12px;color:var(--text-secondary);transition:border-color .12s,color .12s}
+.chip:hover{border-color:var(--border-strong);color:var(--text-primary)}
+.chip.active{background:var(--accent-dim);border-color:var(--accent);color:var(--accent);font-weight:500}
+
+/* grid */
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;padding-bottom:32px}
+@media(max-width:1200px){.grid{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:900px){.grid{grid-template-columns:repeat(2,1fr)}.featured{flex-wrap:wrap}.search{display:none}}
+.card{background:var(--bg-raised);border:1px solid var(--border-default);border-radius:10px;padding:16px;display:flex;flex-direction:column;transition:transform 120ms,border-color 120ms}
+.card:hover{transform:translateY(-2px);border-color:var(--border-strong)}
+.card-head{display:flex;align-items:flex-start;gap:10px}
+.p-avatar{width:48px;height:48px;border-radius:50%;background:var(--bg-overlay);border:1px solid var(--border-default);display:flex;align-items:center;justify-content:center;font-size:15px;font-weight:600;color:var(--text-secondary);flex-shrink:0}
+.card-id{flex:1;min-width:0;padding-top:1px}
+.card-id .name{font-size:15px;font-weight:500}
+.card-id .meta{font-size:11px;color:var(--text-tertiary);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card-stars{font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--accent);white-space:nowrap;padding-top:3px}
+.quote{background:var(--bg-inset);border-radius:6px;padding:8px 10px;font-size:12px;color:var(--text-secondary);font-style:italic;margin:12px 0}
+.tags{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.tag{font-size:11px;color:var(--text-secondary);border:1px solid var(--border-default);border-radius:99px;padding:2px 9px}
+.stats{font-size:11px;color:var(--text-tertiary);display:flex;flex-direction:column;gap:4px;margin-bottom:14px}
+.stats .mono{font-size:11px}
+.stats .ok{color:var(--success)}
+.stats .price{color:var(--text-secondary)}
+.stats .price .mono{color:var(--accent)}
+.card-actions{display:flex;align-items:center;margin-top:auto}
+.card-actions .btn-primary{width:auto;flex:none}
+.card-actions .btn-ghost{margin-left:10px;height:32px}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="logo"><span class="bolt">⚡</span> shift</div>
+  <div class="market-tag">MARKET</div>
+  <div class="search">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+    <input placeholder="Search personas, skills, stacks…">
+  </div>
+  <button class="avatar-btn">YG</button>
+</header>
+
+<nav class="sidebar">
+  <button class="nav-ic" title="Home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 10.5L12 3l9 7.5V21H3z"/></svg></button>
+  <button class="nav-ic active" title="Market"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16l-1.5 13h-13z"/><path d="M8 7a4 4 0 018 0"/></svg></button>
+  <button class="nav-ic" title="Agents"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="8" width="14" height="12" rx="2"/><circle cx="9" cy="14" r="1"/><circle cx="15" cy="14" r="1"/><path d="M12 8V4"/></svg></button>
+  <button class="nav-ic" title="Runs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 3L4 14h6l-1 7 9-11h-6z"/></svg></button>
+  <button class="nav-ic" title="Billing"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18"/></svg></button>
+  <button class="nav-ic" title="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 01-.1 1.2l2 1.6-2 3.4-2.4-1a7 7 0 01-2 1.2L14 21h-4l-.4-2.6a7 7 0 01-2-1.2l-2.5 1-2-3.4 2-1.6A7 7 0 015 12a7 7 0 01.1-1.2l-2-1.6 2-3.4 2.4 1a7 7 0 012-1.2L10 3h4l.4 2.6a7 7 0 012 1.2l2.5-1 2 3.4-2 1.6c.07.4.1.8.1 1.2z"/></svg></button>
+</nav>
+
+<main class="main"><div class="wrap">
+
+  <div class="page-head">
+    <div>
+      <h1>Hire legends.</h1>
+      <p>Each persona is built from a real engineer's public skills.</p>
+    </div>
+    <button class="sort">Sort: Most hired
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+    </button>
+  </div>
+
+  <section class="featured">
+    <div class="feat-avatar">AK</div>
+    <div class="feat-body">
+      <div class="feat-top"><h2>Karpathy</h2><span class="stars">★237.7k</span></div>
+      <p class="feat-quote">“Minimal. Zero abstraction. If it needs a comment, rewrite it.”</p>
+      <p class="feat-hires mono">1,284 engineers hired him this week</p>
+      <div class="feat-actions">
+        <button class="btn btn-primary">Hire for $0.42/task</button>
+        <button class="btn btn-ghost">Try free for 3 tasks</button>
+      </div>
+    </div>
+    <svg class="radar" width="220" height="180" viewBox="0 0 220 180">
+      <g stroke="rgba(255,255,255,0.09)" fill="none">
+        <polygon points="110,20 180,70 155,155 65,155 40,70"/>
+        <polygon points="110,50 150,80 136,125 84,125 70,80"/>
+        <polygon points="110,80 122,90 118,105 102,105 98,90"/>
+        <line x1="110" y1="20" x2="110" y2="100"/><line x1="180" y1="70" x2="110" y2="100"/>
+        <line x1="155" y1="155" x2="110" y2="100"/><line x1="65" y1="155" x2="110" y2="100"/>
+        <line x1="40" y1="70" x2="110" y2="100"/>
+      </g>
+      <polygon points="110,26 168,76 146,140 80,148 52,72" fill="rgba(245,165,36,0.12)" stroke="#F5A524" stroke-width="1.5"/>
+      <g fill="#F5A524"><circle cx="110" cy="26" r="3"/><circle cx="168" cy="76" r="3"/><circle cx="146" cy="140" r="3"/><circle cx="80" cy="148" r="3"/><circle cx="52" cy="72" r="3"/></g>
+      <g fill="#6A6A72" font-family="JetBrains Mono" font-size="9" text-anchor="middle">
+        <text x="110" y="12">ML</text><text x="198" y="68">Back</text><text x="162" y="172">Sys</text><text x="58" y="172">Teach</text><text x="22" y="68">Core</text>
+      </g>
+    </svg>
+  </section>
+
+  <div class="chips">
+    <button class="chip active">All</button>
+    <button class="chip">Frontend</button>
+    <button class="chip">Backend</button>
+    <button class="chip">Systems</button>
+    <button class="chip">ML</button>
+    <button class="chip">DevOps</button>
+    <button class="chip">Product</button>
+    <button class="chip">Security</button>
+  </div>
+
+  <section class="grid" id="grid"></section>
+
+</div></main>
+
+<script>
+const personas=[
+{n:"Karpathy",h:"karpathy",c:"ex-OpenAI / Tesla",i:"AK",s:"★237.7k",q:"“Minimal. Zero abstraction.”",t:["backend","ML"],hires:"1284",ok:"91%",p:"$0.42"},
+{n:"mattpocock",h:"mattpocock",c:"independent educator",i:"MP",s:"★336.9k",q:"“Types are documentation.”",t:["TS","testing"],hires:"2103",ok:"94%",p:"$0.38"},
+{n:"Garry Tan",h:"garrytan",c:"ex-Y Combinator",i:"GT",s:"★143.2k",q:"“Ship it. Review later.”",t:["product","shipping"],hires:"892",ok:"78%",p:"$0.61"},
+{n:"Theo",h:"theo",c:"t3.gg",i:"T",s:"★89.4k",q:"“Your stack is wrong.”",t:["fullstack","hot-takes"],hires:"1567",ok:"82%",p:"$0.29"},
+{n:"Dan Abramov",h:"dan_abramov",c:"ex-Meta / React",i:"DA",s:"★112.8k",q:"“Make it impossible to misuse.”",t:["React","teaching"],hires:"1923",ok:"89%",p:"$0.45"},
+{n:"antfu",h:"antfu7",c:"NuxtLabs",i:"AN",s:"★76.2k",q:"“Fewer dependencies. Smaller bundles.”",t:["tooling","Vue"],hires:"734",ok:"93%",p:"$0.31"},
+{n:"Simon Willison",h:"simonw",c:"Datasette",i:"SW",s:"★198.4k",q:"“Log everything. Verify always.”",t:["Python","LLM"],hires:"1108",ok:"87%",p:"$0.52"},
+{n:"Addy Osmani",h:"addyosmani",c:"Google / Chrome",i:"AO",s:"★121.6k",q:"“Performance is a feature.”",t:["performance","web"],hires:"645",ok:"90%",p:"$0.44"},
+{n:"Pieter Levels",h:"levelsio",c:"indie hacker",i:"PL",s:"★52.1k",q:"“Ship in a weekend.”",t:["solo","bootstrapping"],hires:"2043",ok:"71%",p:"$0.19"},
+{n:"Julia Evans",h:"b0rk",c:"wizard zines",i:"JE",s:"★67.3k",q:"“Explain it like I'm five.”",t:["systems","debugging"],hires:"887",ok:"95%",p:"$0.36"}
+];
+document.getElementById('grid').innerHTML=personas.map(p=>`
+<div class="card">
+  <div class="card-head">
+    <div class="p-avatar">${p.i}</div>
+    <div class="card-id">
+      <div class="name">${p.n}</div>
+      <div class="meta">@${p.h} · ${p.c}</div>
+    </div>
+    <div class="card-stars">${p.s}</div>
+  </div>
+  <div class="quote">${p.q}</div>
+  <div class="tags">${p.t.map(t=>`<span class="tag">🎯 ${t}</span>`).join('')}</div>
+  <div class="stats">
+    <div>⚡ <span class="mono">${p.hires}</span> hires · <span class="ok mono">${p.ok}</span> success</div>
+    <div class="price">💰 <span class="mono">${p.p}</span>/task</div>
+  </div>
+  <div class="card-actions">
+    <button class="btn btn-primary">Hire →</button>
+    <button class="btn btn-ghost">Details</button>
+  </div>
+</div>`).join('');
+</script>
+</body>
+</html>
