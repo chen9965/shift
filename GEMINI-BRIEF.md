@@ -221,3 +221,66 @@ type WsEvent =
 > **布局抄 ChatGPT/Codex（用户熟悉），质感抄 Linear（精密），动效抄 Magic UI（有生命）。**
 
 这三者的交集，目前没有任何一个 agent 工具做到过。
+
+---
+
+## 十二、设计准则（必读，原文在 docs/_ui-ref/ 304 KB）
+
+### 来源（不是我们编的）
+
+| 来源 | Star | 是什么 |
+|---|---|---|
+| **emilkowalski/skills** | **61,766** | 作者在 **Vercel 和 Linear** 工作。18 个可执行动效 skill |
+| **lobehub/lobehub** | **86,302** | 开源圈唯一把"好看"写成可 lint 规则的项目 |
+
+### 完整规范：`docs/32-DESIGN-RULES.md`
+
+里面有三块硬规则：
+
+**1. 动效决策框架**（来自 Emil / Vercel + Linear）
+- 100+ 次/天 → 完全不动画（快捷键、命令面板）
+- 几十次/天 → 只能"快到不可感知"
+- 偶尔（modal/drawer/toast）→ 标准动画
+- 罕见/首次 → 惊喜预算能用在这
+- **键盘触发的动作是取消资格，不是判断题**
+- 必须能用一个词说出目的（Feedback / Spatial / State / Bridge / Explain / Delight）
+- 只动 `transform` 和 `opacity`（`clip-path` 是第四个被批准的）
+- **永远不用 `scale(0)`**，从 `scale(0.9–0.97)` 起
+- **永远不用 `ease-in`**（起步慢，延迟了用户正在看的时刻）
+- UI 动画 < 300ms（modal/drawer 例外）
+
+**2. 反 AI 味禁用清单**（来自 LobeHub，19 条带 lint 编号）
+- 紫/靛渐变起手式
+- `background-clip: text` 渐变标题
+- eyebrow 小号大写标签
+- 三张等大功能卡
+- 居中大标题 + 两按钮 + 截图首页
+- emoji 当图标
+- 普通卡片加玻璃效果
+- 弹跳/过冲缓动；每个区块淡入上移
+- 发光按钮、彩色光晕
+- 假数据看板 hero
+- "New/Beta" 药丸徽章
+- Lorem ipsum
+- 奶油底 + 陶土风
+- 卡片左侧彩色竖条
+- 无意义的 01/02/03 编号
+- **循环脉冲用在非更新元素上**
+- 无目的的整体 hover 放大
+- 无产品依据的装饰（光球、液态金属、星云）
+- 社会证明无出处
+
+**3. AI 产品专属**（最容易踩坑）
+- **不要做打字机效果** —— HN 用户明确说"incredibly distracting"
+- 正确做法：token 在 rAF 边界批量写入 + 骨架先现逐段填充
+- **等待状态用"生命体征"代替 spinner**（呼吸、眨眼、微脉动）
+- **多 agent 编排：1 lead + N support 并行，禁均匀 stagger**
+
+### 原文位置
+
+`docs/_ui-ref/`（304 KB，15 个文件）
+
+**开工前至少读三个：**
+1. `emil-emil-design-eng.md` (27.6 KB) — 完整设计工程哲学
+2. `lobe-aesthetics.md` (13 KB) — 19 条反 AI 味清单
+3. `emil-choreograph.md` (15.3 KB) — 多元素编排规则
