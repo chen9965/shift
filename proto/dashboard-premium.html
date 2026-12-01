@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>shift — night shift command center</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#0A0A0B; --card:#141416; --border:rgba(255,255,255,0.06);
+  --accent:#F5A524; --success:#22C55E; --danger:#EF4444; --warning:#EAB308;
+  --t1:#FAFAFA; --t2:#A1A1AA; --t3:#52525B;
+  --r-card:12px; --r-inner:8px;
+}
+*{margin:0;padding:0;box-sizing:border-box}
+body{
+  background:var(--bg); color:var(--t1);
+  font-family:"Inter",-apple-system,sans-serif;
+  font-size:13px; -webkit-font-smoothing:antialiased;
+  display:flex; justify-content:center; min-height:100vh;
+  padding:24px 0;
+}
+.mono{font-family:"JetBrains Mono",monospace}
+.frame{width:1200px}
+
+/* ── Top bar ─────────────────────────── */
+.topbar{
+  height:48px; display:flex; align-items:center; justify-content:space-between;
+  padding:0 20px; background:var(--card);
+  border:1px solid var(--border); border-radius:var(--r-card);
+}
+.logo{display:flex;align-items:center;gap:8px;font-weight:700;font-size:14px;letter-spacing:.02em}
+.logo .bolt{
+  width:24px;height:24px;border-radius:6px;background:var(--accent);
+  display:flex;align-items:center;justify-content:center;font-size:13px;color:#0A0A0B;
+}
+.clock{
+  font-family:"JetBrains Mono",monospace;font-size:11px;color:var(--t2);
+  letter-spacing:.14em;text-transform:uppercase;
+}
+.clock .sep{color:var(--t3);margin:0 8px}
+.topicons{display:flex;gap:12px}
+.icon-btn{
+  width:28px;height:28px;border-radius:var(--r-inner);
+  display:flex;align-items:center;justify-content:center;
+  color:var(--t2);cursor:pointer;position:relative;
+  border:1px solid transparent;transition:.15s;
+}
+.icon-btn:hover{color:var(--t1);background:rgba(255,255,255,0.05);border-color:var(--border)}
+.icon-btn .badge{
+  position:absolute;top:4px;right:4px;width:6px;height:6px;border-radius:50%;
+  background:var(--accent);border:1.5px solid var(--card);
+}
+
+/* ── Section headers ─────────────────── */
+.sec-head{
+  display:flex;align-items:center;gap:10px;margin:20px 4px 10px;
+  font-size:10px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;color:var(--t3);
+}
+.sec-head .line{flex:1;height:1px;background:var(--border)}
+.sec-head .count{font-family:"JetBrains Mono",monospace;color:var(--t2);letter-spacing:0}
+
+/* ── Agent grid ──────────────────────── */
+.grid{
+  display:grid;grid-template-columns:repeat(4,1fr);gap:12px;
+}
+.card{
+  background:var(--card);border:1px solid var(--border);border-radius:var(--r-card);
+  padding:16px;display:flex;flex-direction:column;gap:10px;
+  transition:transform .2s ease, box-shadow .2s ease, border-color .2s ease;
+  cursor:default;
+}
+.card:hover{
+  transform:translateY(-2px);
+  box-shadow:0 8px 24px rgba(245,165,36,0.1);
+  border-color:rgba(245,165,36,0.25);
+}
+.agent-top{display:flex;align-items:center;gap:10px}
+.avatar{
+  width:32px;height:32px;border-radius:50%;
+  background:rgba(245,165,36,0.14);border:1px solid rgba(245,165,36,0.25);
+  display:flex;align-items:center;justify-content:center;font-size:14px;flex-shrink:0;
+}
+.agent-name{font-weight:600;font-size:13px}
+.badge{
+  font-family:"JetBrains Mono",monospace;font-size:9px;padding:2px 7px;border-radius:99px;
+  background:rgba(255,255,255,0.05);color:var(--t2);border:1px solid var(--border);
+  letter-spacing:.04em;
+}
+.dot{
+  margin-left:auto;width:8px;height:8px;border-radius:50%;flex-shrink:0;
+  animation:pulse 2s infinite ease-in-out;
+}
+.dot.running{background:var(--accent)}
+.dot.warning{background:var(--warning)}
+.dot.done{background:var(--success);animation:none}
+.dot.done{box-shadow:0 0 0 0 rgba(34,197,94,.5);animation:pulse-done 2s infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(245,165,36,.45)}70%{box-shadow:0 0 0 7px rgba(245,165,36,0)}100%{box-shadow:0 0 0 0 rgba(245,165,36,0)}}
+@keyframes pulse-warn{0%{box-shadow:0 0 0 0 rgba(234,179,8,.45)}70%{box-shadow:0 0 0 7px rgba(234,179,8,0)}100%{box-shadow:0 0 0 0 rgba(234,179,8,0)}}
+.dot.warning{animation:pulse-warn 2s infinite}
+@keyframes pulse-done{0%{box-shadow:0 0 0 0 rgba(34,197,94,.4)}70%{box-shadow:0 0 0 6px rgba(34,197,94,0)}100%{box-shadow:0 0 0 0 rgba(34,197,94,0)}}
+
+.progress-track{height:4px;border-radius:99px;background:rgba(255,255,255,0.07);overflow:hidden}
+.progress-fill{
+  height:100%;border-radius:99px;width:0;
+  background:linear-gradient(90deg,rgba(245,165,36,.55),var(--accent));
+  transition:width 1s ease;
+}
+.p-green{background:linear-gradient(90deg,rgba(34,197,94,.55),var(--success))}
+.p-yellow{background:linear-gradient(90deg,rgba(234,179,8,.55),var(--warning))}
+.progress-row{display:flex;align-items:center;gap:8px}
+.pct{font-family:"JetBrains Mono",monospace;font-size:10px;color:var(--t3);min-width:32px;text-align:right}
+
+.action{font-size:12.5px;color:var(--t2);line-height:1.45;min-height:18px}
+.action .warn{color:var(--warning)}
+.action .ok{color:var(--success)}
+
+.bubble{
+  background:#1C1C1E;border:1px solid var(--border);border-radius:var(--r-inner);
+  padding:8px 12px;font-size:12px;color:var(--t1);position:relative;line-height:1.5;
+  opacity:0;animation:bubbleIn .4s ease forwards;
+}
+.bubble::after{
+  content:'';position:absolute;top:-4px;left:18px;width:8px;height:8px;
+  background:#1C1C1E;border-left:1px solid var(--border);border-top:1px solid var(--border);
+  transform:rotate(45deg);
+}
+.bubble .mut{color:var(--t3)}
+.bubble:nth-of-type(1){animation-delay:.2s}
+.card:nth-child(1) .bubble{animation-delay:.15s}
+.card:nth-child(2) .bubble{animation-delay:.45s}
+.card:nth-child(3) .bubble{animation-delay:.75s}
+.card:nth-child(4) .bubble{animation-delay:1.05s}
+@keyframes bubbleIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+
+.agent-bottom{
+  display:flex;align-items:center;gap:10px;margin-top:auto;
+  font-family:"JetBrains Mono",monospace;font-size:10.5px;color:var(--t2);
+  padding-top:4px;border-top:1px solid var(--border);
+}
+.agent-bottom .cost{color:var(--accent);font-weight:600}
+.agent-bottom .sep{color:var(--t3)}
+.agent-bottom .commits{margin-left:auto;color:var(--t3)}
+.commits b{color:var(--t2);font-weight:600}
+
+/* ── Impact map ──────────────────────── */
+.map-card{
+  background:var(--card);border:1px solid var(--border);border-radius:var(--r-card);
+  height:120px;padding:16px;position:relative;overflow:hidden;
+  transition:transform .2s ease, box-shadow .2s ease;
+}
+.map-card:hover{transform:translateY(-2px);box-shadow:0 8px 24px rgba(245,165,36,0.1)}
+.map-svg{position:absolute;inset:0;width:100%;height:100%}
+.node{position:absolute;display:flex;flex-direction:column;align-items:center;gap:6px;transform:translate(-50%,-50%)}
+.node .ndot{width:10px;height:10px;border-radius:50%}
+.node .nlabel{font-family:"JetBrains Mono",monospace;font-size:9px;color:var(--t3);letter-spacing:.06em}
+.node:hover .nlabel{color:var(--t2)}
+.ndot.running{background:var(--accent);animation:pulse 2s infinite}
+.ndot.warning{background:var(--warning);animation:pulse-warn 2s infinite}
+.ndot.done{background:var(--success)}
+@keyframes dash{to{stroke-dashoffset:-12}}
+.flow{stroke:rgba(255,255,255,0.10);stroke-width:1.5;fill:none;stroke-dasharray:3 5;animation:dash 1.2s linear infinite}
+.flow.hot{stroke:rgba(245,165,36,0.45)}
+
+/* ── Verification ────────────────────── */
+.verif-card{
+  background:var(--card);border:1px solid var(--border);border-radius:var(--r-card);
+  height:100px;padding:12px 16px;display:flex;flex-direction:column;justify-content:center;gap:8px;
+  transition:transform .2s ease, box-shadow .2s ease;
+}
+.verif-card:hover{transform:translateY(-2px);box-shadow:0 8px 24px rgba(245,165,36,0.1)}
+.vrow{
+  display:flex;align-items:center;gap:10px;font-size:11.5px;
+  padding:6px 10px;border-radius:var(--r-inner);background:rgba(255,255,255,0.02);
+  border:1px solid transparent;transition:.15s;
+}
+.vrow:hover{border-color:var(--border);background:rgba(255,255,255,0.04)}
+.vstatus{width:6px;height:6px;border-radius:50%;flex-shrink:0}
+.vstatus.pass{background:var(--success)}
+.vstatus.fail{background:var(--danger)}
+.vstatus.warn{background:var(--warning)}
+.vpair{font-family:"JetBrains Mono",monospace;font-size:10px;color:var(--t2);min-width:120px}
+.vpair .arr{color:var(--t3);margin:0 5px}
+.vtext{color:var(--t2);flex:1}
+.vtext b{color:var(--t1);font-weight:600}
+.vtag{
+  font-family:"JetBrains Mono",monospace;font-size:9px;padding:2px 7px;border-radius:99px;letter-spacing:.05em;
+}
+.vtag.pass{color:var(--success);background:rgba(34,197,94,.1)}
+.vtag.fail{color:var(--danger);background:rgba(239,68,68,.1)}
+.vtag.warn{color:var(--warning);background:rgba(234,179,8,.1)}
+
+/* ── Bottom stats bar ────────────────── */
+.statsbar{
+  margin-top:20px;height:48px;background:var(--card);
+  border:1px solid var(--border);border-radius:var(--r-card);
+  display:flex;align-items:center;justify-content:center;gap:14px;
+  font-family:"JetBrains Mono",monospace;font-size:11px;color:var(--t3);
+}
+.statsbar .m b{color:var(--t1);font-weight:600}
+.statsbar .m .amber{color:var(--accent)}
+.statsbar .m .green{color:var(--success)}
+.statsbar .msep{color:rgba(255,255,255,0.12);font-size:9px}
+.statsbar .m{transition:.15s;cursor:default;padding:4px 8px;border-radius:6px}
+.statsbar .m:hover{background:rgba(255,255,255,0.04)}
+</style>
+</head>
+<body>
+<div class="frame">
+
+  <!-- Top bar -->
+  <div class="topbar">
+    <div class="logo"><span class="bolt">⚡</span>shift</div>
+    <div class="clock">NIGHT SHIFT<span class="sep">·</span>02:47 AM</div>
+    <div class="topicons">
+      <div class="icon-btn">🔔<span class="badge"></span></div>
+      <div class="icon-btn">⚙️</div>
+    </div>
+  </div>
+
+  <!-- Agent grid -->
+  <div class="sec-head">Agents <span class="line"></span> <span class="count">04 ACTIVE</span></div>
+  <div class="grid">
+
+    <div class="card">
+      <div class="agent-top">
+        <div class="avatar">🔧</div>
+        <div class="agent-name">Rusty</div>
+        <span class="badge">CLAUDE</span>
+        <span class="dot running"></span>
+      </div>
+      <div class="progress-row">
+        <div class="progress-track" style="flex:1"><div class="progress-fill" data-w="80%"></div></div>
+        <span class="pct">80%</span>
+      </div>
+      <div class="action">Refactoring auth/session.ts — decorator pattern</div>
+      <div class="bubble">Session handling is clean now — passing the token check downstream <span class="mut">· 2m ago</span></div>
+      <div class="agent-bottom">
+        <span class="cost">$1.84</span><span class="sep">·</span><span>12m</span>
+        <span class="commits"><b>3</b> commits</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="agent-top">
+        <div class="avatar">🧪</div>
+        <div class="agent-name">Ada</div>
+        <span class="badge">GPT</span>
+        <span class="dot running"></span>
+      </div>
+      <div class="progress-row">
+        <div class="progress-track" style="flex:1"><div class="progress-fill" data-w="60%"></div></div>
+        <span class="pct">60%</span>
+      </div>
+      <div class="action">Running tests… 3rd failure, mock expired</div>
+      <div class="bubble">Mock TTL ran out mid-suite. Regenerating fixtures, rerun in ~1min <span class="mut">· just now</span></div>
+      <div class="agent-bottom">
+        <span class="cost">$2.10</span><span class="sep">·</span><span>18m</span>
+        <span class="commits"><b>0</b> commits</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="agent-top">
+        <div class="avatar">🔍</div>
+        <div class="agent-name">Kit</div>
+        <span class="badge">GEMINI</span>
+        <span class="dot warning"></span>
+      </div>
+      <div class="progress-row">
+        <div class="progress-track" style="flex:1"><div class="progress-fill p-yellow" data-w="30%"></div></div>
+        <span class="pct">30%</span>
+      </div>
+      <div class="action"><span class="warn">⚠</span> Stray file: package.json</div>
+      <div class="bubble">Found an untracked package.json outside scope — flagging for review <span class="mut">· 40s ago</span></div>
+      <div class="agent-bottom">
+        <span class="cost">$0.92</span><span class="sep">·</span><span>5m</span>
+        <span class="commits"><b>0</b> commits</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="agent-top">
+        <div class="avatar">⚡</div>
+        <div class="agent-name">Nova</div>
+        <span class="badge">DEEPSEEK</span>
+        <span class="dot done"></span>
+      </div>
+      <div class="progress-row">
+        <div class="progress-track" style="flex:1"><div class="progress-fill p-green" data-w="100%"></div></div>
+        <span class="pct">100%</span>
+      </div>
+      <div class="action"><span class="ok">✅</span> All done. Ready to merge.</div>
+      <div class="bubble">Branch rebased on main, 7 commits green. PR is up for review <span class="mut">· 1m ago</span></div>
+      <div class="agent-bottom">
+        <span class="cost">$1.31</span><span class="sep">·</span><span>22m</span>
+        <span class="commits"><b>7</b> commits</span>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- Impact map -->
+  <div class="sec-head">Impact Map <span class="line"></span> <span class="count">DEPENDENCY GRAPH</span></div>
+  <div class="map-card">
+    <svg class="map-svg" viewBox="0 0 1168 88" preserveAspectRatio="none">
+      <path class="flow hot"  d="M 180 44 C 260 44, 300 26, 380 26"/>
+      <path class="flow hot"  d="M 180 44 C 260 44, 300 62, 380 62"/>
+      <path class="flow"      d="M 470 26 C 550 26, 590 40, 660 40"/>
+      <path class="flow"      d="M 470 62 C 550 62, 590 44, 660 44"/>
+      <path class="flow hot"  d="M 750 42 C 830 42, 880 24, 950 24"/>
+      <path class="flow"      d="M 750 42 C 830 42, 880 60, 950 60"/>
+      <path class="flow"      d="M 1040 24 C 1090 24, 1100 42, 1110 42"/>
+      <path class="flow"      d="M 1040 60 C 1090 60, 1100 42, 1110 42"/>
+    </svg>
+    <div class="node" style="left:180px;top:44px"><span class="ndot running"></span><span class="nlabel">RUSTY</span></div>
+    <div class="node" style="left:425px;top:26px"><span class="ndot running"></span><span class="nlabel">ADA</span></div>
+    <div class="node" style="left:425px;top:62px"><span class="ndot warning"></span><span class="nlabel">KIT</span></div>
+    <div class="node" style="left:705px;top:42px"><span class="ndot running"></span><span class="nlabel">MERGE GATE</span></div>
+    <div class="node" style="left:995px;top:24px"><span class="ndot done"></span><span class="nlabel">NOVA</span></div>
+    <div class="node" style="left:1112px;top:42px"><span class="ndot done"></span><span class="nlabel">MAIN</span></div>
+  </div>
+
+  <!-- Verification -->
+  <div class="sec-head">Cross-Model Verification <span class="line"></span> <span class="count">2/3 PASSED</span></div>
+  <div class="verif-card">
+    <div class="vrow">
+      <span class="vstatus pass"></span>
+      <span class="vpair">CLAUDE <span class="arr">→</span> GPT</span>
+      <span class="vtext">Auth refactor <b>approved</b> — decorator pattern matches codebase conventions</span>
+      <span class="vtag pass">PASS</span>
+    </div>
+    <div class="vrow">
+      <span class="vstatus fail"></span>
+      <span class="vpair">GPT <span class="arr">→</span> GEMINI</span>
+      <span class="vtext">Test fixtures <b>rejected</b> — expired mock in session.spec.ts, regenerate required</span>
+      <span class="vtag fail">FAIL</span>
+    </div>
+    <div class="vrow">
+      <span class="vstatus warn"></span>
+      <span class="vpair">GEMINI <span class="arr">→</span> DEEPSEEK</span>
+      <span class="vtext">Stray <b>package.json</b> flagged — pending human confirmation before merge</span>
+      <span class="vtag warn">HOLD</span>
+    </div>
+  </div>
+
+  <!-- Bottom stats -->
+  <div class="statsbar">
+    <span class="m"><b>$6.17</b> spend</span><span class="msep">●</span>
+    <span class="m"><b>57m</b> total time</span><span class="msep">●</span>
+    <span class="m"><b class="amber">10</b> commits</span><span class="msep">●</span>
+    <span class="m"><b class="green">94%</b> test coverage</span><span class="msep">●</span>
+    <span class="m"><b>3</b> PRs open</span><span class="msep">●</span>
+    <span class="m"><b class="amber">2</b> awaiting review</span>
+  </div>
+
+</div>
+
+<script>
+// animate progress bars after paint
+requestAnimationFrame(()=>setTimeout(()=>{
+  document.querySelectorAll('.progress-fill').forEach(el=>{el.style.width=el.dataset.w;});
+},80));
+</script>
+</body>
+</html>
+
