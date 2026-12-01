@@ -170,3 +170,54 @@ type WsEvent =
 这个"卧槽"来自哪里，由你判断。
 
 *产品定义、功能清单、后端接口在 docs/21-COMPLETE-PRODUCT.md 和 GPT-FINAL-SPEC.md。*
+
+---
+
+## 十一、具体该抄谁（调研结论）
+
+### 三个层次
+
+| 层次 | 抄谁 | 学什么 |
+|---|---|---|
+| **布局** | ChatGPT / Codex | 对话流、侧边栏会话列表、底部圆角输入框。用户最熟悉的 agent 范式 |
+| **质感** | Linear / Raycast | 精密感、边框处理、深色层次、动效克制 |
+| **动效** | Magic UI (23.8k★) | "UI Library for Design Engineers" — 会动的 UI 的标杆 |
+
+### 必看的六个站点
+
+1. **magicui.design** — 理解"什么叫会动的 UI"
+2. **inspira-ui.com** — Vue 版的同类实现，代码可直接用
+3. **number-flow.barvian.me** — 数字滚动动画的标准做法（成本/任务数变化需要）
+4. **astryx.atmeta.com/storybook** — Meta 的 agent-ready 设计系统（34k★，内部用了 8 年，支撑 13000+ 应用）
+5. **linear.app** — 质感标杆
+6. **raycast.com** — 深色层次标杆
+
+### 技术选型建议
+
+| 需求 | 建议 |
+|---|---|
+| 组件基础 | shadcn-vue（Vue 3 + Tailwind，10.9k★） |
+| 动效库 | motion-v 或原生 CSS |
+| 数字动画 | number-flow（有 Vue 支持） |
+| 图标 | lucide-vue-next |
+| 影响图 | dagre 布局 + SVG |
+| Wrapped 导出 | Canvas → PNG |
+
+### 最重要的一条洞察（HN 原话）
+
+> "One trick to make the UI feel good and snappy is to **make the animations fast**."
+> — HN id=6695469
+
+**动画快 = 感觉灵敏。** 大部分过渡应该 ≤ 200ms。只有仪式感场景（完成、切换）才用 300-500ms。超过 500ms 就会被感知为"卡"。
+
+### 竞品的共同弱点（我们的机会）
+
+所有 agent 工具的动效都是"基础 fade/slide"，没有一家做出物理感、仪式感的交互。
+
+同样的功能，动画水平高一个档次，就足以拉开差距。
+
+### 一句话
+
+> **布局抄 ChatGPT/Codex（用户熟悉），质感抄 Linear（精密），动效抄 Magic UI（有生命）。**
+
+这三者的交集，目前没有任何一个 agent 工具做到过。
