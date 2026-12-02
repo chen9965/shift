@@ -203,16 +203,19 @@ export async function diffStat(dir: string, baseCommit: string): Promise<DiffSta
   const root = await gitPath(dir, '--show-toplevel');
   const base = await headCommit(root, baseCommit);
   return withGitSnapshot(root, base, os.tmpdir(), async (tree, _temp, env) => {
-    const output = await git(root, ['diff', '--numstat', '--no-renames', '-z', base, tree, '--'], env);
-    const rows = output.split('\0').filter(Boolean);
-    let added = 0, removed = 0;
-    for (const row of rows) {
-      const [a, d] = row.split('\t');
-      if (a !== '-') added += Number(a);
-      if (d !== '-') removed += Number(d);
+    const output = await git(root, ['diff', '--numstat', '--find-renames', '-z', base, tree, '--'], env);
+    const fields = output.split('\0');
+    let added = 0, removed = 0, files = 0;
+    for (let i = 0; i < fields.length && fields[i]; i++) {
+      const match = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(fields[i]!);
+      if (!match) throw new ShiftError('malformed Git numstat record');
+      if (match[1] !== '-') added += Number(match[1]);
+      if (match[2] !== '-') removed += Number(match[2]);
+      if (!match[3]) i += 2; // A rename stores its old and new paths in the next two NUL fields.
+      files++;
     }
     const commits = Number((await git(root, ['rev-list', '--count', base + '..HEAD'])).trim());
-    return { added, removed, files: rows.length, commits };
+    return { added, removed, files, commits };
   });
 }
 
