@@ -1,13 +1,11 @@
 import path from 'node:path';
-import { mkdir, rm } from 'node:fs/promises';
+import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
 import { exec, execOk } from './shell.js';
 import { ShiftError } from '../util/log.js';
 import { worktreesRoot } from './config.js';
 
 /**
- * git worktree is the only real isolation primitive that ships with every
- * developer's machine. Each worker gets a physical checkout, so two agents
- * writing the same file is not a locking problem — it is a non-event.
+ * Workers edit separate checkouts and share the repository's Git object store.
  */
 
 export interface WorktreeRef {
@@ -25,7 +23,7 @@ export async function currentBranch(repo: string): Promise<string> {
 }
 
 export async function headCommit(repo: string, ref = 'HEAD'): Promise<string> {
-  return execOk('git', ['rev-parse', ref], { cwd: repo });
+  return execOk('git', ['rev-parse', '--verify', '--end-of-options', ref + '^{commit}'], { cwd: repo });
 }
 
 /** Refuse to run on a dirty tree: a shift must start from a known commit. */
@@ -44,60 +42,152 @@ export async function assertClean(repo: string, allowDirty = false): Promise<voi
 }
 
 export function worktreePath(repo: string, workerId: string): string {
-  return path.join(worktreesRoot(repo), workerId);
+  if (!workerId || /[<>:"/\\|?*\x00-\x1f]|[ .]$/u.test(workerId) ||
+      /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(workerId)) {
+    throw new ShiftError('worker ID must be a single valid directory name');
+  }
+  return path.resolve(worktreesRoot(repo), workerId);
 }
 
-/**
- * Create a detached-but-tracked branch per worker off `baseCommit`.
- * Idempotent: re-creating an existing worktree is a no-op only when the branch matches.
- */
+async function directoryExists(dir: string): Promise<boolean> {
+  try {
+    const entry = await lstat(dir);
+    if (entry.isDirectory() && !entry.isSymbolicLink()) return true;
+    throw new ShiftError('expected a directory, found a file or link: ' + dir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw err;
+  }
+}
+
+async function gitPath(repo: string, option: string): Promise<string> {
+  const result = await exec('git', ['rev-parse', '--path-format=absolute', option], { cwd: repo, throwOnError: true });
+  return realpath(result.stdout.replace(/\r?\n$/, ''));
+}
+
+async function locateWorktree(repo: string, workerId: string) {
+  const root = await realpath(repo);
+  if (path.relative(root, await gitPath(root, '--show-toplevel')) !== '') {
+    throw new ShiftError('select the root directory of the Git repository');
+  }
+  const dir = worktreePath(root, workerId);
+  const present = await directoryExists(path.dirname(dir)) && await directoryExists(dir);
+  const worktrees = await listWorktrees(root);
+  const entry = worktrees.find(w => path.relative(w.path, dir) === '');
+  if (entry && (!present || entry === worktrees[0] || !entry.branch)) {
+    throw new ShiftError('worker checkout is missing, detached, or the primary worktree: ' + dir);
+  }
+  if (present && !entry) throw new ShiftError('directory already exists outside the Git worktree registry: ' + dir);
+  return { dir, entry };
+}
+
+/** A per-worktree ref atomically records the assignment outside the checkout. */
+async function verifyOwner(repo: string, dir: string, workerId: string, branch: string, baseCommit?: string): Promise<void> {
+  const common = await gitPath(repo, '--git-common-dir');
+  const admin = await gitPath(dir, '--absolute-git-dir');
+  if (path.relative(path.join(common, 'worktrees'), path.dirname(admin)) !== '' ||
+      path.relative(dir, await gitPath(dir, '--show-toplevel')) !== '') {
+    throw new ShiftError('checkout does not belong to this repository: ' + dir);
+  }
+  const backlink = await readFile(path.join(admin, 'gitdir'), 'utf8');
+  const target = await realpath(path.resolve(admin, backlink.replace(/\r?\n$/, '')));
+  if (path.relative(target, path.join(dir, '.git')) !== '' ||
+      await execOk('git', ['symbolic-ref', 'HEAD'], { cwd: dir }) !== 'refs/heads/' + branch) {
+    throw new ShiftError('worker checkout registration or branch has changed: ' + dir);
+  }
+  const ownerRef = 'refs/worktree/shift-owner';
+  const lookup = ['rev-parse', '--verify', '--quiet', ownerRef];
+  let stored = await exec('git', lookup, { cwd: dir });
+  if (stored.code === 1 && baseCommit !== undefined) {
+    const id = await execOk('git', ['hash-object', '-w', '--stdin'], {
+      cwd: dir, input: JSON.stringify({ workerId, branch, baseCommit }),
+    });
+    const claim = await exec('git', ['update-ref', ownerRef, id, '0'.repeat(id.length)], { cwd: dir });
+    if (claim.code === 0) return;
+    // A concurrent reopen may already have claimed the same checkout.
+    stored = await exec('git', lookup, { cwd: dir });
+    if (stored.code !== 0) throw new ShiftError('could not register worker checkout', claim.stderr.trim());
+  }
+  if (stored.code !== 0) {
+    throw new ShiftError('cannot confirm ownership of worker checkout: ' + dir,
+      stored.stderr.trim() || 'Reopen a legacy checkout with its original worker ID and branch before removing it.');
+  }
+  const data = await execOk('git', ['cat-file', 'blob', stored.stdout.trim()], { cwd: dir });
+  let owner;
+  try {
+    owner = JSON.parse(data) as { workerId: string; branch: string; baseCommit: string } | null;
+  } catch {
+    throw new ShiftError('invalid worker checkout registration: ' + dir);
+  }
+  if (owner?.workerId !== workerId || owner.branch !== branch || typeof owner.baseCommit !== 'string') {
+    throw new ShiftError('worker checkout registration does not match: ' + dir);
+  }
+  if (baseCommit !== undefined && owner.baseCommit !== baseCommit) {
+    throw new ShiftError('worker checkout was created from a different base commit: ' + dir);
+  }
+}
+
+/** A retry resumes the registered branch, including its unpublished edits. */
 export async function addWorktree(repo: string, workerId: string, branch: string, baseCommit: string): Promise<WorktreeRef> {
-  const dir = worktreePath(repo, workerId);
-  await mkdir(path.dirname(dir), { recursive: true });
-
-  // Clean slate: `git worktree add` refuses an existing dir.
-  await rm(dir, { recursive: true, force: true });
-  await exec('git', ['worktree', 'prune'], { cwd: repo });
-
-  const existing = await exec('git', ['rev-parse', '--verify', '--quiet', branch], { cwd: repo });
-  if (existing.code === 0) {
-    // Branch left over from a previous run — reuse it at the same commit.
-    const r = await exec('git', ['worktree', 'add', '--force', dir, branch], { cwd: repo });
-    if (r.code !== 0) throw new ShiftError(`cannot attach worktree for ${workerId}`, r.stderr.trim());
-    return { dir, branch };
+  const { dir, entry } = await locateWorktree(repo, workerId);
+  if (await execOk('git', ['check-ref-format', '--branch', branch], { cwd: repo }) !== branch) {
+    throw new ShiftError('expected a literal local branch name');
   }
-
-  const r = await exec('git', ['worktree', 'add', '-b', branch, dir, baseCommit], { cwd: repo });
-  if (r.code !== 0) {
-    throw new ShiftError(`cannot create worktree for ${workerId}`, r.stderr.trim());
+  if (entry && entry.branch !== branch) throw new ShiftError('worker checkout is already on branch ' + entry.branch);
+  const base = await headCommit(repo, baseCommit);
+  const ref = 'refs/heads/' + branch;
+  const existing = await exec('git', ['show-ref', '--verify', '--quiet', ref], { cwd: repo });
+  if (existing.code > 1) throw new ShiftError('cannot resolve worker branch', existing.stderr.trim());
+  if (entry && existing.code !== 0) throw new ShiftError('registered worker branch is missing: ' + branch);
+  if (existing.code === 0 && !entry && await headCommit(repo, ref) !== base) {
+    throw new ShiftError('existing branch tip differs from the requested base: ' + branch,
+      'Choose an unused worker branch or explicitly select its existing tip as the new task base.');
   }
+  if (entry) {
+    const ancestry = await exec('git', ['merge-base', '--is-ancestor', base, ref], { cwd: repo });
+    if (ancestry.code !== 0) {
+      throw new ShiftError('worker branch does not contain the requested base commit', ancestry.stderr.trim());
+    }
+  }
+  if (!entry) {
+    await mkdir(path.dirname(dir), { recursive: true });
+    await directoryExists(path.dirname(dir));
+    const args = existing.code === 0 ? [dir, branch] : ['-b', branch, dir, base];
+    await execOk('git', ['worktree', 'add', ...args], { cwd: repo });
+  }
+  await verifyOwner(repo, dir, workerId, branch, base);
   return { dir, branch };
 }
 
 export async function removeWorktree(repo: string, workerId: string): Promise<void> {
-  const dir = worktreePath(repo, workerId);
-  await exec('git', ['worktree', 'remove', '--force', dir], { cwd: repo });
-  await rm(dir, { recursive: true, force: true });
-  await exec('git', ['worktree', 'prune'], { cwd: repo });
+  const { dir, entry } = await locateWorktree(repo, workerId);
+  if (!entry) return;
+  await verifyOwner(repo, dir, workerId, entry.branch);
+  const status = await exec('git', ['status', '--porcelain=v1', '-z', '--ignored=matching',
+    '--untracked-files=normal', '--ignore-submodules=none'], { cwd: dir, throwOnError: true });
+  if (status.stdout) throw new ShiftError('worker checkout still contains local changes or files: ' + dir);
+  await execOk('git', ['worktree', 'remove', dir], { cwd: repo });
 }
 
 export async function listWorktrees(repo: string): Promise<{ path: string; branch: string; head: string }[]> {
-  const out = await execOk('git', ['worktree', 'list', '--porcelain'], { cwd: repo });
-  const blocks = out.split(/\r?\n\r?\n/).filter(Boolean);
-  return blocks.map((b) => {
-    const get = (k: string) => b.split(/\r?\n/).find((l) => l.startsWith(k))?.slice(k.length).trim() ?? '';
-    return { path: get('worktree '), branch: get('branch ').replace('refs/heads/', ''), head: get('HEAD ') };
+  const result = await exec('git', ['worktree', 'list', '--porcelain', '-z'], { cwd: repo, throwOnError: true });
+  return result.stdout.split('\0\0').filter(Boolean).map(block => {
+    const fields = block.split('\0');
+    const get = (key: string) => fields.find(field => field.startsWith(key))?.slice(key.length) ?? '';
+    return { path: get('worktree '), branch: get('branch refs/heads/'), head: get('HEAD ') };
   });
 }
 
 /** Files the worker changed relative to the shift base commit. */
 export async function changedFiles(dir: string, baseCommit: string): Promise<string[]> {
-  const r = await exec('git', ['diff', '--name-only', baseCommit], { cwd: dir });
-  if (r.code !== 0) return [];
-  return r.stdout
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const root = await gitPath(dir, '--show-toplevel');
+  const base = await headCommit(root, baseCommit);
+  const options = { cwd: root, throwOnError: true };
+  const tracked = await exec('git', [
+    'diff', '--name-only', '--no-renames', '--no-relative', '--ignore-submodules=none', '-z', base, '--',
+  ], options);
+  const untracked = await exec('git', ['ls-files', '--others', '--exclude-standard', '--full-name', '-z', '--'], options);
+  return [...new Set([...tracked.stdout.split('\0'), ...untracked.stdout.split('\0')].filter(Boolean))];
 }
 
 export interface DiffStat {

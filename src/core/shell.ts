@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { ShiftError } from './log.js';
+import { ShiftError } from '../util/log.js';
 
 export interface ExecResult {
   code: number;
