@@ -1,5 +1,7 @@
 # shift — GPT 总规划输入文档
 
+> 早期历史稿。Codex 负责总规划和 Node 后端，Gemini 负责全部前端。当前排期见[开发计划](docs/47-DEVELOPMENT-PLAN.md)。
+
 > **这份文档包含了项目的全部上下文。请基于这些信息做总规划。**
 > 目标：热度最大化（不是赚钱）。先刷到 1k star。
 > 分工：GPT 做总规划 + Rust 后端，Gemini 做前端，GLM 做数据采集和并行执行。

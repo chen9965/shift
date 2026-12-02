@@ -1,3 +1,10 @@
+# Shift 文档索引
+
+当前计划与验收见[开发总计划](47-DEVELOPMENT-PLAN.md)，人员分工见[交接说明](../HANDOFF.md)，用户提供的原始材料见[v6 核读记录](48-V6-SOURCE-REVIEW.md)。
+
+<details>
+<summary>早期 CLI 方案的历史目录</summary>
+
 # shift 文档集 · 索引
 
 > **一句话**：这是「一个人 + 一个 GPT」就能交付的开源 CLI 的完整文档集 —— 产品定义、技术规格、实验协议、发布文案、给 GPT 的任务清单，全部从同一份母版派生，互相不打架。
@@ -118,3 +125,5 @@ _CORE-BRIEF.md
 ```
 
 **注意**：`04-LAUNCH-COPY.md` 里的数字目前来自母版而非实测。发布前必须逐条对 `experiments/results.json`，**不一致就改文案，不改数据**。
+
+</details>

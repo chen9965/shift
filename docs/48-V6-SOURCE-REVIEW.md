@@ -19,9 +19,11 @@
 
 同一标签的中文入门指南仍写首次需要手选目录。本机界面和维护者的首用测试均显示会建立默认工作区。待办面板源码根据已完成、进行中和待办项计数。它能作为 Shift 进度数据的参考，此次没有把它当作真实模型运行时的观测结果。[同版中文指南](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/docs/user/guide/index.zh.md) · [待办面板实现](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/client/ui-conversation/src/client/skeleton/TodoPanel.tsx)
 
-## 对本次规划分工的判断
+## 规划修正与已确认的分工
 
-原评审稿把一个适合测试 Git 的修复案例定为所有人的第一步，遗漏了总任务书的主要使用方式。早期的 Gemini 文案沿用了我交给它的这个前提，不能拿它来做两个模型独立规划能力的对照。就 Shift 当前要理清的用户体验、竞品取舍及分工而言，建议由 Gemini Carbon High 主持产品规划、市场研究、文案和全部前端，由 Codex 负责后端技术设计与实现。此次判断针对这轮实际交付。角色调整交由用户决定。
+第 47 号原评审稿把一个适合测试 Git 的修复案例定为所有人的第一步，遗漏了总任务书的主要使用方式。Gemini 的早期文案也沿用了我给它的这个前提。现行计划已把 Git 的适用范围落实到相应的代码任务，并加入普通目录、新需求和外部工具辅助的独立验收。
+
+用户确认由 Codex 负责总规划和全部后端，Gemini Carbon High 负责全部前端、市场调研与主要文案。开发期复用已有调研，优先把 Gemini 额度留给前端实现。宣传从实际可用的产品开始，项目方出资的模型对照按真实实验结果发布。[现行开发计划](47-DEVELOPMENT-PLAN.md)
 
 ## 根目录任务书及 README
 

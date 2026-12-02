@@ -1,3 +1,10 @@
+# 宣传资料存档
+
+当前为产品开发期。第一版能够完成并展示真实任务后，再由 Gemini 制作该版本的主要宣传文案和演示材料。旧排期与样例数字已经退出执行。现行安排见[开发计划](docs/47-DEVELOPMENT-PLAN.md)。
+
+<details>
+<summary>查阅原始素材与旧排期</summary>
+
 # 发布物料总清单
 
 > 回答两个问题：**宣传什么**、**需要哪些东西**。
@@ -258,3 +265,5 @@ HN 官方指南明文：*"don't put generated text in HN posts"*。
 
 *本清单与 `docs/04-LAUNCH-COPY.md`（文案）和 `docs/05-MARKETING-PIPELINE.md`（自动化）配套使用。*
 *冲突时以 `docs/_CORE-BRIEF.md` 为准。*
+
+</details>

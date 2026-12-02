@@ -1,5 +1,7 @@
 # GPT BRIEFING — shift 项目完整上下文
 
+> 早期历史稿。Node 后端、Electron 桌面和现行责任分工见[开发计划](docs/47-DEVELOPMENT-PLAN.md)。
+
 > **给 GPT 的完整项目上下文。读完全文后你将了解：产品方向、竞品格局、用户痛点、技术栈、分工。**
 > 你的任务：做总规划 + 写 Rust 后端代码。前端由 Gemini 负责。
 

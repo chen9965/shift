@@ -1,3 +1,5 @@
+> 历史 README 宣传草稿。产品可用后由 Gemini 根据实际版本修订。当前开发状态见[仓库首页](README.md)。
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png">

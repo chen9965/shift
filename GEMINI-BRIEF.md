@@ -1,7 +1,6 @@
 # Shift 前端任务书（Gemini Carbon）
 
-> **这不是设计规范。这是需求 + 参考 + 验收标准。**
-> 设计由你决定。我们对审美的判断不如你。你只需要知道：产品是什么、要有哪些界面、参考谁、必须做到什么。
+> Codex 负责项目总规划与全部后端。Gemini 负责前端的交互、视觉、实现与修订。以下是工程需求、实物参考与验收场景。
 
 ---
 
@@ -11,7 +10,7 @@
 
 验收覆盖从零提出想法、在普通文件夹生成文件、在已有仓库修复问题三种情况。继续使用外部 Codex 或 Claude Code 的人也能查看其连接支持的生成速度、任务进度和用量。审阅代码时可以再关联仓库。名人 Skill 可在任务中选用。用户操作方式由 Gemini 参照实物和 v6 中的交互 skills 设计。
 
-用户的模型连接服务于本人委托的任务。低成本团队与强模型的对照由项目方用独立研究账户和预算完成，交付物为市场研究报告。当前评审稿在第 47 号文档。Gemini Carbon High 负责市场调研、主要产品文案，以及全部前端的设计、原型、实现与修改。Codex 负责后端。Shift 开发由 F 盘现有 Git 仓库管理，项目临时文件与交付物也放在 F 盘。
+用户的模型连接服务于本人委托的任务。低成本团队与强模型的对照由项目方用独立研究账户和预算完成，交付物为市场研究报告。现行里程碑见[开发计划](docs/47-DEVELOPMENT-PLAN.md)。复用已有市场调研，将 Gemini Carbon High 的开发额度优先用于前端。产品可用之后，再请 Gemini 根据实际功能制作宣传文案。Shift 开发由 F 盘现有 Git 仓库管理，项目临时文件与交付物也放在 F 盘。
 
 本机交付时，草稿直接写入 `F:\CodexWorkspaces\shift-gemini\drafts`，成稿写入本次指定的 F 盘项目路径。每完成一份先保存再继续。若 CLI 等待超时，调度端先用回执的 `conversation_id` 核对已有文件、会话中的写入记录和仍在执行的请求，找回已生成的版本。
 
@@ -38,7 +37,9 @@
 
 ## 三、参考谁
 
-**主要参考（Harness 类）：**
+**主要参考（Harness 类）**
+
+- **DeepSeek Harness** 给出已经实看的对话入口、代理预设、权限及按需打开的文件与终端工具。[首用体验记录](docs/48-V6-SOURCE-REVIEW.md)
 - **ChatGPT / Codex** — 对话流布局、侧边栏会话列表、底部输入框
 - **Gemini** — 留白节奏、圆角处理、呼吸感
 - **Cursor** — agent 状态呈现、diff 视图
@@ -62,21 +63,7 @@
 
 ### 4.2 动画（这是差异化重点）
 
-竞品的动画都很平庸。这是我们能拉开差距的地方。
-
-**要求：**
-- 所有交互都有反馈，且是**物理感**的（惯性、阻尼、弹性），不是线性匀速
-- 状态变化有**仪式感**（agent 从 running → done 不是简单变个颜色）
-- 别出心裁但不抢戏 —— 用户看完会觉得"顺"，而不是"花哨"
-- **性能优先**：只动 transform/opacity，60fps
-
-**具体做什么由你决定。** 但下面这些场景必须有动画：
-- 进度条变化
-- agent 状态切换（运行→完成→被辞退）
-- 对话泡泡出现
-- 影响图加载（连线生长）
-- 页面切换
-- 数字变化（成本、任务数）
+按 Emil 的方法判断一次变化是否需要动效。用户应能立即得到操作反馈，继续输入或中断之前的动作。影响图、状态变化和数字更新只呈现实际数据。高频键盘操作、长时间阅读和降低动态效果设置均需单独检查。
 
 ### 4.3 交互
 
@@ -122,62 +109,33 @@
 - **Canvas** Wrapped 卡片导出
 - **WebSocket** 实时推送
 
-如果 Tauri 桌面壳的 WebView 有兼容问题，用 CSS 特性探测降级。
+桌面使用 Electron 的 Chromium。Native 窗口功能通过窄 IPC 接口提供，本机业务请求与事件使用后端契约。
 
 ---
 
-## 八、数据结构（后端会给你这些）
+## 八、后端提供的数据
 
-```ts
-// Agent 状态
-interface Agent {
-  id: string
-  name: string
-  emoji: string
-  model: string
-  harness: string
-  status: 'idle' | 'running' | 'done' | 'warning' | 'fired'
-  progress: number          // 0-100
-  currentAction: string
-  bubbles: string[]         // 最近的对话泡泡
-  cost: number
-  commits: number
-  elapsedMs: number
-  strayFiles: number
-}
+| 数据 | 前端用它呈现什么 |
+| --- | --- |
+| 会话、轮次和可选的文件上下文 | 当前任务可以从一句话开始，也可以使用普通文件夹或已存在的项目。 |
+| 带序号的文本、工具及状态事件 | 显示真实活动、输出、失败和等待原因，重开或重连时可以续上。 |
+| 待办项、状态与验收记录 | 展示已完成、正在进行和待处理的具体项。展示工具回执与用户验收结果。 |
+| 输出 token 计数、生成时段和用量来源 | 数据足够时显示 token/s。套餐、API 费用、观察到的额度与更新时间分别展示。 |
+| 文件产物、Git 基线、补丁及应用结果 | 普通目录可打开产物。Git 项目可检查差异、冲突及实际采纳结果。 |
 
-// WebSocket 事件
-type WsEvent =
-  | { type: 'agent:update'; agentId: string; patch: Partial<Agent> }
-  | { type: 'agent:bubble'; agentId: string; text: string }
-  | { type: 'session:stats'; budgetUsed: number; commits: number }
-  | { type: 'impact:update'; nodes: ImpactNode[]; edges: ImpactEdge[] }
-  | { type: 'verify:result'; consensus: 'pass' | 'blocked'; reviewers: Reviewer[] }
-```
-
----
+Codex 提供契约及错误语义，Gemini 用同一接口实现桌面。
 
 ## 九、优先级
 
 | 阶段 | 做什么 |
 |---|---|
-| **P0** | 从想法开始或接手续做中的工作，查看代理活动和结果，继续指示。覆盖没有仓库、普通目录和已有 Git 项目的场景。 |
-| **P1** | Agent 团队 + 动画系统 |
-| **P2** | 影响图 + 验证面板 |
-| **P3** | Skill 市场 + 统计 |
-| **P4** | Wrapped + 设置 |
+| **M0** | 从想法开始或接手续做中的工作，查看代理活动和结果，继续指示。覆盖没有仓库、普通目录和已有 Git 项目的场景。 |
+| **M1** | 接入真实工具、取消与恢复、订阅、速度与进度，以及首批专家 Skill。 |
+| **M2 及后续** | 按契约接入多代理、影响分析、跨模型复核及扩展能力。完整范围见[工程里程碑](docs/47-DEVELOPMENT-PLAN.md)。 |
 
----
+## 十、交付
 
-## 十、最后一句话
-
-我们不需要"又一个好看的 dashboard"。我们需要一个**用户第一次打开就"卧槽"**的东西。
-
-这个"卧槽"来自哪里，由你判断。
-
-*产品定义、功能清单、后端接口在 docs/21-COMPLETE-PRODUCT.md 和 GPT-FINAL-SPEC.md。*
-
----
+Gemini 提交可运行的前端改动和对应的操作路径。开发阶段从已交付调研中选用与当前交互相关的原文。需要修订时沿用已有设计和同一任务的结果。
 
 ## 十一、具体该抄谁（调研结论）
 
@@ -230,7 +188,7 @@ type WsEvent =
 
 ---
 
-## 十二、设计准则（必读，原文在 docs/_ui-ref/ 304 KB）
+## 十二、设计准则与原始 skills
 
 ### 来源（不是我们编的）
 
@@ -342,125 +300,8 @@ type WsEvent =
 
 ---
 
-## 十四、后端架构：先别做桌面端
+## 十四、桌面与后端联调
 
-**8 个高星 harness 的实抓结论：**
+首发形态为 Windows Electron 桌面应用，渲染层使用 Vue 3、TypeScript、Vite 和 Pinia。Codex 提供 Node 本机服务、SQLite 和模型工具循环，Gemini 实现桌面窗口、渲染层及客户端调用桥。[桌面技术决策](docs/40-ELECTRON-DECISION.md)
 
-| 项目 | ★ | 前端 | 后端 | 通道 |
-|---|---|---|---|---|
-| openclaw | 395k | SolidJS 2.0-rc | Express 5 + ws | WS 单连接，req/res/event 三帧 |
-| deepseek-harness | 290k | React 19 + 60 个 ui-* 插件 | Cordis + node:http | unary=HTTP `/api`，stream=WS |
-| cc-haha | 15.7k | React 19 + Zustand | Bun.serve :3456 | REST + WS `/ws/<sid>` |
-| agent-orchestrator | 15.4k | React 19 + Electron | Go daemon（六边形） | OpenAPI → openapi-typescript |
-| google/ax | 15k | 无 UI | Go gRPC | protobuf |
-| ekko-studio | 11.8k | **Vue 3 + Pinia + Naive UI** | Koa + Socket.IO | HTTP + Socket.IO |
-
-**shift 的选择：**
-- 后端：Node.js + 自建本地 HTTP server（抄 cc-haha 的做法，不抄它的语言）
-- 通信：**unary = HTTP JSON `/api`；stream = WS `/ws/<sid>`**（抄 dsh）
-- 契约：**zod schema → TS 类型**（不上 gRPC，那是 Google 的规模需求）
-- 前端：**Vue 3 + TS + Vite**（ekko-studio 是唯一 Vue 3 高星 harness）
-- 桌面壳：**暂时不做**。要做时套 Tauri 2.x
-
-**三条硬判断：**
-1. **先别做桌面端** —— cc-haha 的路径对：先把 CLI + 本地 server 做扎实，桌面只是它的一个消费者。反例 CodePilot 从第一天就背着 Electron+Next 耦合的债
-2. **契约必须有，但不必上 gRPC** —— zod schema + 生成的 TS 类型 + 一份 `protocol.schema.json` 够用。关键是 schema 只有一份
-3. **`/health` 语义 + 回环 ≠ 可信** —— 先 bind 端口再初始化，用 `/health` 未答区分"活着但忙"；浏览器里任意网页都能打 `127.0.0.1`，所以任何来源都要校验
-
-**完整架构对比：** `docs/33-HARNESS-ARCHITECTURE.md`（76.8 KB / 961 行）
-
----
-
-## 十五、⚠️ 形态调整：桌面优先（不是浏览器）
-
-**用户明确要求：他平时不习惯用 CLI 开发，主要用桌面程序。**
-
-所以第一形态是 **Tauri 2.x 桌面应用**，不是浏览器标签页。
-
-### 架构
-
-```
-shift.exe（Electron 壳，200–250 MB）
-  ├── 主窗口（WebView2）
-  ├── 系统托盘（常驻）
-  ├── 原生通知
-  └── 主进程内跑 Node server（无 sidecar）
-                 ├── HTTP /api
-                 ├── WS /ws
-                 └── SQLite
-```
-
-### 你做的前端跑在 Tauri 的 WebView 里
-
-- 技术栈不变：Vue 3 + TS + Vite + Tailwind + Pinia
-- 但要考虑 WebView 兼容性（WebView2 on Windows / WebKit on macOS/Linux）
-- 端口由 OS 分配，Rust 侧读到后注入给你（`window.__SHIFT_API_BASE__`）
-
-### 桌面应用比浏览器多出的东西（这些是热度资产）
-
-1. **系统托盘** — 常驻图标 + 右键菜单，图标随 agent 状态变化（运行 amber / 完成绿）
-2. **原生通知** — 任务完成/失败时弹系统通知。**这是截图传播的核心资产**
-3. **全局快捷键** — Ctrl+Shift+S 打开，Ctrl+Shift+N 新建任务
-4. **拖拽工作区** — 把 Git 仓库文件夹拖进窗口就开始
-5. **纯净窗口** — 没有地址栏/标签页，截图就是产品本身
-
-### 前端要做的 IPC 集成
-
-```ts
-// Tauri IPC（前端调壳）
-import { invoke } from '@tauri-apps/api/core';
-invoke('set_tray_status', { status: 'running' | 'done' | 'idle' });
-invoke('notify', { title: 'Rusty 完成了 auth 重构', body: '3 commits · $1.84' });
-invoke('open_task', { taskId: '...' });  // 从通知点击打开
-
-// 壳传给前端（启动时）
-window.__SHIFT_API_BASE__ // 'http://127.0.0.1:52341'
-```
-
-### 验收要求
-
-- 双击图标 → < 1s 出窗口
-- 关窗时 sidecar 被终止（不留孤儿进程）
-- 托盘图标随状态变化
-- 任务完成/失败弹系统通知
-- 打包后生成 `.msi` / `.dmg`，安装后不依赖用户已装 Node
-
-**完整方案：`docs/37-DESKTOP-FIRST.md`**
-
----
-
-## 十六、⚠️ 桌面壳改为 Electron（推翻 Tauri）
-
-**实测数据：**
-- 纯 Tauri（Rust 后端）：Terax 6.9 MB / skills-manager 12.2 MB / OpenPencil 18.6 MB
-- **Tauri + Node sidecar：openhuman dmg 99.4 MB / msi 154.9 MB / AppImage 195.7 MB**
-- Electron：CodePilot 286.2 MB / agent-orchestrator 268.8 MB / ClawX 456.3 MB / Orkas 492.9 MB
-
-**Tauri + Node sidecar 是最差组合** —— 体积和 Electron 同量级，但多了跨语言边界和 Rust 壳维护成本。
-
-**最终：Electron + Node。** 目标体积 200–250 MB（比所有竞品轻）。
-
-### 对你的影响
-
-| 项 | 变更 |
-|---|---|
-| 运行环境 | Electron 的 Chromium（不是 WebView2/WebKit）→ **兼容性更好** |
-| 后端通信 | 主进程内跑 HTTP/WS server，端口由 OS 分配后注入 `window.__SHIFT_API_BASE__` |
-| Tauri IPC | **不再需要** `@tauri-apps/api` |
-| 托盘状态 | 通过 HTTP 调一个内部 endpoint，不用改 |
-
-### 🆕 必须从第一天就有虚拟滚动
-
-```bash
-npm i @tanstack/vue-virtual
-```
-
-**必须虚拟滚动的列表：**
-- 差异文件列表（可能几百个文件）
-- 活动时间线（可能几千条事件）
-- 任务列表
-- 日志输出
-
-依据：HN 原话 "native apps can feel heavy and janky too if not properly optimized for large lists" —— **"重"的感知来自卡顿，不是包体积。**
-
-完整论证：`docs/40-ELECTRON-DECISION.md`
+侧栏、对话、工具结果和文件可以按任务需要组合。托盘及通知应能回到相应任务，活动、日志和差异等长列表采用虚拟滚动并保留阅读位置。普通目录、已有 Git 仓库和直接输入目标都各有验收场景。[开发计划](docs/47-DEVELOPMENT-PLAN.md) · [设计资料索引](docs/48-V6-SOURCE-REVIEW.md)

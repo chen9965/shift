@@ -1,5 +1,7 @@
 # shift — FINAL PRODUCT SPEC（给 GPT 的完整规划输入）
 
+> 历史规格原稿。当前采用 Electron、Node 和 Vue，产品范围、责任分工与排期见[开发总计划](docs/47-DEVELOPMENT-PLAN.md)。
+
 > **你是这个项目的总架构师。请基于以下信息做完整的总规划，包括：功能优先级、模块划分、API 设计、数据库 schema、前端组件树、技术细节、以及你的搜索验证。**
 >
 > 产品名：shift
