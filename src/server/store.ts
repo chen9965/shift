@@ -1,10 +1,29 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fail, type Data, type Event, type Status, type StoredSession } from './protocol.js';
 
 type EventRow = Omit<Event, 'data'> & { data: string };
+const currentSchema = 3;
+
+function backupBeforeMigration(db: DatabaseSync, dir: string, version: number) {
+  const backups = path.join(dir, 'backups');
+  mkdirSync(backups, { recursive: true });
+  const name = path.join(backups, 'shift-v' + version + '-' + randomUUID() + '.sqlite');
+  const partial = name + '.partial';
+  db.prepare('VACUUM INTO ?').run(partial);
+  const copy = new DatabaseSync(partial, { readOnly: true });
+  try {
+    const integrity = copy.prepare('PRAGMA quick_check').get()?.quick_check;
+    const copiedVersion = copy.prepare('PRAGMA user_version').get()?.user_version;
+    if (integrity !== 'ok' || Number(copiedVersion) !== version)
+      throw new Error('数据库升级前的备份校验未通过。');
+  } finally {
+    copy.close();
+  }
+  renameSync(partial, name);
+}
 export class Store {
   readonly db: DatabaseSync;
   readonly listeners = new Set<(event: Event) => void>();
@@ -14,9 +33,17 @@ export class Store {
     this.db = new DatabaseSync(path.join(dir, 'shift.sqlite'));
     this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;');
     const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-    if (version > 3) {
+    if (version > currentSchema) {
       this.db.close();
       throw new Error('请使用更新版本的 Shift 打开此数据库。');
+    }
+    if (version > 0 && version < currentSchema) {
+      try {
+        backupBeforeMigration(this.db, dir, version);
+      } catch (error) {
+        this.db.close();
+        throw error;
+      }
     }
     if (!version)
       this.db.exec(
