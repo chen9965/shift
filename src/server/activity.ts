@@ -2,6 +2,13 @@ import type { Store } from './store.js';
 import type { Connections } from './connections.js';
 import type { Data } from './protocol.js';
 
+export function codexActivityStatus(kind: unknown) {
+  if (kind === 'started') return 'running';
+  if (kind === 'completed' || kind === 'interrupted') return kind;
+  // An interaction reports contact, without giving a new execution state.
+  return undefined;
+}
+
 export const activityKinds = new Set([
   'session.created',
   'status',
@@ -117,12 +124,20 @@ export function activity(store: Store, connections: Connections) {
         speedSource: null,
         model: null,
         tool: null,
-        status: 'idle',
+        status: 'unknown',
         skillId: null,
       };
       child.title = r.title || child.title;
       child.status = r.status || child.status;
       child.model = r.model || child.model;
+      if ('plan' in r) child.plan = r.plan;
+      if ('tool' in r) child.tool = r.tool;
+      if ('tokensPerSecond' in r) {
+        child.tokensPerSecond = r.tokensPerSecond;
+        child.speedSource = r.speedSource;
+      }
+      if (['completed', 'interrupted', 'failed', 'cancelled', 'shutdown'].includes(child.status))
+        child.tool = null;
       child.updatedAt = at;
       children.set(id, child);
       if (r.relation) {

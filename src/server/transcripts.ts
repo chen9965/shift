@@ -1,4 +1,5 @@
 import type { Data } from './protocol.js';
+import { codexActivityStatus } from './activity.js';
 
 type Entry = Record<string, any>;
 interface Imported {
@@ -38,13 +39,12 @@ export function eventMapper(
       if (r.type === 'event_msg') {
         const item = p.item;
         if (p.type === 'item_completed' && item?.type === 'SubAgentActivity' && item.agent_thread_id) {
-          const state = item.kind === 'started' || item.kind === 'interacted' ? 'running' : item.kind;
           add('agent.activity', {
             child: item.agent_thread_id,
             path: item.agent_path,
             title: item.agent_path,
             model: item.model,
-            status: state,
+            status: codexActivityStatus(item.kind),
           });
         }
         if (p.type === 'task_started') add('status', { status: 'running' });

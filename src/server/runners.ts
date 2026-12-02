@@ -3,9 +3,10 @@ import { mkdir } from 'node:fs/promises';
 import { executable, runnerEnv, type Profile, type Runner } from './connections.js';
 import { history, instructions } from './api-model.js';
 import { toolsFor, runTool, type Context } from './tools.js';
-import { Lines, Rpc, type Wire } from './runner-transport.js';
+import { clientInfo, Lines, Rpc, type Wire } from './runner-transport.js';
 import type { Event } from './protocol.js';
 import { StreamSample } from './stream-metrics.js';
+import { codexActivityStatus } from './activity.js';
 
 function promptFor(ctx: Context, events: Event[], skill: string) {
   const messages = history(events);
@@ -39,7 +40,10 @@ function summary(value: unknown) {
 async function codexTurn(io: Lines, ctx: Context, p: Profile, cwd: string, prompt: string) {
   const rpc = new Rpc(io, false);
   let rootThread = '';
-  let sample = new StreamSample();
+  const threads = new Map<string, { sample: StreamSample; tools: Map<string, string> }>();
+  function trackThread(id: string) {
+    if (!threads.has(id)) threads.set(id, { sample: new StreamSample(), tools: new Map() });
+  }
   let result!: (v: void) => void, failed!: (e: Error) => void;
   const complete = new Promise<void>((resolve, reject) => {
     result = resolve;
@@ -62,32 +66,43 @@ async function codexTurn(io: Lines, ctx: Context, p: Profile, cwd: string, promp
     throw new Error('Unsupported client request: ' + m);
   };
   rpc.notify = (m, a) => {
+    if (m === 'thread/started') {
+      const spawned = a.thread?.source?.subagent?.thread_spawn;
+      if (spawned && threads.has(spawned.parent_thread_id) && a.thread.id) {
+        trackThread(a.thread.id);
+        ctx.emit('agent.activity', {
+          root: rootThread,
+          parent: spawned.parent_thread_id,
+          child: a.thread.id,
+          relation: 'spawnAgent',
+          path: spawned.agent_path,
+          title: spawned.agent_nickname || spawned.agent_path,
+        });
+      }
+      return;
+    }
+    const thread = threads.get(a.threadId);
+    if (!thread) return;
+    const isRoot = a.threadId === rootThread;
     const item = a.item;
-    if (m === 'item/agentMessage/delta') {
-      sample.chunk();
-      ctx.emit('assistant.delta', { text: a.delta });
-    }
-    if (m === 'item/completed' && item?.type === 'agentMessage' && item.text) {
-      sample.message();
-      ctx.emit('assistant.message', { text: item.text });
-    }
-    if (
-      m === 'item/started' &&
-      item &&
-      !['agentMessage', 'reasoning', 'userMessage'].includes(item.type)
-    )
-      sample.exclude();
-    if (m === 'item/completed' && item?.type === 'subAgentActivity')
+    if (m === 'item/completed' && item?.type === 'subAgentActivity' && item.agentThreadId) {
+      trackThread(item.agentThreadId);
       ctx.emit('agent.activity', {
         root: rootThread,
         child: item.agentThreadId,
+        path: item.agentPath,
         title: item.agentPath,
         model: item.model,
-        status: item.kind === 'interacted' ? 'running' : item.kind === 'started' ? 'running' : item.kind,
+        status: codexActivityStatus(item.kind),
       });
+    }
     if ((m === 'item/started' || m === 'item/completed') && item?.type === 'collabAgentToolCall') {
       for (const child of item.receiverThreadIds || []) {
         const state = item.agentsStates?.[child];
+        if (item.tool === 'spawnAgent' && item.status !== 'completed') continue;
+        if (item.tool !== 'spawnAgent' && !threads.has(child) && (!state || state.status === 'notFound'))
+          continue;
+        trackThread(child);
         ctx.emit('agent.activity', {
           root: rootThread,
           parent: item.senderThreadId,
@@ -95,15 +110,40 @@ async function codexTurn(io: Lines, ctx: Context, p: Profile, cwd: string, promp
           relation: item.tool,
           title: item.tool === 'spawnAgent' ? String(item.prompt || '').slice(0, 80) : undefined,
           model: item.model ?? null,
-          status: state?.status ?? item.status,
+          status: state?.status === 'errored' ? 'failed' : state?.status,
         });
       }
     }
+    const reportChild = (data: Wire) =>
+      ctx.emit('agent.activity', { root: rootThread, child: a.threadId, ...data });
+    if (!isRoot && m === 'turn/started') {
+      thread.tools.clear();
+      thread.sample = new StreamSample();
+      reportChild({ status: 'running', plan: null, tool: null, tokensPerSecond: null, speedSource: null });
+    }
+    if (m === 'item/agentMessage/delta') {
+      thread.sample.chunk();
+      if (isRoot) ctx.emit('assistant.delta', { text: a.delta });
+    }
+    if (m === 'item/completed' && item?.type === 'agentMessage' && item.text) {
+      thread.sample.message();
+      if (isRoot) ctx.emit('assistant.message', { text: item.text });
+    }
+    if (
+      m === 'item/started' &&
+      item &&
+      !['agentMessage', 'reasoning', 'userMessage'].includes(item.type)
+    )
+      thread.sample.exclude();
     if (
       (m === 'item/started' || m === 'item/completed') &&
       ['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch'].includes(item?.type)
     ) {
-      if (m === 'item/started')
+      if (!isRoot) {
+        if (m === 'item/started') thread.tools.set(item.id, item.type);
+        else thread.tools.delete(item.id);
+        reportChild({ tool: [...thread.tools.values()].at(-1) ?? null });
+      } else if (m === 'item/started')
         ctx.emit('tool.start', {
           id: item.id,
           name: item.type,
@@ -119,23 +159,34 @@ async function codexTurn(io: Lines, ctx: Context, p: Profile, cwd: string, promp
             (!('exitCode' in item) || item.exitCode === 0),
         });
     }
-    if (m === 'turn/plan/updated') publicPlan(ctx, a.plan || []);
+    if (m === 'turn/plan/updated') {
+      const items = a.plan || [];
+      if (isRoot) publicPlan(ctx, items);
+      else {
+        const completed = items.filter((i: Wire) => i.status === 'completed').length;
+        reportChild({ plan: items.length ? { completed, total: items.length } : null });
+      }
+    }
     if (m === 'thread/tokenUsage/updated' && a.tokenUsage?.last) {
       const u = a.tokenUsage.last,
-        rate = sample.metric(
+        rate = thread.sample.metric(
           typeof u.reasoningOutputTokens === 'number' ? u.outputTokens - u.reasoningOutputTokens : null,
         );
-      ctx.emit('usage', {
-        inputTokens: u.inputTokens,
-        outputTokens: u.outputTokens,
-        ...rate,
-        source: rate.tokensPerSecond
-          ? 'Codex · 可见输出 token / 本机接收窗口（估算）'
-          : 'Codex app-server · tokenUsage.last',
-      });
-      sample = new StreamSample();
+      const source = rate.tokensPerSecond
+        ? 'Codex · 可见输出 token / 本机接收窗口（估算）'
+        : 'Codex app-server · tokenUsage.last';
+      if (isRoot)
+        ctx.emit('usage', { inputTokens: u.inputTokens, outputTokens: u.outputTokens, ...rate, source });
+      else if (rate.tokensPerSecond)
+        reportChild({ tokensPerSecond: rate.tokensPerSecond, speedSource: source });
+      thread.sample = new StreamSample();
     }
     if (m === 'turn/completed') {
+      if (!isRoot) {
+        thread.tools.clear();
+        reportChild({ status: a.turn.status, tool: null });
+        return;
+      }
       if (a.turn.status === 'completed') result();
       else failed(new Error(a.turn.error?.message || 'Codex ' + a.turn.status));
     }
@@ -143,7 +194,7 @@ async function codexTurn(io: Lines, ctx: Context, p: Profile, cwd: string, promp
   await rpc.call(
     'initialize',
     {
-      clientInfo: { name: 'shift', title: 'Shift', version: '0.1.0' },
+      clientInfo: { ...clientInfo, title: 'Shift' },
       capabilities: { experimentalApi: true },
     },
     90000,
@@ -170,6 +221,7 @@ async function codexTurn(io: Lines, ctx: Context, p: Profile, cwd: string, promp
     90000,
   );
   rootThread = thread.thread.id;
+  trackThread(rootThread);
   ctx.emit('model', {
     provider: 'Codex',
     model: thread.model ?? p.model ?? null,
@@ -227,7 +279,7 @@ async function acpTurn(io: Lines, ctx: Context, p: Profile, cwd: string, prompt:
   };
   await rpc.call(
     'initialize',
-    { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'shift', version: '0.1.0' } },
+    { protocolVersion: 1, clientCapabilities: {}, clientInfo },
     90000,
   );
   const session = await rpc.call('session/new', { cwd, mcpServers: [] }, 90000);

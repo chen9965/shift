@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { stopChild } from './tools.js';
+import manifest from '../../package.json' with { type: 'json' };
+export const clientInfo = { name: 'shift', version: manifest.version };
 export type Wire = Record<string, any>;
 // Both official RPC transports use newline-delimited JSON. Stderr is kept out of event payloads.
 export class Lines {

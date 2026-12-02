@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import { executable, runnerEnv, type Profile, type Runner } from './connections.js';
-import { Lines, Rpc, type Wire } from './runner-transport.js';
+import { clientInfo, Lines, Rpc, type Wire } from './runner-transport.js';
 import { fail, reason } from './protocol.js';
 
 export async function inspectConnection(p: Profile, cwd: string) {
@@ -56,7 +56,7 @@ export async function inspectConnection(p: Profile, cwd: string) {
     if (google) {
       const info = await rpc.call(
         'initialize',
-        { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'shift', version: '0.1.0' } },
+        { protocolVersion: 1, clientCapabilities: {}, clientInfo },
         35000,
       );
       return {
@@ -69,7 +69,7 @@ export async function inspectConnection(p: Profile, cwd: string) {
     }
     await rpc.call(
       'initialize',
-      { clientInfo: { name: 'shift', version: '0.1.0' }, capabilities: {} },
+      { clientInfo, capabilities: {} },
       35000,
     );
     rpc.note('initialized');
