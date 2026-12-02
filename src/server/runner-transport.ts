@@ -6,6 +6,7 @@ export type Wire = Record<string, any>;
 export class Lines {
   private child;
   readonly ended: Promise<never>;
+  private readonly exited: Promise<void>;
   private stop: () => void;
   private onExit!: (error: Error) => void;
   onMessage: (msg: Wire) => void = () => {};
@@ -32,9 +33,12 @@ export class Lines {
     void this.ended.catch(() => {});
     this.child.stdin.on('error', (e) => this.onExit(e));
     this.child.on('error', (e) => this.onExit(e));
-    this.child.on('close', (code) =>
-      this.onExit(new Error('官方客户端已退出，退出码 ' + String(code) + '。请检查客户端授权与诊断。')),
-    );
+    this.exited = new Promise((resolve) => {
+      this.child.once('close', (code) => {
+        this.onExit(new Error('官方客户端已退出，退出码 ' + String(code) + '。请检查客户端授权与诊断。'));
+        resolve();
+      });
+    });
     this.child.stderr.resume();
     const rl = createInterface({ input: this.child.stdout, crlfDelay: Infinity });
     rl.on('line', (line) => {
@@ -54,7 +58,8 @@ export class Lines {
   close() {
     this.signal.removeEventListener('abort', this.stop);
     this.child.stdin.end();
-    stopChild(this.child);
+    if (!this.signal.aborted) stopChild(this.child);
+    return this.exited;
   }
 }
 export class Rpc {

@@ -56,6 +56,7 @@ export interface Context {
   session: StoredSession;
   turnId: string;
   signal: AbortSignal;
+  pendingTools: Set<Promise<string>>;
   emit(kind: string, data: Data): void;
   approve(name: string, detail: string): Promise<boolean>;
 }
@@ -137,6 +138,18 @@ async function currentHash(target: string) {
     return digest(await readBytes(target));
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw e;
+  }
+}
+export async function locateWrittenFile(root: string, relativePath: string, hash: string, bytes: number) {
+  try {
+    const target = await checked(root, partsOf(relativePath));
+    const info = await lstat(target);
+    if (!info.isFile()) fail(409, 'artifact_moved', '交付位置已不再是普通文件。');
+    const matchesReceipt = info.size === bytes && digest(await readBytes(target)) === hash;
+    return { path: target, relativePath, matchesReceipt };
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') fail(404, 'artifact_missing', '交付文件已被移动或移除。');
     throw e;
   }
 }

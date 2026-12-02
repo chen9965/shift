@@ -7,14 +7,17 @@ Renderer calls are same-origin. Exchange the URL fragment `#bootstrap=<token>` w
 | Request | Data |
 | --- | --- |
 | GET /api/state | `{sessions:Session[], connections:Connection[], skills:Skill[]}` |
+| GET or POST /api/view-state/:key | Read `{key,value,revision}`. Write `{value,expectedRevision}`. An absent record is revision zero with a null value. A conflicting edit returns HTTP 409, and resending the same stored value is idempotent. |
 | POST /api/workspaces/pick | `{path:string|null}`; an approved location for selecting a workspace |
 | POST /api/sessions | Send `{connectionId,workspacePath?,skillId?,mode?}`. Returns Session. Modes are `ask` (default), `plan` (read only) and `isolated` (requires clean Git repo). Workspace can be absent. |
 | GET /api/sessions/:id | `{session:Session,events:Event[]}` |
 | POST /api/sessions/:id/workspace | Send `{path}` returned by picker to attach a directory between turns. Returns Session. |
-| POST /api/sessions/:id/messages | Send `{text,requestId}` using one UUID per submission, reused on retry. Returns `{turnId}`. |
+| POST /api/sessions/:id/messages | Send `{text,requestId,interrupt?}` using one UUID per submission, reused on retry. A user adjustment with `interrupt:true` stops the current turn, releases approvals and waits for its runner and tools to stop before starting the next turn in the same session. Returns `{turnId}`. |
 | POST /api/sessions/:id/cancel | `{cancelled:boolean}` |
 | POST /api/sessions/:id/approvals/:approvalId | Send `{allow:boolean}`. Returns `{accepted:boolean}`. |
-| GET /api/sessions/:id/diff | `{isGit,files:[{path,status}],patch,truncated,baseline}` |
+| GET /api/sessions/:id/artifacts/:seq | Resolve a native successful file-write receipt to `{path,relativePath,matchesReceipt}`. The sequence is the tool.result event. The path uses the approved directory at the time of the write. |
+| GET /api/sessions/:id/diff | `{isGit,files:[{path,status,from?}],patch,truncated,baseline,comparisonRef}`. The baseline identifies the exact patch. comparisonRef is a pinned commit or null when following HEAD. |
+| POST /api/sessions/:id/review-base | In a non-isolated Git session, including an imported one, send `{ref}` with a branch, tag, commit, or null to follow HEAD. Returns the resulting diff. A selected name resolves once to a commit. Choosing another directory resets the comparison. |
 | POST /api/sessions/:id/apply | Isolated mode only. Send `{baseline}`. Returns `{applied:boolean}`. |
 | POST /api/connections | Add API profile `{kind:"openai-compatible",label,baseUrl,model,apiKey?,envName?}`, or local official runner profile `{kind:"codex"|"claude"|"antigravity",label,model?}`. Returns Connection. |
 | POST /api/import | Native picker selects an existing original Codex/Claude JSONL transcript. Returns Session or null. |
@@ -37,6 +40,8 @@ Connect `/ws?sessionId=<id>&after=<lastSeq>`. Server sends one Event per frame, 
 | review | `{path,baseline}` |
 
 External transcripts have connectionId `external` and use the same event shapes. They are read-only. For sources without a rate or plan, leave that metric empty. Conversation history, exact errors and recovered interruptions remain readable when providers are offline.
+
+Desktop navigation, drafts and reading positions live in the service data directory, independent of the random listening port. The `view` value contains `activeSessionId,stageMode,theme,sidebarCollapsed`. A `draft:new` or `draft:<sessionId>` value is unsent text. A `position:<sessionId>` value is a scroll offset in pixels. Null clears a value. Opening saved state never submits a message to a provider.
 
 ## Parallel activity and connection details
 

@@ -14,7 +14,7 @@ export class Store {
     this.db = new DatabaseSync(path.join(dir, 'shift.sqlite'));
     this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;');
     const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-    if (version > 2) {
+    if (version > 3) {
       this.db.close();
       throw new Error('请使用更新版本的 Shift 打开此数据库。');
     }
@@ -44,6 +44,13 @@ export class Store {
           'COMMIT',
         ].join(';'),
       );
+    if (version < 3)
+      this.db.exec([
+        'BEGIN IMMEDIATE',
+        'CREATE TABLE view_state(key TEXT PRIMARY KEY, value TEXT NOT NULL, revision INTEGER NOT NULL)',
+        'PRAGMA user_version=3',
+        'COMMIT',
+      ].join(';'));
   }
   atomic<T>(work: () => T): T {
     if (this.transactionEvents) return work();
@@ -146,15 +153,16 @@ export class Store {
       }
     });
   }
+  previousRequest(id: string, requestId: string, text: string) {
+    const row = this.db
+      .prepare('SELECT turnId,text FROM requests WHERE sessionId=? AND requestId=?')
+      .get(id, requestId);
+    if (!row) return null;
+    if (row.text !== text) fail(409, 'request_conflict', '这次提交的内容已更改。');
+    return { turnId: String(row.turnId) };
+  }
   begin(id: string, requestId: string, text: string) {
     return this.atomic(() => {
-      const existing = this.db
-        .prepare('SELECT turnId,text FROM requests WHERE sessionId=? AND requestId=?')
-        .get(id, requestId);
-      if (existing) {
-        if (existing.text !== text) fail(409, 'request_conflict', '这次提交的内容已更改。');
-        return { turnId: String(existing.turnId), fresh: false };
-      }
       const s = this.session(id);
       if (s.connectionId === 'external') fail(409, 'read_only', '此会话来自外部工具。');
       if (['running', 'awaiting_approval'].includes(s.status))
@@ -171,7 +179,7 @@ export class Store {
           .run(Array.from(text).slice(0, 55).join(''), id);
       this.event(id, turnId, 'user.message', { text });
       this.setStatus(id, turnId, 'running');
-      return { turnId, fresh: true };
+      return { turnId };
     });
   }
   close() {

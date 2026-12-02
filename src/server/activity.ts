@@ -97,11 +97,17 @@ export function activity(store: Store, connections: Connections) {
     nodes.push(node);
     const children = new Map<string, Actor>(),
       relations = new Map<string, (typeof edges)[number]>();
-    for (const record of subagents.all(s.id)) {
-      const r = JSON.parse(String(record.data));
+    const reports = subagents.all(s.id).map((row) => ({
+      data: JSON.parse(String(row.data)),
+      at: Number(row.at),
+    }));
+    const aliases = new Map<string, string>();
+    for (const { data } of reports) {
+      if (data.path && data.child && data.child !== data.path) aliases.set(data.path, data.child);
+    }
+    for (const { data: r, at } of reports) {
       if (!r.child) continue;
-      const id = s.id + '/agent/' + r.child,
-        at = Number(record.at);
+      const id = s.id + '/agent/' + (aliases.get(r.child) ?? r.child);
       const child = children.get(id) ?? {
         ...node,
         id,
@@ -111,6 +117,8 @@ export function activity(store: Store, connections: Connections) {
         speedSource: null,
         model: null,
         tool: null,
+        status: 'idle',
+        skillId: null,
       };
       child.title = r.title || child.title;
       child.status = r.status || child.status;
@@ -118,7 +126,9 @@ export function activity(store: Store, connections: Connections) {
       child.updatedAt = at;
       children.set(id, child);
       if (r.relation) {
-        const from = r.parent && r.parent !== r.root ? s.id + '/agent/' + r.parent : s.id;
+        const from = r.parent && r.parent !== r.root
+          ? s.id + '/agent/' + (aliases.get(r.parent) ?? r.parent)
+          : s.id;
         relations.set(from + ' ' + id + ' ' + r.relation, { from, to: id, kind: r.relation, at });
       }
     }

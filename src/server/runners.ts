@@ -48,7 +48,9 @@ async function codexTurn(io: Lines, ctx: Context, p: Profile, cwd: string, promp
   void complete.catch(() => {});
   rpc.request = async (m, a) => {
     if (m === 'item/tool/call') {
-      const out = await runTool(ctx, a.tool, a.arguments, a.callId);
+      const work = runTool(ctx, a.tool, a.arguments, a.callId);
+      ctx.pendingTools.add(work);
+      const out = await work.finally(() => ctx.pendingTools.delete(work));
       return {
         contentItems: [{ type: 'inputText', text: out }],
         success: !Object.hasOwn(JSON.parse(out), 'error'),
@@ -410,6 +412,6 @@ export async function runnerTurn(
     else if (kind === 'antigravity') await acpTurn(io, ctx, p, cwd, prompt);
     else await claudeTurn(io, ctx, prompt);
   } finally {
-    io.close();
+    await io.close();
   }
 }

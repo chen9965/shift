@@ -18,27 +18,70 @@ interface Live {
   decisions: Map<string, Pending>;
   done: Promise<void>;
   closing: boolean;
+  redirecting: boolean;
+}
+interface Redirect {
+  requestId: string;
+  text: string;
+  stopped: boolean;
+  result: Promise<{ turnId: string }>;
 }
 export class Engine {
   private live = new Map<string, Live>();
+  private redirects = new Map<string, Redirect>();
+  private closing = false;
   constructor(
     readonly store: Store,
     readonly connections: Connections,
   ) {}
-  send(id: string, text: string, requestId: string) {
-    const { turnId, fresh } = this.store.begin(id, requestId, text);
-    if (fresh) {
-      const controller = new AbortController();
-      const live: Live = {
-        controller,
-        turnId,
-        decisions: new Map(),
-        done: Promise.resolve(),
-        closing: false,
-      };
-      this.live.set(id, live);
-      live.done = this.execute(id, live);
+  async send(id: string, text: string, requestId: string, interrupt = false) {
+    const previous = this.store.previousRequest(id, requestId, text);
+    if (previous) return previous;
+    if (this.closing) fail(503, 'closing', 'Shift 正在关闭。');
+    const redirect = this.redirects.get(id);
+    if (redirect) {
+      if (redirect.requestId !== requestId)
+        fail(409, 'turn_switching', '上一条调整正在生效，请稍后再发。');
+      if (redirect.text !== text) fail(409, 'request_conflict', '这次提交的内容已更改。');
+      return redirect.result;
     }
+    const current = this.live.get(id);
+    if (!current) return this.start(id, text, requestId);
+    if (!interrupt) fail(409, 'turn_active', '当前任务仍在执行，可以调整任务或停止。');
+
+    // Acknowledge the instruction only after the previous runner and its tools have stopped.
+    // An unacknowledged submission can safely be retried with the same request ID.
+    const next: Redirect = {
+      requestId,
+      text,
+      stopped: false,
+      result: current.done.then(() => {
+        if (next.stopped || this.closing) fail(409, 'adjustment_stopped', '本次调整已停止。');
+        return this.start(id, text, requestId);
+      }),
+    };
+    this.redirects.set(id, next);
+    current.redirecting = true;
+    current.controller.abort();
+    this.clearDecisions(id, current);
+    try {
+      return await next.result;
+    } finally {
+      this.redirects.delete(id);
+    }
+  }
+  private start(id: string, text: string, requestId: string) {
+    const { turnId } = this.store.begin(id, requestId, text);
+    const live: Live = {
+      controller: new AbortController(),
+      turnId,
+      decisions: new Map(),
+      done: Promise.resolve(),
+      closing: false,
+      redirecting: false,
+    };
+    this.live.set(id, live);
+    live.done = this.execute(id, live);
     return { turnId };
   }
   private async execute(id: string, live: Live) {
@@ -49,6 +92,7 @@ export class Engine {
       session,
       turnId,
       signal,
+      pendingTools: new Set(),
       emit: (kind, data) => {
         signal.throwIfAborted();
         this.store.event(id, turnId, kind, data);
@@ -81,10 +125,14 @@ export class Engine {
     } catch (e) {
       if (live.closing)
         this.store.setStatus(id, turnId, 'interrupted', '桌面已关闭。可以从现有记录继续。');
+      else if (live.redirecting)
+        this.store.setStatus(id, turnId, 'interrupted', '已按新的指示停止上一轮执行。');
       else if (signal.aborted) this.store.setStatus(id, turnId, 'cancelled', '已停止执行。');
       else this.store.setStatus(id, turnId, 'failed', reason(e));
     } finally {
+      live.controller.abort();
       this.clearDecisions(id, live);
+      await Promise.allSettled(ctx.pendingTools);
       this.live.delete(id);
     }
   }
@@ -116,21 +164,28 @@ export class Engine {
     return { accepted: true };
   }
   cancel(id: string) {
+    const next = this.redirects.get(id);
+    if (next) next.stopped = true;
     const l = this.live.get(id);
-    if (!l) return { cancelled: false };
+    if (!l) return { cancelled: !!next };
+    l.redirecting = false;
     l.controller.abort();
     this.clearDecisions(id, l);
     return { cancelled: true };
   }
   active(id: string) {
-    return this.live.has(id);
+    return this.live.has(id) || this.redirects.has(id);
   }
   async close() {
+    this.closing = true;
     const all = [...this.live.entries()];
     for (const [id, l] of all) {
       l.closing = true;
       this.cancel(id);
     }
-    await Promise.allSettled(all.map(([, l]) => l.done));
+    await Promise.allSettled([
+      ...all.map(([, l]) => l.done),
+      ...[...this.redirects.values()].map((s) => s.result),
+    ]);
   }
 }

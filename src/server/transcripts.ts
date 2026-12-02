@@ -36,6 +36,17 @@ export function eventMapper(
       });
     if (source === 'Codex') {
       if (r.type === 'event_msg') {
+        const item = p.item;
+        if (p.type === 'item_completed' && item?.type === 'SubAgentActivity' && item.agent_thread_id) {
+          const state = item.kind === 'started' || item.kind === 'interacted' ? 'running' : item.kind;
+          add('agent.activity', {
+            child: item.agent_thread_id,
+            path: item.agent_path,
+            title: item.agent_path,
+            model: item.model,
+            status: state,
+          });
+        }
         if (p.type === 'task_started') add('status', { status: 'running' });
         if (p.type === 'token_count') {
           const u = p.info?.last_token_usage;
@@ -69,10 +80,22 @@ export function eventMapper(
         }
       }
       if (p.type === 'function_call_output' || p.type === 'custom_tool_call_output') {
+        const name = tools.get(p.call_id) || findTool(p.call_id) || 'Codex';
+        if (name === 'spawn_agent' || name === 'collaboration.spawn_agent') {
+          let result;
+          try {
+            result = typeof p.output === 'string' ? JSON.parse(p.output) : p.output;
+          } catch {
+            // Only a structured, successful creation receipt establishes a collaboration edge.
+          }
+          const child = result?.agent_id ?? result?.task_name;
+          if (typeof child === 'string' && child && !result.error)
+            add('agent.activity', { child, path: result.task_name, title: result.task_name, relation: 'spawnAgent' });
+        }
         // Tool output does not generally encode a process exit status.
         add('tool.result', {
           id: p.call_id,
-          name: tools.get(p.call_id) || findTool(p.call_id) || 'Codex',
+          name,
           output: typeof p.output === 'string' ? p.output : JSON.stringify(p.output),
           ok: null,
         });

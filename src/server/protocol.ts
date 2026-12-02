@@ -79,9 +79,16 @@ export const createSession = z
   })
   .strict();
 export const message = z
-  .object({ text: z.string().trim().min(1).max(120000), requestId: z.string().min(1).max(160) })
+  .object({
+    text: z.string().trim().min(1).max(120000),
+    requestId: z.string().min(1).max(160),
+    interrupt: z.boolean().optional(),
+  })
   .strict();
 export const approval = z.object({ allow: z.boolean() }).strict();
+export const reviewBase = z.object({
+  ref: z.string().trim().min(1).max(256).regex(/^[^\x00-\x1f\x7f]+$/).nullable(),
+}).strict();
 export const planItems = z
   .array(
     z.object({

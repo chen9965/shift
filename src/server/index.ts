@@ -13,8 +13,10 @@ import { legacySessions } from './legacy.js';
 import { activity, activityKinds } from './activity.js';
 import { inspectConnection } from './account.js';
 import { skills } from './skills.js';
-import { diff, isolate, apply } from './git.js';
+import { diff, isolate, apply, resolveReviewBase } from './git.js';
 import { Transcripts } from './transcript-library.js';
+import { viewState } from './view-state.js';
+import { writtenArtifact } from './artifacts.js';
 import {
   ApiError,
   approval,
@@ -23,6 +25,7 @@ import {
   message,
   publicSession,
   reason,
+  reviewBase,
   type ServiceOptions,
 } from './protocol.js';
 const mime: Record<string, string> = {
@@ -180,6 +183,8 @@ export async function startShift(options: ServiceOptions) {
       let data: unknown;
       if (route === '/api/state' && !post)
         data = { sessions: store.list().map(publicSession), connections: connections.list(), skills };
+      else if (resource.length === 2 && resource[0] === 'view-state' && resource[1])
+        data = viewState(store, resource[1], post ? input : undefined);
       else if (route === '/api/activity' && !post) data = activity(store, connections);
       else if (route === '/api/connections')
         data = post ? connections.add(input, (p) => workspaceGrants.has(p)) : connections.list();
@@ -229,7 +234,7 @@ export async function startShift(options: ServiceOptions) {
             store.db
               .prepare('INSERT INTO git_intents(sessionId,originalRef) VALUES(?,?)')
               .run(id, String(layout.originalRef));
-          store.event(id, null, 'session.created', {});
+          store.event(id, null, 'session.created', { workspacePath: p });
           return publicSession(s);
         });
       } else if (route === '/api/sessions' && !post) data = store.list().map(publicSession);
@@ -241,25 +246,39 @@ export async function startShift(options: ServiceOptions) {
         else if (post && action === 'messages') {
           if (busy.has(id)) fail(409, 'session_busy', '此会话正在更新。');
           const a = message.parse(input);
-          data = engine.send(id, a.text, a.requestId);
+          data = await engine.send(id, a.text, a.requestId, a.interrupt);
         } else if (post && action === 'refresh') data = publicSession(await transcripts.refresh(id));
         else if (post && action === 'cancel') data = engine.cancel(id);
         else if (post && resource.length === 4 && resource[2] === 'approvals')
           data = engine.decide(id, resource[3]!, approval.parse(input).allow);
+        else if (!post && resource.length === 4 && resource[2] === 'artifacts')
+          data = await writtenArtifact(store, s, resource[3]!);
         else if (!post && action === 'diff') data = await diff(s, dir);
         else if (!post && action === 'legacy') data = await legacySessions(s.workspacePath);
-        else if (post && ['workspace', 'apply', 'review'].includes(action)) {
+        else if (post && ['workspace', 'apply', 'review', 'review-base'].includes(action)) {
           if (engine.active(id) || busy.has(id)) fail(409, 'session_busy', '请等待当前操作结束。');
           busy.add(id);
           try {
             if (action === 'workspace') {
               if (s.mode === 'isolated') fail(409, 'isolated_workspace', '隔离会话已绑定工作区。');
               const p = await workspace(z.object({ path: z.string() }).parse(input).path);
-              store.db
-                .prepare('UPDATE sessions SET workspacePath=?,executionPath=?,updatedAt=? WHERE id=?')
-                .run(p, p, Date.now(), id);
-              store.event(id, null, 'workspace', { path: p });
-              data = publicSession(store.session(id));
+              data = store.atomic(() => {
+                store.db
+                  .prepare('UPDATE sessions SET workspacePath=?,executionPath=?,baseline=?,updatedAt=? WHERE id=?')
+                  .run(p, p, s.workspacePath === p ? s.baseline : null, Date.now(), id);
+                store.event(id, null, 'workspace', { path: p });
+                return publicSession(store.session(id));
+              });
+            } else if (action === 'review-base') {
+              const { ref } = reviewBase.parse(input);
+              const baseline = await resolveReviewBase(s, ref);
+              const result = await diff({ ...s, baseline }, dir);
+              if (baseline !== s.baseline)
+                store.atomic(() => {
+                  store.db.prepare('UPDATE sessions SET baseline=? WHERE id=?').run(baseline, id);
+                  store.event(id, null, 'review.base', { ref, commit: baseline });
+                });
+              data = result;
             } else if (action === 'apply') {
               const { baseline } = z.object({ baseline: z.string() }).parse(input);
               const key = path.resolve(s.workspacePath || '.').toLowerCase();

@@ -52,13 +52,32 @@ export async function isolate(dir: string, id: string) {
 }
 interface Diff {
   isGit: boolean;
-  files: { path: string; status: string }[];
+  files: { path: string; status: string; from?: string }[];
   patch: string;
   truncated: boolean;
   baseline: string | null;
+  comparisonRef: string | null;
 }
-const empty: Diff = { isGit: false, files: [], patch: '', truncated: false, baseline: null };
+const empty: Diff = {
+  isGit: false, files: [], patch: '', truncated: false, baseline: null, comparisonRef: null,
+};
 const diffArgs = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--find-renames'];
+export async function resolveReviewBase(s: StoredSession, ref: string | null) {
+  if (s.mode === 'isolated') fail(409, 'isolated_baseline', '隔离任务沿用创建时的 Git 基线。');
+  if (!s.executionPath || !(await rootOf(s.executionPath)))
+    fail(409, 'git_required', '请先关联本地 Git 目录。');
+  if (ref === null) return null;
+  try {
+    const commit = await git(s.executionPath, [
+      'rev-parse', '--verify', '--quiet', '--end-of-options', ref + '^{commit}',
+    ]);
+    return commit.trim();
+  } catch (e) {
+    if ((e as { code?: number }).code === 1)
+      fail(400, 'invalid_git_ref', '找不到指定的 Git 提交或分支。');
+    throw e;
+  }
+}
 export async function diff(s: StoredSession, tmp = os.tmpdir()): Promise<Diff> {
   const dir = s.executionPath;
   if (!dir || !(await rootOf(dir))) return { ...empty };
@@ -87,7 +106,10 @@ export async function diff(s: StoredSession, tmp = os.tmpdir()): Promise<Diff> {
     } finally {
       await file.close();
     }
-    return { isGit: true, files, patch, truncated: size > 450000, baseline: base + ':' + tree };
+    return {
+      isGit: true, files, patch, truncated: size > 450000,
+      baseline: base + ':' + tree, comparisonRef: s.baseline,
+    };
   });
 }
 export async function apply(

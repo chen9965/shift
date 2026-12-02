@@ -107,6 +107,6 @@ export async function inspectConnection(p: Profile, cwd: string) {
     }
     return data;
   } finally {
-    io.close();
+    await io.close();
   }
 }
