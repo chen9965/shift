@@ -110,6 +110,7 @@ function partsOf(input: string) {
 }
 async function checked(root: string, parts: string[], allowMissing = false) {
   let target = await realpath(root);
+  if (path.relative(root, target) !== '') throw new Error('工作目录指向已发生变化，请重新选择。');
   for (const part of parts) {
     target = path.join(target, part);
     try {

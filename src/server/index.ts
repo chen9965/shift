@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { Store } from './store.js';
 import { Connections } from './connections.js';
 import { Engine } from './engine.js';
+import { legacySessions } from './legacy.js';
 import { activity, activityKinds } from './activity.js';
 import { inspectConnection } from './account.js';
 import { skills } from './skills.js';
@@ -246,6 +247,7 @@ export async function startShift(options: ServiceOptions) {
         else if (post && resource.length === 4 && resource[2] === 'approvals')
           data = engine.decide(id, resource[3]!, approval.parse(input).allow);
         else if (!post && action === 'diff') data = await diff(s, dir);
+        else if (!post && action === 'legacy') data = await legacySessions(s.workspacePath);
         else if (post && ['workspace', 'apply', 'review'].includes(action)) {
           if (engine.active(id) || busy.has(id)) fail(409, 'session_busy', '请等待当前操作结束。');
           busy.add(id);

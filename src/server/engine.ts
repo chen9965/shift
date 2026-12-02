@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { realpath } from 'node:fs/promises';
+import path from 'node:path';
 import { Store } from './store.js';
 import { Connections } from './connections.js';
 import { apiTurn } from './api-model.js';
@@ -64,6 +66,11 @@ export class Engine {
       },
     };
     try {
+      if (
+        session.executionPath &&
+        path.relative(session.executionPath, await realpath(session.executionPath)) !== ''
+      )
+        throw new Error('工作目录指向已发生变化，请重新选择。');
       const p = this.connections.get(session.connectionId);
       const events = this.store.events(id);
       const skill = skillPrompt(session.skillId);

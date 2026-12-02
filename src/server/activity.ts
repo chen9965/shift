@@ -37,6 +37,15 @@ export function activity(store: Store, connections: Connections) {
   const last = store.db.prepare(
     'SELECT data FROM events WHERE sessionId=? AND kind=? ORDER BY seq DESC LIMIT 1',
   );
+  const lastTurn = store.db.prepare(
+    'SELECT turnId FROM events WHERE sessionId=? AND turnId IS NOT NULL ORDER BY seq DESC LIMIT 1',
+  );
+  const lastPlan = store.db.prepare(
+    "SELECT data FROM events WHERE sessionId=? AND turnId=? AND kind='plan.updated' ORDER BY seq DESC LIMIT 1",
+  );
+  const lastRate = store.db.prepare(
+    "SELECT data FROM events WHERE sessionId=? AND turnId=? AND kind='usage' AND json_type(data,'$.tokensPerSecond') IN ('integer','real') ORDER BY seq DESC LIMIT 1",
+  );
   const pending = store.db.prepare(
     "SELECT json_extract(t.data,'$.name') AS name FROM events t WHERE t.sessionId=? AND t.kind='tool.start' AND t.turnId=(SELECT turnId FROM events WHERE sessionId=? ORDER BY seq DESC LIMIT 1) AND NOT EXISTS(SELECT 1 FROM events r WHERE r.sessionId=t.sessionId AND r.turnId=t.turnId AND r.kind='tool.result' AND json_extract(r.data,'$.id')=json_extract(t.data,'$.id')) ORDER BY t.seq DESC LIMIT 1",
   );
@@ -61,12 +70,10 @@ export function activity(store: Store, connections: Connections) {
       s.connectionId === 'external'
         ? String(get('user.message').source || get('assistant.message').source || '外部会话')
         : p!.label;
-    const plan = get('plan.updated').items;
-    const speed = store.db
-      .prepare(
-        "SELECT data FROM events WHERE sessionId=? AND kind='usage' AND json_type(data,'$.tokensPerSecond') IN ('integer','real') ORDER BY seq DESC LIMIT 1",
-      )
-      .get(s.id);
+    const turnId = lastTurn.get(s.id)?.turnId ?? null;
+    const planRow = lastPlan.get(s.id, turnId);
+    const plan = planRow ? (JSON.parse(String(planRow.data)) as Data).items : null;
+    const speed = lastRate.get(s.id, turnId);
     const rate = speed ? JSON.parse(String(speed.data)) : null;
     const active = s.status === 'running' || s.status === 'awaiting_approval';
     const node: Actor = {

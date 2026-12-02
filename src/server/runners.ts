@@ -78,12 +78,10 @@ async function codexTurn(io: Lines, ctx: Context, p: Profile, cwd: string, promp
     if (m === 'item/completed' && item?.type === 'subAgentActivity')
       ctx.emit('agent.activity', {
         root: rootThread,
-        parent: rootThread,
         child: item.agentThreadId,
         title: item.agentPath,
         model: item.model,
         status: item.kind === 'interacted' ? 'running' : item.kind === 'started' ? 'running' : item.kind,
-        relation: item.kind === 'started' ? 'spawnAgent' : undefined,
       });
     if ((m === 'item/started' || m === 'item/completed') && item?.type === 'collabAgentToolCall') {
       for (const child of item.receiverThreadIds || []) {
