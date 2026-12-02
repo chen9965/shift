@@ -78,23 +78,47 @@
 
 **这是不需要造 bench 就能发的真实数据。**
 
-我之前实测过（`experiments/runs/model-compare-01.json`）：
+**完整实测数据（`experiments/runs/model-compare-01.json`，2026-12-01，任务：修复 debounce 函数的 unmounted Promise rejection）：**
 
-| 模型 | 耗时 | 结果 |
-|---|---|---|
-| **glm-5.3-flash** | **5.1s** | ✅ 正确修复 |
-| glm-5.4 | 5.6s | ✅ 正确修复 |
-| kimi-k3.1-pro | 24.2s | ❌ 错误 |
-| deepseek-v4-pro | — | ⬜ 返回空 |
-| step-5 | — | ⬜ 返回空 |
+| # | 模型 | 耗时 | 结果 |
+|---|---|---|---|
+| 1 | glm-5.2 | **3.06s** | ❌ **最快，但错了** |
+| 2 | **glm-5.3-flash** | **5.11s** | ✅ **正确** |
+| 3 | glm-5.4 | 5.63s | ✅ 正确 |
+| 4 | minimax-m3.1-flash | 8.46s | ❌ 错误 |
+| 5 | step-5 | 12.34s | ⬜ **返回空** |
+| 6 | deepseek-v4-pro | 22.43s | ⬜ **返回空（22 秒后什么都没给）** |
+| 7 | kimi-k3.1-pro | 24.16s | ❌ 错误 |
+| 8 | kimi-k2.8-preview | 29.02s | ❌ 错误 |
 
-**钩子（极强的"数字惊喜"）：**
+**关键事实：**
+- **8 个模型，只有 2 个修对了（25%）**
+- **最快的（3.06s）是错的**
+- **最慢的（29.02s）也是错的**
+- **两个最贵的（22.43s / 12.34s）返回了空**
+- **修对的两个（5.11s / 5.63s）都在 6 秒内**
 
-> **`Same bug. 5 models. The cheapest one fixed it in 5.1 seconds. The most expensive returned nothing.`**
+### 钩子（这是最强的"数字惊喜"）
 
-或：
+**首选（精确、有对比、有羞辱）：**
 
-> **`I gave 5 AI models the same bug. The $0.02 model beat the $5 model by 4.7x — and two models returned empty.`**
+> **`I gave 8 AI models the same bug. The fastest (3.06s) got it wrong. The two most expensive (22s, 12s) returned nothing. Only the 5-second one fixed it.`**
+
+**短版（适合 X）：**
+
+> **`8 models, 1 bug. 3.06s wrong. 5.11s right. 22.43s returned nothing.`**
+
+**带分母的版本（适合 HN）：**
+
+> **`8 AI models, one debounce bug. Only 2 fixed it. The fastest was wrong, the slowest was wrong, and the two most expensive returned empty. Full results + harness in repo.`**
+
+**为什么这个能火：**
+1. **有分母**（8 个模型，2 个对）
+2. **有反直觉**（最快的错、最慢的错）
+3. **有羞辱性事实**（贵的返回空）
+4. **有精确数字**（3.06 / 5.11 / 22.43）
+5. **可复现**（`experiments/runs/model-compare-01.json` + 脚本）
+6. **不攻击任何人**（不点名厂商，只说数据）
 
 **这个是现成的，今天就能发。**
 
@@ -205,3 +229,4 @@ winget install shift
 
 > **shift 不缺产品定义，不缺技术方案，不缺设计规范。**
 > **缺的是：一个别人能自己跑出来的数字，和一个别人愿意反驳的说法。**
+
