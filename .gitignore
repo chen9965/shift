@@ -33,3 +33,6 @@ docs/_raw/
 
 # proto 演示临时目录
 .shift-demo-proto/
+
+.heat-data/
+docs/_data-desktop/
