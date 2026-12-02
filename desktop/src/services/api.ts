@@ -1,0 +1,265 @@
+import type {
+  AppStateSnapshot,
+  Connection,
+  CreateConnectionInput,
+  CreateSessionInput,
+  Session,
+  SessionDiff,
+  SessionSnapshot,
+  ShiftEvent,
+} from '@/types/protocol';
+
+export class ShiftApiError extends Error {
+  readonly code: string;
+  readonly status: number;
+
+  constructor(code: string, message: string, status: number) {
+    super(message);
+    this.name = 'ShiftApiError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+interface ApiEnvelope<T> {
+  data?: T;
+  error?: {
+    code?: string;
+    message?: string;
+  };
+}
+
+let bootstrapPromise: Promise<void> | null = null;
+
+function extractBootstrapTokenFromHash(): string | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  const rawHash = window.location.hash;
+  if (!rawHash || rawHash.length <= 1) {
+    return null;
+  }
+  const raw = rawHash.startsWith('#') ? rawHash.slice(1) : rawHash;
+  const params = new URLSearchParams(raw);
+  const token = params.get('bootstrap');
+  return token && token.trim().length > 0 ? token.trim() : null;
+}
+
+function clearLocationFragment(): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  if (window.location.hash) {
+    const cleanUrl = `${window.location.pathname}${window.location.search}`;
+    window.history.replaceState(null, '', cleanUrl);
+  }
+}
+
+export async function ensureBootstrapped(): Promise<void> {
+  if (bootstrapPromise) {
+    return bootstrapPromise;
+  }
+  bootstrapPromise = (async () => {
+    const token = extractBootstrapTokenFromHash();
+    if (!token) {
+      return;
+    }
+    try {
+      const response = await fetch('/api/bootstrap', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({ token }),
+      });
+      const payload = (await response.json().catch(() => ({}))) as ApiEnvelope<unknown>;
+      if (!response.ok || payload.error) {
+        throw new ShiftApiError(
+          payload.error?.code || 'BOOTSTRAP_FAILED',
+          payload.error?.message || `会话鉴权失败 (${response.status})`,
+          response.status,
+        );
+      }
+    } finally {
+      clearLocationFragment();
+    }
+  })();
+
+  return bootstrapPromise;
+}
+
+async function requestApi<T>(path: string, options: RequestInit = {}): Promise<T> {
+  await ensureBootstrapped();
+
+  const headers = new Headers(options.headers);
+  headers.set('Accept', 'application/json');
+  if (options.body !== undefined && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...options,
+      credentials: 'same-origin',
+      headers,
+    });
+  } catch {
+    throw new ShiftApiError('NETWORK_ERROR', '无法连接本地 Shift 服务，请检查应用进程状态', 0);
+  }
+
+  let payload: ApiEnvelope<T> | null = null;
+  try {
+    payload = (await response.json()) as ApiEnvelope<T>;
+  } catch {
+    if (!response.ok) {
+      throw new ShiftApiError('HTTP_ERROR', `请求失败 (${response.status})`, response.status);
+    }
+    throw new ShiftApiError('INVALID_RESPONSE', '本地服务返回了无法解析的响应格式', response.status);
+  }
+
+  if (!response.ok || payload?.error) {
+    throw new ShiftApiError(
+      payload?.error?.code || `HTTP_${response.status}`,
+      payload?.error?.message || `请求未完成 (${response.status})`,
+      response.status,
+    );
+  }
+
+  return payload.data as T;
+}
+
+export const shiftApi = {
+  getState(): Promise<AppStateSnapshot> {
+    return requestApi<AppStateSnapshot>('/api/state', { method: 'GET' });
+  },
+
+  pickWorkspace(): Promise<{ path: string | null }> {
+    return requestApi<{ path: string | null }>('/api/workspaces/pick', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  createSession(input: CreateSessionInput): Promise<Session> {
+    const body: Record<string, string> = {
+      connectionId: input.connectionId,
+    };
+    if (input.workspacePath) {
+      body.workspacePath = input.workspacePath;
+    }
+    if (input.skillId) {
+      body.skillId = input.skillId;
+    }
+    if (input.mode) {
+      body.mode = input.mode;
+    }
+    return requestApi<Session>('/api/sessions', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  getSession(sessionId: string): Promise<SessionSnapshot> {
+    return requestApi<SessionSnapshot>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'GET',
+    });
+  },
+
+  attachWorkspace(sessionId: string, workspacePath: string): Promise<Session> {
+    return requestApi<Session>(`/api/sessions/${encodeURIComponent(sessionId)}/workspace`, {
+      method: 'POST',
+      body: JSON.stringify({ path: workspacePath }),
+    });
+  },
+
+  sendMessage(sessionId: string, text: string, requestId: string): Promise<{ turnId: string }> {
+    return requestApi<{ turnId: string }>(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ text, requestId }),
+    });
+  },
+
+  cancelSession(sessionId: string): Promise<{ cancelled: boolean }> {
+    return requestApi<{ cancelled: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  resolveApproval(
+    sessionId: string,
+    approvalId: string,
+    allow: boolean,
+  ): Promise<{ accepted: boolean }> {
+    return requestApi<{ accepted: boolean }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(approvalId)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ allow }),
+      },
+    );
+  },
+
+  getSessionDiff(sessionId: string): Promise<SessionDiff> {
+    return requestApi<SessionDiff>(`/api/sessions/${encodeURIComponent(sessionId)}/diff`, {
+      method: 'GET',
+    });
+  },
+
+  applySessionDiff(sessionId: string, baseline: string): Promise<{ applied: boolean }> {
+    return requestApi<{ applied: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}/apply`, {
+      method: 'POST',
+      body: JSON.stringify({ baseline }),
+    });
+  },
+
+  createConnection(input: CreateConnectionInput): Promise<Connection> {
+    if (input.kind === 'openai-compatible') {
+      const body: Record<string, string> = {
+        kind: 'openai-compatible',
+        label: input.label.trim(),
+        baseUrl: input.baseUrl.trim(),
+        model: input.model.trim(),
+      };
+      if (input.apiKey && input.apiKey.trim()) {
+        body.apiKey = input.apiKey.trim();
+      }
+      if (input.envName && input.envName.trim()) {
+        body.envName = input.envName.trim();
+      }
+      return requestApi<Connection>('/api/connections', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+    }
+
+    const body: Record<string, string> = {
+      kind: input.kind,
+      label: input.label.trim(),
+    };
+    if (input.model && input.model.trim()) {
+      body.model = input.model.trim();
+    }
+    return requestApi<Connection>('/api/connections', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  importTranscript(): Promise<Session | null> {
+    return requestApi<Session | null>('/api/import', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  reviewFile(sessionId: string, filePath: string, baseline: string): Promise<ShiftEvent> {
+    return requestApi<ShiftEvent>(`/api/sessions/${encodeURIComponent(sessionId)}/review`, {
+      method: 'POST',
+      body: JSON.stringify({ path: filePath, baseline }),
+    });
+  },
+};

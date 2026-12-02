@@ -1,0 +1,151 @@
+/* Shift · Sanctuary Design Tokens (AX Studio + DSH + Emil Motion + Lobe Anti-Slop)
+   Strictly zero purple, zero gradient text, max 16px radius, 2-tier elevation,
+   dual focus ring, semantic 5-tier status palette, fast <=240ms motion. */
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces (no pure #ffffff harsh glare; calm cool-slate paper hierarchy) */
+  --bg: #f8fafd;
+  --bg-subtle: #eff3f8;
+  --surface: #fcfdff;
+  --surface-2: #e7edf5;
+  --surface-hover: rgba(15, 23, 42, 0.05);
+  --code-bg: #f1f5f9;
+  --term-bg: #0b1017;
+
+  /* Ink & Borders */
+  --ink: #141a21;
+  --muted: #4b5665;
+  --faint: #6e7b8b;
+  --line: #dce3ec;
+  --line-strong: #c3cedb;
+
+  /* Primary CTA (AX Studio ink-black button, high contrast) & Sky selection accent */
+  --primary: #141d26;
+  --on-primary: #f8fafd;
+  --accent: #0369a1;
+  --accent-soft: rgba(3, 105, 161, 0.10);
+  --key: #0284c7;
+
+  /* Semantic 5-tier operational states */
+  --run: #0369a1;
+  --run-soft: rgba(2, 132, 199, 0.10);
+  --wait: #92400e;
+  --wait-soft: rgba(217, 119, 6, 0.12);
+  --block: #b4340f;
+  --block-soft: rgba(234, 88, 12, 0.11);
+  --done: #0f6e4a;
+  --done-soft: rgba(16, 158, 102, 0.11);
+  --fail: #b91c1c;
+  --fail-soft: rgba(220, 38, 38, 0.10);
+
+  /* Diff line backgrounds */
+  --diff-add-bg: rgba(16, 158, 102, 0.11);
+  --diff-add-ink: #0b583b;
+  --diff-del-bg: rgba(220, 38, 38, 0.10);
+  --diff-del-ink: #991b1b;
+
+  /* Elevation & Focus (only --shadow-float for overlays; 1px --line everywhere else) */
+  --ring: 0 0 0 2px var(--surface), 0 0 0 4px var(--key);
+  --shadow-float: 0 20px 48px -12px rgba(11, 18, 25, 0.18), 0 4px 14px -4px rgba(11, 18, 25, 0.08);
+  --backdrop: rgba(10, 15, 21, 0.36);
+
+  /* Geometry (capped at 16px, concentric inner = outer - inset) */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-pill: 999px;
+
+  /* State layer opacities */
+  --state-hover: 0.06;
+  --state-focus: 0.10;
+  --state-pressed: 0.12;
+
+  /* Typography (<= 4 console sizes: 12 / 13 / 14 / 16, weights 400 / 500 / 600) */
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", "JetBrains Mono", ui-monospace, monospace;
+
+  /* Motion (Emil + AX Studio: fast <=240ms, zero ease-in, transform/opacity only) */
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-emph: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --dur-1: 120ms;
+  --dur-2: 180ms;
+  --dur-3: 240ms;
+
+  /* Layout metrics */
+  --titlebar-h: 36px;
+  --win-controls-w: 138px;
+  --sidebar-w: 248px;
+  --inspector-w: 440px;
+}
+
+.dark {
+  color-scheme: dark;
+
+  /* Sanctuary Dark Palette (GEMINI-BRIEF §13 exact values, zero #000000, zero purple) */
+  --bg: #0a0f15;
+  --bg-subtle: #070b10;
+  --surface: #111923;
+  --surface-2: #192432;
+  --surface-hover: rgba(238, 244, 249, 0.06);
+  --code-bg: #080c12;
+  --term-bg: #06090e;
+
+  --ink: #eef4f9;
+  --muted: #a1b2c4;
+  --faint: #879ab0;
+  --line: #1e2b3a;
+  --line-strong: #2b3c50;
+
+  /* Dark mode inverted crisp primary CTA */
+  --primary: #eef4f9;
+  --on-primary: #0a0f15;
+  --accent: #38bdf8;
+  --accent-soft: rgba(56, 189, 248, 0.13);
+  --key: #5ccbf9;
+
+  --run: #5ccbf9;
+  --run-soft: rgba(56, 189, 248, 0.13);
+  --wait: #fbbf24;
+  --wait-soft: rgba(251, 191, 36, 0.13);
+  --block: #fb923c;
+  --block-soft: rgba(251, 146, 60, 0.13);
+  --done: #34d399;
+  --done-soft: rgba(52, 211, 153, 0.12);
+  --fail: #f87171;
+  --fail-soft: rgba(248, 113, 113, 0.13);
+
+  --diff-add-bg: rgba(52, 211, 153, 0.12);
+  --diff-add-ink: #6ee7b7;
+  --diff-del-bg: rgba(248, 113, 113, 0.13);
+  --diff-del-ink: #fca5a5;
+
+  --ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--key);
+  --shadow-float: 0 24px 56px -12px rgba(2, 6, 12, 0.72), 0 4px 16px -4px rgba(2, 6, 12, 0.48);
+  --backdrop: rgba(4, 7, 11, 0.62);
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --line: #94a3b8;
+    --muted: #27303b;
+    --faint: #3f4b59;
+  }
+  .dark {
+    --line: #475b73;
+    --muted: #d2deeb;
+    --faint: #b6c6d8;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root,
+  .dark {
+    --dur-1: 1ms;
+    --dur-2: 1ms;
+    --dur-3: 1ms;
+  }
+}

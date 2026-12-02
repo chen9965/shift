@@ -1,0 +1,23 @@
+/// <reference types="vite/client" />
+
+export interface ShiftNotificationPayload {
+  sessionId: string;
+  title: string;
+  body: string;
+}
+
+export interface ShiftDesktopBridge {
+  readonly platform: string;
+  setTheme(theme: 'light' | 'dark'): Promise<void>;
+  revealInFolder(targetPath: string): Promise<boolean>;
+  notifyAttention(payload: ShiftNotificationPayload): Promise<boolean>;
+  onActivateSession(listener: (sessionId: string) => void): () => void;
+}
+
+declare global {
+  interface Window {
+    shiftDesktop?: ShiftDesktopBridge;
+  }
+}
+
+export {};

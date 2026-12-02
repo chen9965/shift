@@ -1,0 +1,72 @@
+{
+  "name": "@shift-run/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shift Windows desktop client",
+  "license": "MIT",
+  "type": "module",
+  "main": "dist-electron/main.cjs",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build:renderer": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build": "vite build && tsc -p tsconfig.electron.json",
+    "typecheck": "vue-tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "start": "electron .",
+    "package:win": "npm run build && electron-builder --win nsis --x64"
+  },
+  "dependencies": {
+    "@tanstack/vue-virtual": "^3.10.8",
+    "pinia": "^2.3.0",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "@vitejs/plugin-vue": "^5.2.1",
+    "electron": "42.2.0",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.5.3",
+    "vite": "^6.0.5",
+    "vue-tsc": "^2.1.10"
+  },
+  "build": {
+    "appId": "run.shift.desktop",
+    "productName": "Shift",
+    "asar": true,
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json",
+      "!**/*.map"
+    ],
+    "extraResources": [
+      {
+        "from": "../dist/shift-service.cjs",
+        "to": "backend/shift-service.cjs"
+      }
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  }
+}

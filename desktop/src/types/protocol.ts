@@ -1,0 +1,252 @@
+export type SessionMode = 'ask' | 'plan' | 'isolated';
+
+export type SessionStatus =
+  | 'idle'
+  | 'running'
+  | 'awaiting_approval'
+  | 'completed'
+  | 'cancelled'
+  | 'failed'
+  | 'interrupted';
+
+export interface Session {
+  id: string;
+  title: string;
+  connectionId: string;
+  workspacePath: string | null;
+  skillId: string | null;
+  mode: SessionMode;
+  status: SessionStatus;
+  updatedAt: number;
+}
+
+export type OfficialRunnerKind = 'codex' | 'claude' | 'antigravity';
+export type ConnectionKind = OfficialRunnerKind | 'openai-compatible' | (string & {});
+
+export interface Connection {
+  id: string;
+  label: string;
+  kind: ConnectionKind;
+  model: string | null;
+  billing: string | null;
+  available: boolean;
+  detail: string | null;
+}
+
+export interface Skill {
+  id: string;
+  name: string;
+  author: string;
+  source: string;
+  description: string;
+}
+
+export interface AppStateSnapshot {
+  sessions: Session[];
+  connections: Connection[];
+  skills: Skill[];
+}
+
+export interface CreateSessionInput {
+  connectionId: string;
+  workspacePath?: string;
+  skillId?: string;
+  mode?: SessionMode;
+}
+
+export type CreateConnectionInput =
+  | {
+      kind: 'openai-compatible';
+      label: string;
+      baseUrl: string;
+      model: string;
+      apiKey?: string;
+      envName?: string;
+    }
+  | {
+      kind: OfficialRunnerKind;
+      label: string;
+      model?: string;
+    };
+
+export interface DiffFileEntry {
+  path: string;
+  status: string;
+}
+
+export interface SessionDiff {
+  isGit: boolean;
+  files: DiffFileEntry[];
+  patch: string;
+  truncated: boolean;
+  baseline: string | null;
+}
+
+export type PlanItemStatus = 'pending' | 'in_progress' | 'completed';
+
+export interface PlanItem {
+  text: string;
+  status: PlanItemStatus;
+}
+
+export interface TextEventData {
+  text: string;
+}
+
+export interface StatusEventData {
+  status: SessionStatus;
+  message?: string;
+}
+
+export interface ToolStartEventData {
+  id: string;
+  name: string;
+  detail?: string;
+}
+
+export interface ToolResultEventData {
+  id: string;
+  name: string;
+  output: string;
+  ok: boolean;
+}
+
+export interface ApprovalRequestEventData {
+  id: string;
+  name: string;
+  detail: string;
+}
+
+export interface ApprovalResolvedEventData {
+  id: string;
+  allow: boolean;
+}
+
+export interface PlanUpdatedEventData {
+  items: PlanItem[];
+}
+
+export interface UsageEventData {
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  tokensPerSecond?: number | null;
+  source?: string | null;
+}
+
+export interface ReviewEventData {
+  path: string;
+  baseline: string;
+}
+
+export type EventKind =
+  | 'user.message'
+  | 'assistant.delta'
+  | 'assistant.message'
+  | 'status'
+  | 'tool.start'
+  | 'tool.result'
+  | 'approval.request'
+  | 'approval.resolved'
+  | 'plan.updated'
+  | 'usage'
+  | 'review';
+
+export interface ShiftEventBase<K extends string = string, D = unknown> {
+  seq: number;
+  sessionId: string;
+  turnId: string | null;
+  kind: K;
+  at: number;
+  data: D;
+}
+
+export type ShiftEvent =
+  | ShiftEventBase<'user.message', TextEventData>
+  | ShiftEventBase<'assistant.delta', TextEventData>
+  | ShiftEventBase<'assistant.message', TextEventData>
+  | ShiftEventBase<'status', StatusEventData>
+  | ShiftEventBase<'tool.start', ToolStartEventData>
+  | ShiftEventBase<'tool.result', ToolResultEventData>
+  | ShiftEventBase<'approval.request', ApprovalRequestEventData>
+  | ShiftEventBase<'approval.resolved', ApprovalResolvedEventData>
+  | ShiftEventBase<'plan.updated', PlanUpdatedEventData>
+  | ShiftEventBase<'usage', UsageEventData>
+  | ShiftEventBase<'review', ReviewEventData>;
+
+export interface SessionSnapshot {
+  session: Session;
+  events: ShiftEvent[];
+}
+
+// ── Normalized UI Timeline Models ───────────────────────────────────────────
+
+export type TimelineEntry =
+  | {
+      key: string;
+      type: 'user';
+      seq: number;
+      turnId: string | null;
+      at: number;
+      text: string;
+    }
+  | {
+      key: string;
+      type: 'assistant';
+      seq: number;
+      turnId: string | null;
+      at: number;
+      text: string;
+      streaming: boolean;
+      interrupted: boolean;
+    }
+  | {
+      key: string;
+      type: 'tool';
+      seq: number;
+      turnId: string | null;
+      at: number;
+      completedAt: number | null;
+      toolCallId: string;
+      name: string;
+      detail: string | null;
+      output: string | null;
+      ok: boolean | null;
+    }
+  | {
+      key: string;
+      type: 'approval';
+      seq: number;
+      turnId: string | null;
+      at: number;
+      resolvedAt: number | null;
+      approvalId: string;
+      name: string;
+      detail: string;
+      decision: boolean | null;
+    }
+  | {
+      key: string;
+      type: 'status';
+      seq: number;
+      turnId: string | null;
+      at: number;
+      status: SessionStatus;
+      message: string;
+    }
+  | {
+      key: string;
+      type: 'review';
+      seq: number;
+      turnId: string | null;
+      at: number;
+      path: string;
+      baseline: string;
+    };
+
+export interface AggregatedUsage {
+  inputTokens: number | null;
+  outputTokens: number | null;
+  latestTokensPerSecond: number | null;
+  source: string | null;
+  updatedAt: number | null;
+}
