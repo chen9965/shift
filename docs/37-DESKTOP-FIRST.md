@@ -1,3 +1,10 @@
+> ⚠️ **本文档的 Tauri 方案已被 `docs/40-ELECTRON-DECISION.md` 推翻。**
+> 原因：实测 openhuman（Tauri + Node sidecar）= dmg 99.4 MB / msi 154.9 MB，
+> 体积优势和 Electron 269–493 MB 同一量级，但复杂度高得多。
+> **最终决策：Electron + Node。**
+> 本文档保留的只有「桌面优先」这个结论和「桌面比浏览器多出的五个热度资产」。
+
+---
 # shift — 产品形态调整：桌面优先
 
 > 基于用户明确要求：**平时不用 CLI 开发，主要用桌面程序。**
@@ -314,3 +321,4 @@ F09  SettingsView + 数据出口提示
 > 用户要的是双击就能用的桌面程序，不是一个需要 `npm run dev` 的浏览器标签。
 >
 > **调整后的 shift = GPT 的工程严谨性 + Tauri 的桌面形态 + 真实数据的好看呈现。**
+

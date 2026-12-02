@@ -374,11 +374,11 @@ type WsEvent =
 ### 架构
 
 ```
-shift.exe（Tauri 壳，Rust，15 MB）
+shift.exe（Electron 壳，200–250 MB）
   ├── 主窗口（WebView2）
   ├── 系统托盘（常驻）
   ├── 原生通知
-  └── spawn → shift-server.exe（Node sidecar，~50 MB）
+  └── 主进程内跑 Node server（无 sidecar）
                  ├── HTTP /api
                  ├── WS /ws
                  └── SQLite
@@ -420,3 +420,41 @@ window.__SHIFT_API_BASE__ // 'http://127.0.0.1:52341'
 - 打包后生成 `.msi` / `.dmg`，安装后不依赖用户已装 Node
 
 **完整方案：`docs/37-DESKTOP-FIRST.md`**
+
+---
+
+## 十六、⚠️ 桌面壳改为 Electron（推翻 Tauri）
+
+**实测数据：**
+- 纯 Tauri（Rust 后端）：Terax 6.9 MB / skills-manager 12.2 MB / OpenPencil 18.6 MB
+- **Tauri + Node sidecar：openhuman dmg 99.4 MB / msi 154.9 MB / AppImage 195.7 MB**
+- Electron：CodePilot 286.2 MB / agent-orchestrator 268.8 MB / ClawX 456.3 MB / Orkas 492.9 MB
+
+**Tauri + Node sidecar 是最差组合** —— 体积和 Electron 同量级，但多了跨语言边界和 Rust 壳维护成本。
+
+**最终：Electron + Node。** 目标体积 200–250 MB（比所有竞品轻）。
+
+### 对你的影响
+
+| 项 | 变更 |
+|---|---|
+| 运行环境 | Electron 的 Chromium（不是 WebView2/WebKit）→ **兼容性更好** |
+| 后端通信 | 主进程内跑 HTTP/WS server，端口由 OS 分配后注入 `window.__SHIFT_API_BASE__` |
+| Tauri IPC | **不再需要** `@tauri-apps/api` |
+| 托盘状态 | 通过 HTTP 调一个内部 endpoint，不用改 |
+
+### 🆕 必须从第一天就有虚拟滚动
+
+```bash
+npm i @tanstack/vue-virtual
+```
+
+**必须虚拟滚动的列表：**
+- 差异文件列表（可能几百个文件）
+- 活动时间线（可能几千条事件）
+- 任务列表
+- 日志输出
+
+依据：HN 原话 "native apps can feel heavy and janky too if not properly optimized for large lists" —— **"重"的感知来自卡顿，不是包体积。**
+
+完整论证：`docs/40-ELECTRON-DECISION.md`
