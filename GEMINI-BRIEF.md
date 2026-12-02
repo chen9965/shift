@@ -362,3 +362,61 @@ type WsEvent =
 3. **`/health` 语义 + 回环 ≠ 可信** —— 先 bind 端口再初始化，用 `/health` 未答区分"活着但忙"；浏览器里任意网页都能打 `127.0.0.1`，所以任何来源都要校验
 
 **完整架构对比：** `docs/33-HARNESS-ARCHITECTURE.md`（76.8 KB / 961 行）
+
+---
+
+## 十五、⚠️ 形态调整：桌面优先（不是浏览器）
+
+**用户明确要求：他平时不习惯用 CLI 开发，主要用桌面程序。**
+
+所以第一形态是 **Tauri 2.x 桌面应用**，不是浏览器标签页。
+
+### 架构
+
+```
+shift.exe（Tauri 壳，Rust，15 MB）
+  ├── 主窗口（WebView2）
+  ├── 系统托盘（常驻）
+  ├── 原生通知
+  └── spawn → shift-server.exe（Node sidecar，~50 MB）
+                 ├── HTTP /api
+                 ├── WS /ws
+                 └── SQLite
+```
+
+### 你做的前端跑在 Tauri 的 WebView 里
+
+- 技术栈不变：Vue 3 + TS + Vite + Tailwind + Pinia
+- 但要考虑 WebView 兼容性（WebView2 on Windows / WebKit on macOS/Linux）
+- 端口由 OS 分配，Rust 侧读到后注入给你（`window.__SHIFT_API_BASE__`）
+
+### 桌面应用比浏览器多出的东西（这些是热度资产）
+
+1. **系统托盘** — 常驻图标 + 右键菜单，图标随 agent 状态变化（运行 amber / 完成绿）
+2. **原生通知** — 任务完成/失败时弹系统通知。**这是截图传播的核心资产**
+3. **全局快捷键** — Ctrl+Shift+S 打开，Ctrl+Shift+N 新建任务
+4. **拖拽工作区** — 把 Git 仓库文件夹拖进窗口就开始
+5. **纯净窗口** — 没有地址栏/标签页，截图就是产品本身
+
+### 前端要做的 IPC 集成
+
+```ts
+// Tauri IPC（前端调壳）
+import { invoke } from '@tauri-apps/api/core';
+invoke('set_tray_status', { status: 'running' | 'done' | 'idle' });
+invoke('notify', { title: 'Rusty 完成了 auth 重构', body: '3 commits · $1.84' });
+invoke('open_task', { taskId: '...' });  // 从通知点击打开
+
+// 壳传给前端（启动时）
+window.__SHIFT_API_BASE__ // 'http://127.0.0.1:52341'
+```
+
+### 验收要求
+
+- 双击图标 → < 1s 出窗口
+- 关窗时 sidecar 被终止（不留孤儿进程）
+- 托盘图标随状态变化
+- 任务完成/失败弹系统通知
+- 打包后生成 `.msi` / `.dmg`，安装后不依赖用户已装 Node
+
+**完整方案：`docs/37-DESKTOP-FIRST.md`**
