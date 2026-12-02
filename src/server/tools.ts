@@ -1,0 +1,327 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, link } from 'node:fs/promises';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { z } from 'zod';
+import { fail, planItems, reason, type Data, type StoredSession } from './protocol.js';
+
+const shortPath = z.string().min(1).max(2048);
+const specs = {
+  list_files: {
+    description: 'List a directory relative to the selected workspace.',
+    schema: z.object({ path: z.string().default('.') }),
+  },
+  read_file: {
+    description: 'Read a UTF-8 file and its SHA-256 before modifying it.',
+    schema: z.object({ path: shortPath }),
+  },
+  search_text: {
+    description: 'Search workspace text for a literal string.',
+    schema: z.object({ query: z.string().min(1).max(500) }),
+  },
+  write_file: {
+    description:
+      'Create a UTF-8 file or replace a previously read file. Set expectedHash to null for a new file, or the exact SHA-256 from read_file.',
+    schema: z.object({
+      path: shortPath,
+      content: z.string().max(250000),
+      expectedHash: z
+        .string()
+        .regex(/^[a-f0-9]{64}$/)
+        .nullable(),
+    }),
+  },
+  run_command: {
+    description:
+      'Request approval to run one executable with literal arguments in the workspace, displaying the exact command before running.',
+    schema: z.object({
+      program: z.string().min(1).max(1024),
+      args: z.array(z.string().max(8192)).max(100),
+    }),
+  },
+  set_plan: {
+    description: 'Report concrete task items and update their individual status as work proceeds.',
+    schema: z.object({ items: planItems }),
+  },
+};
+export const toolSpecs = Object.entries(specs).map(([name, s]) => ({
+  type: 'function',
+  function: {
+    name,
+    description: s.description,
+    parameters: z.toJSONSchema(s.schema, { target: 'draft-7' }),
+  },
+}));
+export interface Context {
+  session: StoredSession;
+  turnId: string;
+  signal: AbortSignal;
+  emit(kind: string, data: Data): void;
+  approve(name: string, detail: string): Promise<boolean>;
+}
+export function toolsFor(ctx: Context) {
+  return toolSpecs.filter(
+    (t) =>
+      t.function.name === 'set_plan' ||
+      (ctx.session.executionPath &&
+        (ctx.session.mode !== 'plan' || !['run_command', 'write_file'].includes(t.function.name))),
+  );
+}
+const hidden = new Set(['.git', '.shift', '.shift-worktrees', 'node_modules']);
+const digest = (s: Buffer) => createHash('sha256').update(s).digest('hex');
+const writing = new Map<string, Promise<void>>();
+async function serializeWrite<T>(target: string, work: () => Promise<T>) {
+  const key = process.platform === 'win32' ? target.toLowerCase() : target;
+  const previous = writing.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const own = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  writing.set(key, own);
+  await previous;
+  try {
+    return await work();
+  } finally {
+    release();
+    if (writing.get(key) === own) writing.delete(key);
+  }
+}
+function protectedPart(part: string) {
+  return hidden.has(part.toLowerCase());
+}
+function partsOf(input: string) {
+  if (input === '.' || input === '') return [];
+  const parts = input.split(/[\\/]/);
+  if (
+    path.isAbsolute(input) ||
+    parts.some(
+      (p) =>
+        !p ||
+        p === '.' ||
+        p === '..' ||
+        protectedPart(p) ||
+        /[<>:"|?*\x00-\x1f]/.test(p) ||
+        /[. ]$/.test(p) ||
+        /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(p),
+    )
+  )
+    fail(400, 'invalid_path', '请选择工作目录内的普通相对路径。');
+  return parts;
+}
+async function checked(root: string, parts: string[], allowMissing = false) {
+  let target = await realpath(root);
+  for (const part of parts) {
+    target = path.join(target, part);
+    try {
+      if ((await lstat(target)).isSymbolicLink())
+        throw new Error('不能通过符号链接或目录联接访问工作区。');
+    } catch (err) {
+      if (!(allowMissing && (err as NodeJS.ErrnoException).code === 'ENOENT')) throw err;
+    }
+  }
+  return target;
+}
+async function readBytes(target: string) {
+  const entry = await lstat(target);
+  if (!entry.isFile() || entry.size > 2 * 1024 * 1024)
+    throw new Error('仅支持读取 2 MiB 以内的普通文件。');
+  return readFile(target);
+}
+function decode(bytes: Buffer) {
+  if (bytes.includes(0)) throw new Error('此文件是二进制文件。');
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+}
+async function currentHash(target: string) {
+  try {
+    return digest(await readBytes(target));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw e;
+  }
+}
+async function search(root: string, query: string, signal: AbortSignal) {
+  const matches: { path: string; line: number; text: string }[] = [];
+  let examined = 0;
+  const dirs = [''];
+  while (dirs.length && examined < 2000 && matches.length < 80) {
+    const dir = dirs.shift()!;
+    const absolute = await checked(root, dir ? partsOf(dir) : []);
+    for (const entry of await readdir(absolute, { withFileTypes: true })) {
+      signal.throwIfAborted();
+      if (protectedPart(entry.name) || entry.isSymbolicLink()) continue;
+      const relative = path.posix.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        dirs.push(relative);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      examined++;
+      const file = await checked(root, partsOf(relative));
+      if ((await lstat(file)).size > 512000) continue;
+      const bytes = await readFile(file);
+      if (bytes.includes(0)) continue;
+      const lines = bytes.toString('utf8').split(/\r?\n/);
+      for (let i = 0; i < lines.length && matches.length < 80; i++)
+        if (lines[i]!.includes(query))
+          matches.push({ path: relative, line: i + 1, text: lines[i]!.slice(0, 500) });
+      if (examined >= 2000 || matches.length >= 80) break;
+    }
+  }
+  return { matches, examined, limited: examined >= 2000 || matches.length >= 80 };
+}
+export function stopChild(child: ReturnType<typeof spawn>) {
+  if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
+  if (process.platform === 'win32') {
+    const killer = spawn(
+      path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'),
+      ['/PID', String(child.pid), '/T', '/F'],
+      { windowsHide: true, stdio: 'ignore' },
+    );
+    killer.on('error', () => child.kill());
+  } else child.kill('SIGKILL');
+}
+async function command(cwd: string, program: string, args: string[], signal: AbortSignal) {
+  signal.throwIfAborted();
+  const child = spawn(program, args, {
+    cwd,
+    shell: false,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stdout = '',
+    stderr = '',
+    limited = false,
+    timedOut = false;
+  const collect = (s: string, b: Buffer) => {
+    if (s.length + b.length > 32000) limited = true;
+    return s.length >= 32000 ? s : (s + b.toString('utf8')).slice(0, 32000);
+  };
+  child.stdout.on('data', (b) => (stdout = collect(stdout, b)));
+  child.stderr.on('data', (b) => (stderr = collect(stderr, b)));
+  const stop = () => stopChild(child);
+  signal.addEventListener('abort', stop, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    stop();
+  }, 120000);
+  try {
+    const code = await new Promise<number | null>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', resolve);
+    });
+    signal.throwIfAborted();
+    return { cwd, program, args, stdout, stderr, exitCode: code, timedOut, truncated: limited };
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', stop);
+  }
+}
+export async function runTool(
+  ctx: Context,
+  name: string,
+  input: unknown,
+  callId = randomUUID() as string,
+) {
+  ctx.signal.throwIfAborted();
+  const emit = (kind: string, data: Data) => ctx.emit(kind, { id: callId, name, ...data });
+  emit('tool.start', {
+    detail: typeof input === 'object' && input ? String((input as Data).path ?? '') : '',
+  });
+  try {
+    let result: unknown;
+    const root = ctx.session.executionPath;
+    if (name === 'set_plan') {
+      const { items } = specs.set_plan.schema.parse(input);
+      ctx.emit('plan.updated', { items });
+      result = { updated: items.length };
+    } else {
+      if (!root) throw new Error('尚未选择工作目录。可先交谈，或选择目录后继续。');
+      switch (name) {
+        case 'list_files': {
+          const dir = await checked(root, partsOf(specs.list_files.schema.parse(input).path));
+          const all = (await readdir(dir, { withFileTypes: true })).filter(
+            (x) => !protectedPart(x.name) && !x.isSymbolicLink(),
+          );
+          result = {
+            entries: all.slice(0, 500).map((x) => ({ name: x.name, directory: x.isDirectory() })),
+            truncated: all.length > 500,
+          };
+          break;
+        }
+        case 'read_file': {
+          const { path: p } = specs.read_file.schema.parse(input);
+          const bytes = await readBytes(await checked(root, partsOf(p)));
+          const text = decode(bytes);
+          result = {
+            path: p,
+            sha256: digest(bytes),
+            text: text.slice(0, 100000),
+            truncated: text.length > 100000,
+          };
+          break;
+        }
+        case 'search_text':
+          result = await search(root, specs.search_text.schema.parse(input).query, ctx.signal);
+          break;
+        case 'write_file': {
+          if (ctx.session.mode === 'plan') throw new Error('计划模式只读。');
+          const { path: p, content, expectedHash } = specs.write_file.schema.parse(input);
+          const parts = partsOf(p);
+          if (!parts.length) throw new Error('需要一个文件名。');
+          const target = await checked(root, parts, true);
+          if ((await currentHash(target)) !== expectedHash)
+            throw new Error('文件内容已经改变，请重新读取。');
+          if (!(await ctx.approve(name, JSON.stringify({ path: p, expectedHash, content }))))
+            throw new Error('用户拒绝写入。');
+          ctx.signal.throwIfAborted();
+          await serializeWrite(target, async () => {
+            await checked(root, parts, true);
+            await mkdir(path.dirname(target), { recursive: true });
+            const parent = await checked(root, parts.slice(0, -1));
+            const temp = path.join(parent, '.shift-write-' + randomUUID());
+            const h = await open(temp, 'wx', expectedHash ? (await lstat(target)).mode : 0o600);
+            try {
+              try {
+                await h.writeFile(content, 'utf8');
+                await h.sync();
+              } finally {
+                await h.close();
+              }
+              await checked(root, parts, true);
+              if ((await currentHash(target)) !== expectedHash)
+                throw new Error('审批期间文件已改变，原文件已保留。');
+              ctx.signal.throwIfAborted();
+              if (expectedHash === null) await link(temp, target);
+              else await rename(temp, target);
+            } finally {
+              await rm(temp, { force: true });
+            }
+          });
+          result = { path: p, sha256: digest(Buffer.from(content)), bytes: Buffer.byteLength(content) };
+          break;
+        }
+        case 'run_command': {
+          if (ctx.session.mode === 'plan') throw new Error('计划模式不执行命令。');
+          const { program, args } = specs.run_command.schema.parse(input);
+          if (!(await ctx.approve(name, JSON.stringify({ cwd: root, program, args }))))
+            throw new Error('用户拒绝执行命令。');
+          result = await command(root, program, args, ctx.signal);
+          break;
+        }
+        default:
+          throw new Error('未知工具 ' + name);
+      }
+    }
+    const output = JSON.stringify(result);
+    emit('tool.result', {
+      output,
+      ok: name !== 'run_command' || (result as { exitCode: number | null }).exitCode === 0,
+    });
+    return output;
+  } catch (e) {
+    const output = reason(e);
+    if (!ctx.signal.aborted) emit('tool.result', { ok: false, output });
+    ctx.signal.throwIfAborted();
+    return JSON.stringify({ error: output });
+  }
+}

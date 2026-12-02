@@ -1,0 +1,45 @@
+# Shift local desktop protocol v1
+
+The Electron main process loads the CommonJS backend bundle `dist/shift-service.cjs` (packaged as `resources/backend/shift-service.cjs`). Call `await startShift({ dataDir, webRoot, selectDirectory, selectTranscript, secrets })`. Both optional picker callbacks return an absolute path or null. The optional secrets object has synchronous `encrypt(text): Buffer` and `decrypt(bytes): string`, backed by Electron safeStorage. A successful start returns `{origin, launchUrl, close()}`. Load launchUrl in the window. Serve Vite's built `desktop/dist` from webRoot. Electron and the service require Node 24 or newer.
+
+Renderer calls are same-origin. Exchange the URL fragment `#bootstrap=<token>` with `POST /api/bootstrap {token}` once, then remove the fragment. Responses are `{data: value}` or `{error:{code,message}}`. All POST bodies are JSON. Times are Unix milliseconds. IDs are strings. Unknown numbers are null or absent.
+
+| Request | Data |
+| --- | --- |
+| GET /api/state | `{sessions:Session[], connections:Connection[], skills:Skill[]}` |
+| POST /api/workspaces/pick | `{path:string|null}`; an approved location for selecting a workspace |
+| POST /api/sessions | Send `{connectionId,workspacePath?,skillId?,mode?}`. Returns Session. Modes are `ask` (default), `plan` (read only) and `isolated` (requires clean Git repo). Workspace can be absent. |
+| GET /api/sessions/:id | `{session:Session,events:Event[]}` |
+| POST /api/sessions/:id/workspace | Send `{path}` returned by picker to attach a directory between turns. Returns Session. |
+| POST /api/sessions/:id/messages | Send `{text,requestId}` using one UUID per submission, reused on retry. Returns `{turnId}`. |
+| POST /api/sessions/:id/cancel | `{cancelled:boolean}` |
+| POST /api/sessions/:id/approvals/:approvalId | Send `{allow:boolean}`. Returns `{accepted:boolean}`. |
+| GET /api/sessions/:id/diff | `{isGit,files:[{path,status}],patch,truncated,baseline}` |
+| POST /api/sessions/:id/apply | Isolated mode only. Send `{baseline}`. Returns `{applied:boolean}`. |
+| POST /api/connections | Add API profile `{kind:"openai-compatible",label,baseUrl,model,apiKey?,envName?}`, or local official runner profile `{kind:"codex"|"claude"|"antigravity",label,model?}`. Returns Connection. |
+| POST /api/import | Native picker selects an existing original Codex/Claude JSONL transcript. Returns Session or null. |
+| POST /api/sessions/:id/review | Send `{path,baseline}` for a listed Git file. Returns an event. |
+
+Session fields are `id,title,connectionId,workspacePath,skillId,mode,status,updatedAt`; nullable workspacePath and skillId. Status values are `idle,running,awaiting_approval,completed,cancelled,failed,interrupted`. A returned Connection has `id,label,kind,model,billing,available,detail`. Runner availability describes discovery. Authentication and quota errors come from the runner when used. A Skill has `id,name,author,source,description`.
+
+Connect `/ws?sessionId=<id>&after=<lastSeq>`. Server sends one Event per frame, first replay then live. Reconnect with the highest consumed seq and deduplicate by seq. An Event has `{seq,sessionId,turnId,kind,at,data}`. Events are append-only. A session snapshot includes historical events for initial rendering.
+
+| kind | data |
+| --- | --- |
+| user.message, assistant.delta, assistant.message | `{text}`; deltas stream, assistant.message is the canonical completed block replacing its deltas |
+| status | `{status,message?}` |
+| tool.start | `{id,name,detail?}` |
+| tool.result | `{id,name,output,ok}` |
+| approval.request | `{id,name,detail}` |
+| approval.resolved | `{id,allow}` |
+| plan.updated | `{items:[{text,status:"pending"|"in_progress"|"completed"}]}` |
+| usage | `{inputTokens?,outputTokens?,tokensPerSecond?,source}`; use only supplied values |
+| review | `{path,baseline}` |
+
+External transcripts have connectionId `external` and use the same event shapes. They are read-only. For sources without a rate or plan, leave that metric empty. Conversation history, exact errors and recovered interruptions remain readable when providers are offline.
+
+## Parallel activity and connection details
+
+`GET /api/activity` returns `{revision,sessionCount,nodes,edges}`. Each node has `id,sessionId,title,provider,model,status,tool,plan,tokensPerSecond,speedSource,updatedAt,workspacePath,skillId`. Plan is null or `{completed,total}`. An edge is `{from,to,kind,at}` from an observed runner event. Independent sessions can be active simultaneously. Subscribe to `/ws?scope=activity&after=<revision>`; a frame `{kind:"activity.changed",seq}` invalidates the snapshot. Refetch with a short debounce. Clicking an actor opens its session. Imported Codex and Claude logs follow new records while their file is available.
+
+`GET /api/connections/:id/status` inspects the official client without model inference. It returns `account,plan,authenticated,windows,source,observedAt`; unknown values are null. Each quota window contains `name,usedPercent,resetsAt,durationMinutes`. Optional `profileDir` when creating Codex/Claude profiles selects an existing config directory returned by the picker. `openai-responses` is also accepted as an API connection kind. A user-configured Gemini OpenAI-compatible endpoint uses the model name and API key chosen by the user.

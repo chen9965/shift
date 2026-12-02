@@ -1,0 +1,416 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { mkdir, realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { WebSocketServer, WebSocket } from 'ws';
+import { z } from 'zod';
+import { Store } from './store.js';
+import { Connections } from './connections.js';
+import { Engine } from './engine.js';
+import { activity, activityKinds } from './activity.js';
+import { inspectConnection } from './account.js';
+import { skills } from './skills.js';
+import { diff, isolate, apply } from './git.js';
+import { Transcripts } from './transcript-library.js';
+import {
+  ApiError,
+  approval,
+  createSession,
+  fail,
+  message,
+  publicSession,
+  reason,
+  type ServiceOptions,
+} from './protocol.js';
+const mime: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.webp': 'image/webp',
+};
+async function body(req: IncomingMessage) {
+  if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''))
+    fail(415, 'content_type', '请求需要 JSON。');
+  let length = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    length += chunk.length;
+    if (length > 1024 * 1024) fail(413, 'body_limit', '请求内容过大。');
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+  } catch {
+    fail(400, 'json', '请求不是有效的 JSON。');
+  }
+}
+function json(res: ServerResponse, code: number, data: object) {
+  res.writeHead(code, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  });
+  res.end(JSON.stringify(data));
+}
+function safeEqual(a: string, b: string) {
+  const x = Buffer.from(a),
+    y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+export async function startShift(options: ServiceOptions) {
+  if (!path.isAbsolute(options.dataDir)) throw new Error('dataDir 需要绝对路径。');
+  await mkdir(options.dataDir, { recursive: true });
+  const dir = await realpath(options.dataDir);
+  const lock = new DatabaseSync(path.join(dir, 'runtime-lock.sqlite'));
+  try {
+    lock.exec('BEGIN EXCLUSIVE; CREATE TABLE IF NOT EXISTS owner(pid INTEGER)');
+  } catch {
+    lock.close();
+    throw new Error('已有 Shift 进程正在使用这个数据目录。');
+  }
+  let store: Store;
+  try {
+    store = new Store(dir);
+    store.recover();
+  } catch (e) {
+    lock.close();
+    throw e;
+  }
+  const connections = new Connections(store, options.secrets),
+    engine = new Engine(store, connections),
+    transcripts = new Transcripts(store);
+  const workspaceGrants = new Set<string>(),
+    busy = new Set<string>(),
+    applying = new Set<string>();
+  const tickets = new Set<string>(),
+    cookies = new Set<string>();
+  const ws = new WebSocketServer({ noServer: true, maxPayload: 4096, perMessageDeflate: false });
+  const sessions = new Map<WebSocket, string>();
+  let origin = '',
+    host = '',
+    closing = false;
+  const cookieName = 'shift_' + randomBytes(8).toString('hex');
+  function authorized(req: IncomingMessage) {
+    const token = (req.headers.cookie || '')
+      .split(';')
+      .map((s) => s.trim())
+      .find((s) => s.startsWith(cookieName + '='))
+      ?.slice(cookieName.length + 1);
+    return !!token && cookies.has(token);
+  }
+  async function workspace(p: string) {
+    const actual = await realpath(p);
+    if (!workspaceGrants.has(actual)) fail(403, 'workspace_grant', '请从本机目录选择器选择这个文件夹。');
+    if (!(await stat(actual)).isDirectory()) fail(400, 'not_directory', '需要一个文件夹。');
+    return actual;
+  }
+  const server = createServer(async (req, res) => {
+    try {
+      if (closing) fail(503, 'closing', 'Shift 正在关闭。');
+      if (req.headers.host !== host) fail(403, 'host', '主机不匹配。');
+      const u = new URL(req.url || '/', origin),
+        route = u.pathname;
+      const post = req.method === 'POST';
+      if (post && req.headers.origin !== origin) fail(403, 'origin', '请求来源不匹配。');
+      res.setHeader('x-content-type-options', 'nosniff');
+      res.setHeader('referrer-policy', 'no-referrer');
+      res.setHeader(
+        'content-security-policy',
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' " +
+          origin.replace('http:', 'ws:') +
+          "; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
+      );
+      if (route === '/api/bootstrap' && post) {
+        const input = z.object({ token: z.string().max(160) }).parse(await body(req));
+        const match = [...tickets].find((t) => safeEqual(t, input.token));
+        if (!match) fail(401, 'bootstrap', '启动凭证已使用或已失效。');
+        tickets.delete(match);
+        const token = randomBytes(32).toString('hex');
+        cookies.add(token);
+        res.setHeader('set-cookie', cookieName + '=' + token + '; HttpOnly; SameSite=Strict; Path=/');
+        json(res, 200, { data: { ready: true } });
+        return;
+      }
+      if (!route.startsWith('/api/')) {
+        if (req.method !== 'GET' && req.method !== 'HEAD') fail(405, 'method', '不支持的请求方式。');
+        if (!options.webRoot) fail(404, 'no_renderer', '桌面资源尚未配置。');
+        const root = await realpath(options.webRoot);
+        const requested = decodeURIComponent(route === '/' ? '/index.html' : route).slice(1);
+        if (requested.split(/[\\/]/).some((p) => !p || p === '.' || p === '..' || p.includes(':')))
+          fail(404, 'asset', '找不到桌面资源。');
+        let file: string;
+        try {
+          file = await realpath(path.join(root, requested));
+        } catch {
+          fail(404, 'asset', '找不到桌面资源。');
+        }
+        const relative = path.relative(root, file);
+        if (
+          !relative ||
+          relative.startsWith('..' + path.sep) ||
+          relative === '..' ||
+          path.isAbsolute(relative)
+        )
+          fail(404, 'asset', '找不到桌面资源。');
+        // Electron's virtual asar filesystem supplies the same stat/read API.
+        if (!(await stat(file)).isFile()) fail(404, 'asset', '找不到桌面资源。');
+        res.writeHead(200, {
+          'content-type': mime[path.extname(file)] || 'application/octet-stream',
+          'cache-control': route === '/' ? 'no-store' : 'no-cache',
+        });
+        if (req.method === 'HEAD') res.end();
+        else
+          createReadStream(file)
+            .on('error', () => res.destroy())
+            .pipe(res);
+        return;
+      }
+      if (!authorized(req)) fail(401, 'authentication', '请从桌面窗口重新打开 Shift。');
+      if (!post && req.method !== 'GET') fail(405, 'method', '不支持的请求方式。');
+      const input = post ? await body(req) : {};
+      const resource = route.split('/').slice(2);
+      let data: unknown;
+      if (route === '/api/state' && !post)
+        data = { sessions: store.list().map(publicSession), connections: connections.list(), skills };
+      else if (route === '/api/activity' && !post) data = activity(store, connections);
+      else if (route === '/api/connections')
+        data = post ? connections.add(input, (p) => workspaceGrants.has(p)) : connections.list();
+      else if (
+        resource[0] === 'connections' &&
+        resource[1] &&
+        resource[2] === 'status' &&
+        resource.length === 3 &&
+        !post
+      ) {
+        data = await inspectConnection(connections.get(resource[1]), dir);
+      } else if (route === '/api/workspaces/pick' && post) {
+        if (!options.selectDirectory) fail(409, 'picker', '当前运行环境未连接目录选择器。');
+        const picked = await options.selectDirectory();
+        const p = picked ? await realpath(picked) : null;
+        if (p) workspaceGrants.add(p);
+        data = { path: p };
+      } else if (route === '/api/import' && post) {
+        if (!options.selectTranscript) fail(409, 'picker', '当前运行环境未连接会话文件选择器。');
+        const file = await options.selectTranscript();
+        data = file ? publicSession(await transcripts.import(file)) : null;
+      } else if (route === '/api/sessions' && post) {
+        const a = createSession.parse(input),
+          id = randomUUID();
+        connections.get(a.connectionId);
+        if (a.skillId && !skills.some((s) => s.id === a.skillId))
+          fail(400, 'invalid_skill', '未知专家技能。');
+        const p = a.workspacePath ? await workspace(a.workspacePath) : null;
+        if (a.mode === 'isolated' && !p) fail(409, 'git_required', '隔离模式需要选择 Git 工作区。');
+        const layout =
+          a.mode === 'isolated' ? await isolate(p!, id) : { executionPath: p, baseline: null };
+        data = store.atomic(() => {
+          const s = store.create({
+            id,
+            title: '新会话',
+            connectionId: a.connectionId,
+            workspacePath: p,
+            skillId: a.skillId || null,
+            mode: a.mode,
+            status: 'idle',
+            updatedAt: Date.now(),
+            executionPath: layout.executionPath,
+            baseline: layout.baseline,
+            applied: null,
+          });
+          if ('originalRef' in layout)
+            store.db
+              .prepare('INSERT INTO git_intents(sessionId,originalRef) VALUES(?,?)')
+              .run(id, String(layout.originalRef));
+          store.event(id, null, 'session.created', {});
+          return publicSession(s);
+        });
+      } else if (route === '/api/sessions' && !post) data = store.list().map(publicSession);
+      else if (resource[0] === 'sessions' && resource[1]) {
+        const id = resource[1],
+          s = store.session(id),
+          action = resource.slice(2).join('/');
+        if (!post && action === '') data = { session: publicSession(s), events: store.events(id) };
+        else if (post && action === 'messages') {
+          if (busy.has(id)) fail(409, 'session_busy', '此会话正在更新。');
+          const a = message.parse(input);
+          data = engine.send(id, a.text, a.requestId);
+        } else if (post && action === 'refresh') data = publicSession(await transcripts.refresh(id));
+        else if (post && action === 'cancel') data = engine.cancel(id);
+        else if (post && resource.length === 4 && resource[2] === 'approvals')
+          data = engine.decide(id, resource[3]!, approval.parse(input).allow);
+        else if (!post && action === 'diff') data = await diff(s, dir);
+        else if (post && ['workspace', 'apply', 'review'].includes(action)) {
+          if (engine.active(id) || busy.has(id)) fail(409, 'session_busy', '请等待当前操作结束。');
+          busy.add(id);
+          try {
+            if (action === 'workspace') {
+              if (s.mode === 'isolated') fail(409, 'isolated_workspace', '隔离会话已绑定工作区。');
+              const p = await workspace(z.object({ path: z.string() }).parse(input).path);
+              store.db
+                .prepare('UPDATE sessions SET workspacePath=?,executionPath=?,updatedAt=? WHERE id=?')
+                .run(p, p, Date.now(), id);
+              store.event(id, null, 'workspace', { path: p });
+              data = publicSession(store.session(id));
+            } else if (action === 'apply') {
+              const { baseline } = z.object({ baseline: z.string() }).parse(input);
+              const key = path.resolve(s.workspacePath || '.').toLowerCase();
+              if (applying.has(key)) fail(409, 'workspace_busy', '工作区正在应用其他补丁。');
+              applying.add(key);
+              try {
+                const intent = store.db
+                  .prepare('SELECT originalRef,pending FROM git_intents WHERE sessionId=?')
+                  .get(id);
+                if (!intent) fail(409, 'isolated_required', '此会话没有登记原分支。');
+                data = await apply(
+                  s,
+                  baseline,
+                  dir,
+                  {
+                    originalRef: String(intent.originalRef),
+                    pending: intent.pending ? String(intent.pending) : null,
+                  },
+                  () => {
+                    store.db
+                      .prepare('UPDATE git_intents SET pending=? WHERE sessionId=?')
+                      .run(baseline, id);
+                  },
+                );
+                if (s.applied !== baseline)
+                  store.atomic(() => {
+                    store.db.prepare('UPDATE sessions SET applied=? WHERE id=?').run(baseline, id);
+                    store.db.prepare('UPDATE git_intents SET pending=NULL WHERE sessionId=?').run(id);
+                    store.event(id, null, 'patch.applied', { baseline });
+                  });
+              } finally {
+                applying.delete(key);
+              }
+            } else {
+              const a = z.object({ path: z.string(), baseline: z.string() }).parse(input),
+                d = await diff(s, dir);
+              if (a.baseline !== d.baseline || !d.files.some((f) => f.path === a.path))
+                fail(409, 'stale_review', '文件或基线已改变，请重新打开差异。');
+              data =
+                store
+                  .events(id)
+                  .find(
+                    (e) =>
+                      e.kind === 'review' && e.data.path === a.path && e.data.baseline === a.baseline,
+                  ) || store.event(id, null, 'review', a);
+            }
+          } finally {
+            busy.delete(id);
+          }
+        } else fail(404, 'route', '找不到接口。');
+      } else fail(404, 'route', '找不到接口。');
+      json(res, 200, { data });
+    } catch (e) {
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+      const error =
+        e instanceof ApiError
+          ? e
+          : e instanceof z.ZodError
+            ? new ApiError(
+                400,
+                'invalid_input',
+                e.issues.map((i) => i.path.join('.') + ' ' + i.message).join(', '),
+              )
+            : new ApiError(500, 'operation_failed', reason(e));
+      json(res, error.statusCode, { error: { code: error.code, message: error.message } });
+    }
+  });
+  function deliver(socket: WebSocket, e: unknown) {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    if (socket.bufferedAmount > 4 * 1024 * 1024) {
+      socket.close(1013, 'replay');
+      return;
+    }
+    socket.send(JSON.stringify(e), (err) => {
+      if (err) socket.terminate();
+    });
+  }
+  store.listeners.add((e) => {
+    for (const [socket, id] of sessions) {
+      if (e.sessionId === id) deliver(socket, e);
+      else if (id === '@activity' && activityKinds.has(e.kind))
+        deliver(socket, { kind: 'activity.changed', seq: e.seq, sessionId: e.sessionId });
+    }
+  });
+  server.on('upgrade', (req, socket, head) => {
+    try {
+      const u = new URL(req.url || '', origin),
+        id = u.searchParams.get('sessionId') || '',
+        after = Number(u.searchParams.get('after') || 0);
+      if (
+        closing ||
+        req.headers.host !== host ||
+        req.headers.origin !== origin ||
+        !authorized(req) ||
+        u.pathname !== '/ws' ||
+        !Number.isSafeInteger(after) ||
+        after < 0
+      )
+        throw new Error();
+      const overview = u.searchParams.get('scope') === 'activity' && !id;
+      if (!overview) store.session(id);
+      ws.handleUpgrade(req, socket, head, (peer) => {
+        peer.on('error', () => peer.terminate());
+        peer.on('close', () => sessions.delete(peer));
+        sessions.set(peer, overview ? '@activity' : id);
+        if (overview) {
+          const revision = Number(store.db.prepare('SELECT MAX(seq) AS n FROM events').get()?.n || 0);
+          if (revision > after) deliver(peer, { kind: 'activity.changed', seq: revision });
+        } else for (const event of store.events(id, after)) deliver(peer, event);
+      });
+    } catch {
+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    }
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', () => {
+        server.off('error', reject);
+        resolve();
+      });
+    });
+  } catch (e) {
+    store.close();
+    lock.close();
+    throw e;
+  }
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('回环端口未打开。');
+  host = '127.0.0.1:' + address.port;
+  origin = 'http://' + host;
+  function newLaunchUrl() {
+    const token = randomBytes(32).toString('hex');
+    tickets.add(token);
+    return origin + '/#bootstrap=' + token;
+  }
+  let stopping: Promise<void> | undefined;
+  function close() {
+    return (stopping ??= (async () => {
+      closing = true;
+      for (const socket of sessions.keys()) socket.terminate();
+      ws.close();
+      const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+      server.closeIdleConnections();
+      await engine.close();
+      await transcripts.close();
+      await closed;
+      store.close();
+      lock.close();
+    })());
+  }
+  return { origin, launchUrl: newLaunchUrl(), newLaunchUrl, close };
+}

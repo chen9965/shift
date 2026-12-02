@@ -1,4 +1,6 @@
 import path from 'node:path';
+import os from 'node:os';
+import { git, withGitSnapshot } from './git-index.js';
 import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
 import { exec, execOk } from './shell.js';
 import { ShiftError } from '../util/log.js';
@@ -198,23 +200,20 @@ export interface DiffStat {
 }
 
 export async function diffStat(dir: string, baseCommit: string): Promise<DiffStat> {
-  const numstat = await exec('git', ['diff', '--numstat', baseCommit], { cwd: dir });
-  let added = 0;
-  let removed = 0;
-  let files = 0;
-  if (numstat.code === 0) {
-    for (const line of numstat.stdout.split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      const [a, d] = line.split('\t');
-      if (a === '-' || d === '-') continue; // binary
-      added += Number(a) || 0;
-      removed += Number(d) || 0;
-      files += 1;
+  const root = await gitPath(dir, '--show-toplevel');
+  const base = await headCommit(root, baseCommit);
+  return withGitSnapshot(root, base, os.tmpdir(), async (tree, _temp, env) => {
+    const output = await git(root, ['diff', '--numstat', '--no-renames', '-z', base, tree, '--'], env);
+    const rows = output.split('\0').filter(Boolean);
+    let added = 0, removed = 0;
+    for (const row of rows) {
+      const [a, d] = row.split('\t');
+      if (a !== '-') added += Number(a);
+      if (d !== '-') removed += Number(d);
     }
-  }
-  const log = await exec('git', ['rev-list', '--count', `${baseCommit}..HEAD`], { cwd: dir });
-  const commits = log.code === 0 ? Number(log.stdout.trim()) || 0 : 0;
-  return { added, removed, files, commits };
+    const commits = Number((await git(root, ['rev-list', '--count', base + '..HEAD'])).trim());
+    return { added, removed, files: rows.length, commits };
+  });
 }
 
 /**

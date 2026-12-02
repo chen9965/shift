@@ -1,0 +1,123 @@
+import type { Store } from './store.js';
+import type { Connections } from './connections.js';
+import type { Data } from './protocol.js';
+
+export const activityKinds = new Set([
+  'session.created',
+  'status',
+  'model',
+  'tool.start',
+  'tool.result',
+  'approval.request',
+  'approval.resolved',
+  'plan.updated',
+  'usage',
+  'agent.activity',
+  'assistant.message',
+  'user.message',
+]);
+interface Actor {
+  id: string;
+  sessionId: string;
+  title: string;
+  provider: string;
+  model: string | null;
+  status: string;
+  tool: string | null;
+  plan: { completed: number; total: number } | null;
+  tokensPerSecond: number | null;
+  speedSource: string | null;
+  updatedAt: number;
+  workspacePath: string | null;
+  skillId: string | null;
+}
+export function activity(store: Store, connections: Connections) {
+  const nodes: Actor[] = [],
+    edges: { from: string; to: string; kind: string; at: number }[] = [];
+  const last = store.db.prepare(
+    'SELECT data FROM events WHERE sessionId=? AND kind=? ORDER BY seq DESC LIMIT 1',
+  );
+  const pending = store.db.prepare(
+    "SELECT json_extract(t.data,'$.name') AS name FROM events t WHERE t.sessionId=? AND t.kind='tool.start' AND t.turnId=(SELECT turnId FROM events WHERE sessionId=? ORDER BY seq DESC LIMIT 1) AND NOT EXISTS(SELECT 1 FROM events r WHERE r.sessionId=t.sessionId AND r.turnId=t.turnId AND r.kind='tool.result' AND json_extract(r.data,'$.id')=json_extract(t.data,'$.id')) ORDER BY t.seq DESC LIMIT 1",
+  );
+  const subagents = store.db.prepare(
+    "SELECT data,at FROM events WHERE sessionId=? AND kind='agent.activity' ORDER BY seq",
+  );
+  const list = store.list();
+  const recent = list.filter((s) => s.status === 'running' || s.status === 'awaiting_approval');
+  const ids = new Set(recent.map((s) => s.id));
+  for (const s of list) {
+    if (recent.length >= Math.max(ids.size, 50)) break;
+    if (!ids.has(s.id)) recent.push(s);
+  }
+  for (const s of recent) {
+    const get = (kind: string): Data => {
+      const r = last.get(s.id, kind);
+      return r ? JSON.parse(String(r.data)) : {};
+    };
+    const modelEvent = get('model'),
+      p = s.connectionId === 'external' ? null : connections.get(s.connectionId);
+    const source =
+      s.connectionId === 'external'
+        ? String(get('user.message').source || get('assistant.message').source || '外部会话')
+        : p!.label;
+    const plan = get('plan.updated').items;
+    const speed = store.db
+      .prepare(
+        "SELECT data FROM events WHERE sessionId=? AND kind='usage' AND json_type(data,'$.tokensPerSecond') IN ('integer','real') ORDER BY seq DESC LIMIT 1",
+      )
+      .get(s.id);
+    const rate = speed ? JSON.parse(String(speed.data)) : null;
+    const active = s.status === 'running' || s.status === 'awaiting_approval';
+    const node: Actor = {
+      id: s.id,
+      sessionId: s.id,
+      title: s.title,
+      provider: source,
+      model: typeof modelEvent.model === 'string' ? modelEvent.model : p?.model || null,
+      status: s.status,
+      tool: active ? String(pending.get(s.id, s.id)?.name ?? '') || null : null,
+      plan:
+        Array.isArray(plan) && plan.length
+          ? { completed: plan.filter((i) => i?.status === 'completed').length, total: plan.length }
+          : null,
+      tokensPerSecond: rate?.tokensPerSecond ?? null,
+      speedSource: rate?.source ?? null,
+      updatedAt: s.updatedAt,
+      workspacePath: s.workspacePath,
+      skillId: s.skillId,
+    };
+    nodes.push(node);
+    const children = new Map<string, Actor>(),
+      relations = new Map<string, (typeof edges)[number]>();
+    for (const record of subagents.all(s.id)) {
+      const r = JSON.parse(String(record.data));
+      if (!r.child) continue;
+      const id = s.id + '/agent/' + r.child,
+        at = Number(record.at);
+      const child = children.get(id) ?? {
+        ...node,
+        id,
+        title: r.title || '子 Agent',
+        plan: null,
+        tokensPerSecond: null,
+        speedSource: null,
+        model: null,
+        tool: null,
+      };
+      child.title = r.title || child.title;
+      child.status = r.status || child.status;
+      child.model = r.model || child.model;
+      child.updatedAt = at;
+      children.set(id, child);
+      if (r.relation) {
+        const from = r.parent && r.parent !== r.root ? s.id + '/agent/' + r.parent : s.id;
+        relations.set(from + ' ' + id + ' ' + r.relation, { from, to: id, kind: r.relation, at });
+      }
+    }
+    nodes.push(...children.values());
+    edges.push(...relations.values());
+  }
+  const revision = Number(store.db.prepare('SELECT MAX(seq) AS n FROM events').get()?.n || 0);
+  return { revision, nodes, edges, sessionCount: list.length };
+}

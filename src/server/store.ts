@@ -1,0 +1,180 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { fail, type Data, type Event, type Status, type StoredSession } from './protocol.js';
+
+type EventRow = Omit<Event, 'data'> & { data: string };
+export class Store {
+  readonly db: DatabaseSync;
+  readonly listeners = new Set<(event: Event) => void>();
+  private transactionEvents: Event[] | null = null;
+  constructor(readonly dir: string) {
+    mkdirSync(dir, { recursive: true });
+    this.db = new DatabaseSync(path.join(dir, 'shift.sqlite'));
+    this.db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL;');
+    const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
+    if (version > 2) {
+      this.db.close();
+      throw new Error('请使用更新版本的 Shift 打开此数据库。');
+    }
+    if (!version)
+      this.db.exec(
+        [
+          'BEGIN IMMEDIATE',
+          'CREATE TABLE sessions(id TEXT PRIMARY KEY,title TEXT NOT NULL,connectionId TEXT NOT NULL,workspacePath TEXT,skillId TEXT,mode TEXT NOT NULL,status TEXT NOT NULL,updatedAt INTEGER NOT NULL,executionPath TEXT,baseline TEXT,applied TEXT)',
+          'CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT,sessionId TEXT NOT NULL REFERENCES sessions(id),turnId TEXT,kind TEXT NOT NULL,at INTEGER NOT NULL,data TEXT NOT NULL)',
+          'CREATE INDEX events_by_session ON events(sessionId,seq)',
+          'CREATE TABLE requests(sessionId TEXT NOT NULL REFERENCES sessions(id), requestId TEXT NOT NULL,text TEXT NOT NULL,turnId TEXT NOT NULL,PRIMARY KEY(sessionId,requestId))',
+          'CREATE TABLE connections(id TEXT PRIMARY KEY,label TEXT NOT NULL,kind TEXT NOT NULL,model TEXT NOT NULL,baseUrl TEXT,envName TEXT,secret BLOB)',
+          'CREATE TABLE imports(hash TEXT PRIMARY KEY,sessionId TEXT NOT NULL REFERENCES sessions(id))',
+          'PRAGMA user_version=1',
+          'COMMIT',
+        ].join(';'),
+      );
+    if (version < 2)
+      this.db.exec(
+        [
+          'BEGIN IMMEDIATE',
+          'CREATE TABLE transcript_sources(sessionId TEXT PRIMARY KEY REFERENCES sessions(id), file TEXT NOT NULL UNIQUE, identity TEXT NOT NULL, source TEXT NOT NULL, offset INTEGER NOT NULL, prefix TEXT NOT NULL, prefixLength INTEGER NOT NULL, lastTurn TEXT)',
+          'CREATE TABLE transcript_seen(sessionId TEXT NOT NULL REFERENCES sessions(id), key TEXT NOT NULL, PRIMARY KEY(sessionId,key))',
+          'CREATE TABLE git_intents(sessionId TEXT PRIMARY KEY REFERENCES sessions(id), originalRef TEXT NOT NULL, pending TEXT)',
+          'ALTER TABLE connections ADD COLUMN profileDir TEXT',
+          'PRAGMA user_version=2',
+          'COMMIT',
+        ].join(';'),
+      );
+  }
+  atomic<T>(work: () => T): T {
+    if (this.transactionEvents) return work();
+    this.db.exec('BEGIN IMMEDIATE');
+    const events: Event[] = [];
+    this.transactionEvents = events;
+    let result: T;
+    try {
+      result = work();
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    } finally {
+      this.transactionEvents = null;
+    }
+    for (const event of events) for (const listener of this.listeners) listener(event);
+    return result;
+  }
+  session(id: string): StoredSession {
+    const row = this.db.prepare('SELECT * FROM sessions WHERE id=?').get(id);
+    if (!row) fail(404, 'session_missing', '找不到这个会话。');
+    return row as unknown as StoredSession;
+  }
+  list(): StoredSession[] {
+    return this.db
+      .prepare('SELECT * FROM sessions ORDER BY updatedAt DESC,rowid DESC')
+      .all() as unknown as StoredSession[];
+  }
+  create(s: StoredSession) {
+    this.db
+      .prepare(
+        'INSERT INTO sessions(id,title,connectionId,workspacePath,skillId,mode,status,updatedAt,executionPath,baseline,applied) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+      )
+      .run(
+        s.id,
+        s.title,
+        s.connectionId,
+        s.workspacePath,
+        s.skillId,
+        s.mode,
+        s.status,
+        s.updatedAt,
+        s.executionPath,
+        s.baseline,
+        s.applied,
+      );
+    return s;
+  }
+  events(id: string, after = 0): Event[] {
+    const rows = this.db
+      .prepare('SELECT * FROM events WHERE sessionId=? AND seq>? ORDER BY seq')
+      .all(id, after) as unknown as EventRow[];
+    return rows.map((row) => ({ ...row, data: JSON.parse(row.data) }));
+  }
+  event(sessionId: string, turnId: string | null, kind: string, data: Data, observedAt?: number): Event {
+    return this.atomic(() => {
+      const at = observedAt ?? Date.now();
+      const saved = this.db
+        .prepare('INSERT INTO events(sessionId,turnId,kind,at,data) VALUES(?,?,?,?,?)')
+        .run(sessionId, turnId, kind, at, JSON.stringify(data));
+      this.db.prepare('UPDATE sessions SET updatedAt=MAX(updatedAt,?) WHERE id=?').run(at, sessionId);
+      const event = { seq: Number(saved.lastInsertRowid), sessionId, turnId, kind, at, data };
+      this.transactionEvents!.push(event);
+      return event;
+    });
+  }
+  setStatus(id: string, turnId: string | null, status: Status, message?: string) {
+    return this.atomic(() => {
+      this.db.prepare('UPDATE sessions SET status=? WHERE id=?').run(status, id);
+      return this.event(id, turnId, 'status', { status, ...(message ? { message } : {}) });
+    });
+  }
+  recover() {
+    this.atomic(() => {
+      for (const s of this.list().filter(
+        (s) =>
+          s.connectionId !== 'external' && (s.status === 'running' || s.status === 'awaiting_approval'),
+      )) {
+        const row = this.db
+          .prepare('SELECT turnId FROM requests WHERE sessionId=? ORDER BY rowid DESC LIMIT 1')
+          .get(s.id);
+        const awaiting = new Set<string>();
+        for (const e of this.events(s.id)) {
+          if (e.kind === 'approval.request') awaiting.add(String(e.data.id));
+          else if (e.kind === 'approval.resolved') awaiting.delete(String(e.data.id));
+        }
+        for (const key of awaiting)
+          this.event(s.id, String(row?.turnId || '') || null, 'approval.resolved', {
+            id: key,
+            allow: false,
+            reason: 'interrupted',
+          });
+        this.setStatus(
+          s.id,
+          String(row?.turnId || '') || null,
+          'interrupted',
+          '上次执行中断。可以查看已保存的结果，再发指示。',
+        );
+      }
+    });
+  }
+  begin(id: string, requestId: string, text: string) {
+    return this.atomic(() => {
+      const existing = this.db
+        .prepare('SELECT turnId,text FROM requests WHERE sessionId=? AND requestId=?')
+        .get(id, requestId);
+      if (existing) {
+        if (existing.text !== text) fail(409, 'request_conflict', '这次提交的内容已更改。');
+        return { turnId: String(existing.turnId), fresh: false };
+      }
+      const s = this.session(id);
+      if (s.connectionId === 'external') fail(409, 'read_only', '此会话来自外部工具。');
+      if (['running', 'awaiting_approval'].includes(s.status))
+        fail(409, 'turn_active', '当前任务仍在执行。');
+      const turnId = randomUUID();
+      this.db.prepare('INSERT INTO requests VALUES(?,?,?,?)').run(id, requestId, text, turnId);
+      if (
+        !this.db
+          .prepare('SELECT 1 FROM events WHERE sessionId=? AND kind=? LIMIT 1')
+          .get(id, 'user.message')
+      )
+        this.db
+          .prepare('UPDATE sessions SET title=? WHERE id=?')
+          .run(Array.from(text).slice(0, 55).join(''), id);
+      this.event(id, turnId, 'user.message', { text });
+      this.setStatus(id, turnId, 'running');
+      return { turnId, fresh: true };
+    });
+  }
+  close() {
+    this.db.close();
+  }
+}

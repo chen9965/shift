@@ -1,0 +1,113 @@
+import type { Data } from './protocol.js';
+
+type Entry = Record<string, any>;
+interface Imported {
+  kind: string;
+  data: Data;
+  at: number;
+}
+function content(input: unknown): string {
+  if (typeof input === 'string') return input;
+  if (!Array.isArray(input)) return '';
+  return input
+    .filter((b) => ['text', 'input_text', 'output_text'].includes(b?.type))
+    .map((b) => b.text)
+    .join('\n');
+}
+export function eventMapper(
+  rows: Entry[],
+  source: 'Codex' | 'Claude Code',
+  alreadySeen: (key: string) => boolean,
+  findTool: (key: string) => string | undefined,
+) {
+  const events: Imported[] = [];
+  const tools = new Map<string, string>();
+  for (const r of rows) {
+    const p = r.payload || {},
+      at = Date.parse(r.timestamp || '');
+    const add = (kind: string, data: Data) =>
+      events.push({ kind, data, at: Number.isFinite(at) ? at : 0 });
+    const addPlan = (items: Entry[]) =>
+      add('plan.updated', {
+        items: items.map((t) => ({
+          text: t.step ?? t.content,
+          status: t.status === 'inProgress' ? 'in_progress' : t.status,
+        })),
+      });
+    if (source === 'Codex') {
+      if (r.type === 'event_msg') {
+        if (p.type === 'task_started') add('status', { status: 'running' });
+        if (p.type === 'token_count') {
+          const u = p.info?.last_token_usage;
+          if (u)
+            add('usage', {
+              inputTokens: u.input_tokens,
+              outputTokens: u.output_tokens,
+              source: 'Codex · token_count.last_token_usage',
+            });
+        }
+        if (p.type === 'task_complete') add('status', { status: 'completed' });
+        if (p.type === 'turn_aborted') add('status', { status: 'cancelled' });
+      }
+      if (r.type !== 'response_item') continue;
+      if (p.type === 'message' && ['user', 'assistant'].includes(p.role)) {
+        const text = content(p.content);
+        if (text) add(p.role + '.message', { text });
+      }
+      if (p.type === 'function_call' || p.type === 'custom_tool_call') {
+        tools.set(p.call_id, p.name);
+        add('tool.start', {
+          id: p.call_id,
+          name: p.name,
+          detail: String(p.arguments ?? p.input ?? '').slice(0, 32000),
+        });
+        if (p.name === 'update_plan') {
+          try {
+            const args = JSON.parse(p.arguments);
+            if (Array.isArray(args.plan)) addPlan(args.plan);
+          } catch {}
+        }
+      }
+      if (p.type === 'function_call_output' || p.type === 'custom_tool_call_output') {
+        // Tool output does not generally encode a process exit status.
+        add('tool.result', {
+          id: p.call_id,
+          name: tools.get(p.call_id) || findTool(p.call_id) || 'Codex',
+          output: typeof p.output === 'string' ? p.output : JSON.stringify(p.output),
+          ok: null,
+        });
+      }
+    } else {
+      if (r.uuid && alreadySeen('row:' + r.uuid)) continue;
+      const m = r.message || {};
+      if (!['user', 'assistant'].includes(r.type)) continue;
+      const text = content(m.content);
+      if (text) add(r.type + '.message', { text });
+      for (const b of Array.isArray(m.content) ? m.content : []) {
+        if (b.type === 'tool_use') {
+          tools.set(b.id, b.name);
+          add('tool.start', { id: b.id, name: b.name, detail: JSON.stringify(b.input).slice(0, 32000) });
+          if (b.name === 'TodoWrite' && Array.isArray(b.input?.todos)) addPlan(b.input.todos);
+        } else if (b.type === 'tool_result')
+          add('tool.result', {
+            id: b.tool_use_id,
+            name: tools.get(b.tool_use_id) || findTool(b.tool_use_id) || 'Claude Code',
+            output: content(b.content),
+            ok: b.is_error !== true,
+          });
+      }
+      if (m.stop_reason === 'end_turn') add('status', { status: 'completed' });
+      if (m.usage) {
+        const metricId = 'usage:' + String(m.id ?? r.uuid);
+        if (!alreadySeen(metricId)) {
+          add('usage', {
+            inputTokens: m.usage.input_tokens,
+            outputTokens: m.usage.output_tokens,
+            source: 'Claude Code · message.usage',
+          });
+        }
+      }
+    }
+  }
+  return events;
+}
