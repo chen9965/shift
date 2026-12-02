@@ -162,3 +162,123 @@
 2. Product Hunt 发布是必须的渠道
 3. Tauri 技术选型被数据支持（7/9 高增长桌面项目用 Tauri）
 4. demo.gif 必须在第一屏
+
+---
+
+## 八、★★★ 关键发现：openbot（最直接的竞品 + 最大的机会）
+
+### 数据
+
+| 项 | 值 |
+|---|---|
+| 仓库 | `nightly-labs/openbot` |
+| Star | **13,483** |
+| 创建 | 2026-08（113 天） |
+| **增长率** | **120 ★/天**（桌面形态第二名） |
+| 许可 | PolyForm Noncommercial 1.0.0（**非商业**） |
+| 定位 | "A local-first desktop workspace for **persistent AI teammates**" |
+
+### 它已经做了 shift 想要的一切
+
+- 支持 **12 个引擎**：Codex App Server / Claude Code / Grok CLI / OpenCode / Gemini / Cursor CLI / Cline CLI / Kimi Code CLI / Devin CLI / GitHub Copilot CLI / Mistral Vibe / Hermes
+- 每个 agent 独立工作区和会话
+- **agent 到 agent 消息**、回复、反应、图片、文件传输
+- 共享桌面频道聊天（一个任务所有者、显式委派、共享历史、Stop/Resume/Reassign/Archive/Restore）
+- **持久内嵌浏览器**（agent 能打开、检查、控制）
+- FIFO 消息队列（暂停/恢复/取消/崩溃安全持久化）
+- 每 agent 上下文监控 + 自动压缩
+- Per-agent 模型/推理/配置文件/通知/浏览器/面板状态
+- 每天发版
+
+### ★ 但它有一个写明在 README 顶部的致命弱点
+
+原文（README 的 WARNING 块）：
+
+> **Agents run with `danger-full-access` and `approvalPolicy: never`. They can read and modify files, run commands, use the network, and control the embedded browser without per-action confirmations after the explicit first-launch consent.**
+>
+> **Run only agents and tasks you trust, keep backups.**
+
+**翻译：所有 agent 全权限运行，从不请求批准。它们可以读、改你的文件，跑命令，访问网络，控制浏览器 —— 只要首次启动时同意一次。**
+
+### 这就是 shift 的全部机会
+
+| | openbot | shift |
+|---|---|---|
+| 引擎 | 12 个 ✓ | 少而精（M1 一个） |
+| 持久 agent | ✓ | ✓ |
+| agent 互通 | ✓ | M3 |
+| 内嵌浏览器 | ✓ | 不做 |
+| **文件改动** | **直接改，不确认** | **每个改动等用户批准** |
+| **差异审阅** | 无 | **逐文件 diff + 显式应用** |
+| **影响分析** | 无 | M2 |
+| **跨模型验证** | 无 | M3 |
+| 安全模型 | "只跑你信任的" | **技术上强制** |
+
+### 定位（这是目前最强的候选）
+
+> **openbot: agents run with full access, no confirmations.**
+> **shift: every file change waits for your approval.**
+
+或更短：
+
+> **Your AI teammates. Every change approved by you.**
+
+或带数字（学 openhuman 的结构）：
+
+> **13,483 people starred a desktop app that lets agents edit files without asking. shift asks. Every time.**
+
+**最后这个极强** —— 它直接引用了竞品的真实 star 数，制造对比和话题性。
+
+### 为什么这个定位能火
+
+1. **有明确的敌人**（openbot 的 danger-full-access）
+2. **有具体的行为差异**（每个改动要批准）
+3. **有安全感**（不是"信任"，是"技术上强制"）
+4. **可验证**（用户可以自己对比）
+5. **HN 会讨论** —— 安全 vs 便利是这个圈子永恒的话题
+
+---
+
+## 九、修正后的桌面形态天花板
+
+我之前的判断（150★/天）低估了。补充数据：
+
+| 项目 | ★ | 天数 | ★/天 | 定位 |
+|---|---|---|---|---|
+| **openhuman** | 42,988 | 287 | **150** | "500 agents on a $10 VPS" |
+| **openbot** | 13,483 | 113 | **120** | "persistent AI teammates" |
+| **vercel-labs/agent-desktop** | 27,727 | 286 | **97** | Vercel 官方，computer use |
+| bytedance/UI-TARS-desktop | 39,596 | 682 | 58 | 字节官方，多模态 agent |
+| agent-orchestrator | 15,376 | 292 | 53 | agent fleet 管理 |
+| ekko-studio | 11,852 | 235 | 50 | AI 工作台 |
+| holaOS | 11,326 | 255 | 44 | agentic workspace |
+| terax-ai | 9,506 | 225 | 42 | 7MB 终端优先 |
+| opcode | 22,482 | 531 | 42 | Claude Code GUI |
+| open-pencil | 10,257 | 278 | 37 | AI 设计编辑器 |
+
+**修正结论：桌面形态有 4 个项目超过 90★/天，天花板约 150★/天。**
+
+1k star 的时间：
+- 按 120★/天：**8 天**
+- 按 90★/天：**11 天**
+- 按 50★/天：20 天
+- 按 20★/天：50 天
+
+**桌面形态完全够用。**
+
+---
+
+## 十、最终判断
+
+### 桌面是对的 ✓
+
+- 有 4 个项目证明 >90★/天 可达
+- Tauri 被数据支持（7/9 高增长项目用 Tauri）
+
+### 但必须有一个明确的敌人
+
+openbot 是现成的靶子：**"persistent AI teammates, full access, no confirmations"**
+
+shift = **同样的能力，但每个改动等你批准。**
+
+这是产品差异化 + 热度来源 + 安全叙事的三合一。
