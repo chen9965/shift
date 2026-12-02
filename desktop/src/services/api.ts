@@ -1,5 +1,7 @@
 import type {
+  ActivitySnapshot,
   AppStateSnapshot,
+  ArtifactLocation,
   Connection,
   CreateConnectionInput,
   CreateSessionInput,
@@ -7,6 +9,7 @@ import type {
   SessionDiff,
   SessionSnapshot,
   ShiftEvent,
+  ViewStateRecord,
 } from '@/types/protocol';
 
 export class ShiftApiError extends Error {
@@ -136,6 +139,10 @@ export const shiftApi = {
     return requestApi<AppStateSnapshot>('/api/state', { method: 'GET' });
   },
 
+  getActivity(): Promise<ActivitySnapshot> {
+    return requestApi<ActivitySnapshot>('/api/activity', { method: 'GET' });
+  },
+
   pickWorkspace(): Promise<{ path: string | null }> {
     return requestApi<{ path: string | null }>('/api/workspaces/pick', {
       method: 'POST',
@@ -175,10 +182,22 @@ export const shiftApi = {
     });
   },
 
-  sendMessage(sessionId: string, text: string, requestId: string): Promise<{ turnId: string }> {
+  sendMessage(
+    sessionId: string,
+    text: string,
+    requestId: string,
+    interrupt?: boolean,
+  ): Promise<{ turnId: string }> {
+    const payload: { text: string; requestId: string; interrupt?: boolean } = {
+      text,
+      requestId,
+    };
+    if (interrupt) {
+      payload.interrupt = true;
+    }
     return requestApi<{ turnId: string }>(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: 'POST',
-      body: JSON.stringify({ text, requestId }),
+      body: JSON.stringify(payload),
     });
   },
 
@@ -207,6 +226,17 @@ export const shiftApi = {
     return requestApi<SessionDiff>(`/api/sessions/${encodeURIComponent(sessionId)}/diff`, {
       method: 'GET',
     });
+  },
+
+  setReviewBase(sessionId: string, ref: string | null): Promise<SessionDiff> {
+    const cleanRef = typeof ref === 'string' && ref.trim().length > 0 ? ref.trim() : null;
+    return requestApi<SessionDiff>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/review-base`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ ref: cleanRef }),
+      },
+    );
   },
 
   applySessionDiff(sessionId: string, baseline: string): Promise<{ applied: boolean }> {
@@ -260,6 +290,32 @@ export const shiftApi = {
     return requestApi<ShiftEvent>(`/api/sessions/${encodeURIComponent(sessionId)}/review`, {
       method: 'POST',
       body: JSON.stringify({ path: filePath, baseline }),
+    });
+  },
+
+  getArtifact(sessionId: string, resultSeq: number): Promise<ArtifactLocation> {
+    return requestApi<ArtifactLocation>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(String(resultSeq))}`,
+      { method: 'GET' },
+    );
+  },
+
+  getViewState<T = unknown>(key: string): Promise<ViewStateRecord<T>> {
+    const encodedKey = encodeURIComponent(key).replace(/%3A/gi, ':');
+    return requestApi<ViewStateRecord<T>>(`/api/view-state/${encodedKey}`, {
+      method: 'GET',
+    });
+  },
+
+  setViewState<T = unknown>(
+    key: string,
+    value: T | null,
+    expectedRevision: number,
+  ): Promise<ViewStateRecord<T>> {
+    const encodedKey = encodeURIComponent(key).replace(/%3A/gi, ':');
+    return requestApi<ViewStateRecord<T>>(`/api/view-state/${encodedKey}`, {
+      method: 'POST',
+      body: JSON.stringify({ value, expectedRevision }),
     });
   },
 };

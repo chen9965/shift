@@ -3,7 +3,7 @@ export type InlineSpan =
   | { type: 'code'; text: string }
   | { type: 'strong'; children: InlineSpan[] }
   | { type: 'em'; children: InlineSpan[] }
-  | { type: 'link'; text: string; href: string };
+  | { type: 'link'; children: InlineSpan[]; href: string };
 
 export type MarkdownNode =
   | { type: 'paragraph'; spans: InlineSpan[] }
@@ -15,11 +15,14 @@ export type MarkdownNode =
   | { type: 'hr' };
 
 const INLINE_TOKEN_RE =
-  /(`[^`\n]+`)|(\*\*[^*\n]+?\*\*)|(__[^_\n]+?__)|(\*[^*\s][^*\n]*?\*)|(\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\))/g;
+  /(`[^`\n]+`)|(\*\*(?!\s)(?:(?!\*\*)[^\n])+?\*\*)|(__[^\n]+?__)|(\*(?!\s)(?:(?!\*)[^\n])+?\*)|(\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\))/g;
 
-export function parseInline(input: string): InlineSpan[] {
+export function parseInline(input: string, depth = 0): InlineSpan[] {
   if (!input) {
     return [];
+  }
+  if (depth > 6) {
+    return [{ type: 'text', text: input }];
   }
   const spans: InlineSpan[] = [];
   let lastIndex = 0;
@@ -33,11 +36,15 @@ export function parseInline(input: string): InlineSpan[] {
     if (match[1]) {
       spans.push({ type: 'code', text: full.slice(1, -1) });
     } else if (match[2] || match[3]) {
-      spans.push({ type: 'strong', children: parseInline(full.slice(2, -2)) });
+      spans.push({ type: 'strong', children: parseInline(full.slice(2, -2), depth + 1) });
     } else if (match[4]) {
-      spans.push({ type: 'em', children: parseInline(full.slice(1, -1)) });
+      spans.push({ type: 'em', children: parseInline(full.slice(1, -1), depth + 1) });
     } else if (match[5] && match[6] && match[7]) {
-      spans.push({ type: 'link', text: match[6], href: match[7] });
+      spans.push({
+        type: 'link',
+        children: parseInline(match[6], depth + 1),
+        href: match[7],
+      });
     } else {
       spans.push({ type: 'text', text: full });
     }

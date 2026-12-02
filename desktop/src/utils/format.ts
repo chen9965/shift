@@ -112,6 +112,47 @@ export function formatTokenRate(rate: number | null | undefined): string | null 
   return `${rate >= 100 ? Math.round(rate) : rate.toFixed(1)} tok/s`;
 }
 
+export function isEstimatedRateSource(source: string | null | undefined): boolean {
+  if (!source) {
+    return false;
+  }
+  return /estimat|approx|heuristic|derived|elapsed|wall|client|估算|推算|约/i.test(source);
+}
+
+export function formatUsageSourceLabel(source: string | null | undefined): string {
+  if (!source) {
+    return '';
+  }
+  if (isEstimatedRateSource(source)) {
+    return source.includes('估算') ? source : `估算 (${source})`;
+  }
+  return source;
+}
+
+export function formatRateDisplay(
+  rate: number | null | undefined,
+  source?: string | null,
+): string | null {
+  const base = formatTokenRate(rate);
+  if (!base) {
+    return null;
+  }
+  if (isEstimatedRateSource(source)) {
+    return `≈ ${base} · 估算`;
+  }
+  return base;
+}
+
+export function formatRateTooltip(source?: string | null): string {
+  if (!source) {
+    return '真实观测生成速率';
+  }
+  if (isEstimatedRateSource(source)) {
+    return `估算生成速率 · 来源: ${source}`;
+  }
+  return `生成速率来源: ${source}`;
+}
+
 export function getSessionStatusMeta(status: SessionStatus): { label: string; tone: StatusTone } {
   switch (status) {
     case 'running':

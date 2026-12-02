@@ -65,12 +65,14 @@
   --state-pressed: 0.12;
 
   /* Typography (<= 4 console sizes: 12 / 13 / 14 / 16, weights 400 / 500 / 600) */
-  --font-sans: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, -apple-system, sans-serif;
   --font-mono: "Cascadia Mono", "Consolas", "JetBrains Mono", ui-monospace, monospace;
 
-  /* Motion (Emil + AX Studio: fast <=240ms, zero ease-in, transform/opacity only) */
+  /* Motion (Antigravity + AX Studio + Emil: fast <=240ms, zero ease-in, transform/opacity only) */
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-emph: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-composer: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-menu: cubic-bezier(0.16, 1, 0.3, 1);
   --dur-1: 120ms;
   --dur-2: 180ms;
   --dur-3: 240ms;

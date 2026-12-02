@@ -72,6 +72,7 @@ export type CreateConnectionInput =
 export interface DiffFileEntry {
   path: string;
   status: string;
+  from?: string;
 }
 
 export interface SessionDiff {
@@ -80,6 +81,7 @@ export interface SessionDiff {
   patch: string;
   truncated: boolean;
   baseline: string | null;
+  comparisonRef: string | null;
 }
 
 export type PlanItemStatus = 'pending' | 'in_progress' | 'completed';
@@ -178,6 +180,62 @@ export interface SessionSnapshot {
   events: ShiftEvent[];
 }
 
+export interface ActivityPlanSummary {
+  completed: number;
+  total: number;
+}
+
+export interface ActivityNode {
+  id: string;
+  sessionId: string;
+  title: string;
+  provider: string;
+  model: string | null;
+  status: SessionStatus;
+  tool: string | null;
+  plan: ActivityPlanSummary | null;
+  tokensPerSecond: number | null;
+  rateSource?: string | null;
+  usageSource?: string | null;
+  source?: string | null;
+  workspacePath: string | null;
+  skillId: string | null;
+  updatedAt: number;
+}
+
+export interface ActivityEdge {
+  from: string;
+  to: string;
+  kind: string;
+  at: number;
+}
+
+export interface ActivitySnapshot {
+  revision: number;
+  nodes: ActivityNode[];
+  edges: ActivityEdge[];
+  sessionCount: number;
+}
+
+export interface ViewStateRecord<T = unknown> {
+  key: string;
+  value: T | null;
+  revision: number;
+}
+
+export interface PersistedGlobalView {
+  activeSessionId: string | null;
+  stageMode: 'conversation' | 'team';
+  theme: 'light' | 'dark';
+  sidebarCollapsed: boolean;
+}
+
+export interface ArtifactLocation {
+  path: string;
+  relativePath: string;
+  matchesReceipt: boolean;
+}
+
 // ── Normalized UI Timeline Models ───────────────────────────────────────────
 
 export type TimelineEntry =
@@ -203,6 +261,7 @@ export type TimelineEntry =
       key: string;
       type: 'tool';
       seq: number;
+      resultSeq: number | null;
       turnId: string | null;
       at: number;
       completedAt: number | null;
