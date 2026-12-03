@@ -123,6 +123,7 @@ export class Store {
         'ALTER TABLE sessions ADD COLUMN teamId TEXT',
         "UPDATE sessions SET teamId=(SELECT json_extract(data,'$.runId') FROM events WHERE events.sessionId=sessions.id AND kind='team.assigned' LIMIT 1)",
         "CREATE INDEX event_turn ON events(sessionId,turnId,seq)",
+        "CREATE INDEX model_context ON events(sessionId,seq) WHERE kind IN ('user.message','assistant.message','goal.continuation','tool.result')",
         'PRAGMA user_version=8',
         'COMMIT',
       ].join(';'));

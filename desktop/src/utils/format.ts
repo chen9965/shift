@@ -1,10 +1,17 @@
 import type {
   ActivityNodeStatus,
+  ApiConnectionKind,
   Connection,
+  ConnectionCatalogReadiness,
   ConnectionKind,
   ConnectionModelsCatalog,
+  ConnectionReadiness,
+  ConnectionSetupState,
+  MessageIntent,
+  SessionGoalStatus,
   SessionMode,
   SessionStatus,
+  TeamStatus,
 } from '@/types/protocol';
 
 export type StatusTone = 'run' | 'wait' | 'block' | 'done' | 'fail' | 'neutral';
@@ -233,8 +240,17 @@ export function getModeMeta(mode: SessionMode): {
   }
 }
 
-export function isApiConnectionKind(kind: ConnectionKind | null | undefined): boolean {
-  return kind === 'openai-compatible' || kind === 'openai-responses';
+export function isApiConnectionKind(kind: ConnectionKind | null | undefined): kind is ApiConnectionKind {
+  return (
+    kind === 'openai-compatible' ||
+    kind === 'openai-responses' ||
+    kind === 'anthropic-messages' ||
+    kind === 'google-generative'
+  );
+}
+
+export function isRoutingGroupKind(kind: ConnectionKind | null | undefined): boolean {
+  return kind === 'routing-group';
 }
 
 export function normalizeModelId(raw: string | null | undefined): string | null {
@@ -256,13 +272,32 @@ export function canConnectionUseCustomModel(
   conn: Pick<Connection, 'kind'> | null | undefined,
   catalog?: Pick<ConnectionModelsCatalog, 'allowCustomModel'> | null,
 ): boolean {
-  if (!conn || conn.kind === 'antigravity' || conn.kind === 'external') {
+  if (
+    !conn ||
+    conn.kind === 'antigravity' ||
+    conn.kind === 'external' ||
+    conn.kind === 'routing-group'
+  ) {
     return false;
   }
   if (catalog) {
     return Boolean(catalog.allowCustomModel);
   }
   return true;
+}
+
+export function isBuiltinNativeConnection(
+  conn: Pick<Connection, 'id' | 'kind'> | null | undefined,
+): boolean {
+  if (!conn) {
+    return false;
+  }
+  return (
+    conn.id === 'codex' ||
+    conn.id === 'claude' ||
+    conn.id === 'antigravity' ||
+    conn.id === 'opencode'
+  );
 }
 
 export function getConnectionKindLabel(kind: ConnectionKind): string {
@@ -273,15 +308,150 @@ export function getConnectionKindLabel(kind: ConnectionKind): string {
       return 'Claude Code';
     case 'antigravity':
       return 'Google Antigravity';
+    case 'opencode':
+      return 'OpenCode';
     case 'openai-compatible':
       return 'OpenAI 兼容 API';
     case 'openai-responses':
-      return 'OpenAI Responses API';
+      return 'OpenAI Responses';
+    case 'anthropic-messages':
+      return 'Anthropic Messages';
+    case 'google-generative':
+      return 'Google Generative';
+    case 'routing-group':
+      return '路由分组';
     case 'external':
       return '外部导入';
     default:
       return kind || '本地连接';
   }
+}
+
+export function getConnectionSetupMeta(
+  setup: ConnectionSetupState | undefined,
+  fallbackAvailable?: boolean,
+  isCli = false,
+): { label: string; tone: StatusTone } {
+  switch (setup) {
+    case 'client_detected':
+      return { label: '已检测到本机程序', tone: 'neutral' };
+    case 'client_missing':
+      return { label: '未检测到本机程序', tone: 'fail' };
+    case 'configured':
+      return { label: '已保存配置', tone: 'neutral' };
+    case 'missing_credential':
+      return { label: '缺少凭据', tone: 'wait' };
+    default:
+      if (isCli) {
+        return fallbackAvailable
+          ? { label: '已检测到本机程序', tone: 'neutral' }
+          : { label: '未检测到本机程序', tone: 'fail' };
+      }
+      return fallbackAvailable
+        ? { label: '已保存配置', tone: 'neutral' }
+        : { label: '配置未就绪', tone: 'wait' };
+  }
+}
+
+export function getConnectionCatalogMeta(
+  catalog: ConnectionCatalogReadiness | undefined,
+): { label: string; tone: StatusTone } {
+  switch (catalog) {
+    case 'discovered':
+      return { label: '已获取模型列表', tone: 'run' };
+    case 'manual':
+      return { label: '手动填写模型 ID', tone: 'neutral' };
+    case 'failed':
+      return { label: '目录获取失败', tone: 'fail' };
+    case 'unknown':
+    default:
+      return { label: '未获取模型列表', tone: 'neutral' };
+  }
+}
+
+export function getConnectionInferenceTone(
+  readiness: ConnectionReadiness | undefined,
+  available: boolean,
+): StatusTone {
+  if (readiness?.lastSuccessAt) {
+    return 'done';
+  }
+  if (
+    readiness?.setup === 'client_missing' ||
+    readiness?.setup === 'missing_credential' ||
+    readiness?.lastError
+  ) {
+    return 'fail';
+  }
+  if (!available) {
+    return 'wait';
+  }
+  return 'neutral';
+}
+
+export function getIntentMeta(intent: MessageIntent): { label: string; description: string } {
+  switch (intent) {
+    case 'plan':
+      return { label: '规划', description: '先分析方案与步骤再执行' };
+    case 'goal':
+      return { label: '目标', description: '围绕目标多轮推进直至达成或停止' };
+    case 'normal':
+    default:
+      return { label: '普通', description: '直接对话与常规任务' };
+  }
+}
+
+export function getGoalStatusMeta(
+  status: SessionGoalStatus | null | undefined,
+): { label: string; tone: StatusTone } {
+  switch (status) {
+    case 'active':
+      return { label: '目标进行中', tone: 'run' };
+    case 'paused':
+      return { label: '目标已暂停', tone: 'wait' };
+    case 'blocked':
+      return { label: '目标受阻', tone: 'block' };
+    case 'completed':
+      return { label: '目标已完成', tone: 'done' };
+    case 'stopped':
+      return { label: '目标已停止', tone: 'neutral' };
+    default:
+      return { label: '', tone: 'neutral' };
+  }
+}
+
+export function getTeamStatusMeta(status: TeamStatus): { label: string; tone: StatusTone } {
+  switch (status) {
+    case 'planning':
+      return { label: '规划中', tone: 'run' };
+    case 'review':
+      return { label: '待确认分工', tone: 'wait' };
+    case 'running':
+      return { label: '执行中', tone: 'run' };
+    case 'paused':
+      return { label: '已暂停', tone: 'wait' };
+    case 'failed':
+      return { label: '需要处理', tone: 'fail' };
+    case 'completed':
+      return { label: '已完成', tone: 'done' };
+    case 'cancelled':
+      return { label: '已停止', tone: 'neutral' };
+    default:
+      return { label: String(status), tone: 'neutral' };
+  }
+}
+
+export function formatByteSize(bytes: number | null | undefined): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) {
+    return '';
+  }
+  if (bytes < 1024) {
+    return `${Math.round(bytes)} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1).replace(/\.0$/, '')} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(2).replace(/\.?0+$/, '')} MB`;
 }
 
 export function createUuid(): string {

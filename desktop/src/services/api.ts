@@ -3,16 +3,25 @@ import type {
   AppStateSnapshot,
   ArtifactLocation,
   Connection,
+  ConnectionConfig,
+  ConnectionGroup,
   ConnectionModelsCatalog,
+  ConnectionProviderGuide,
+  CreateConnectionGroupInput,
   CreateConnectionInput,
   CreateSessionInput,
+  GoalAction,
+  MagpieDiscoveryResult,
   SendMessageInput,
   Session,
   SessionDiff,
+  SessionGoal,
   SessionSnapshot,
   ShiftEvent,
+  UpdateConnectionInput,
   ViewStateRecord,
 } from '@/types/protocol';
+import { isApiConnectionKind } from '@/utils/format';
 
 export class ShiftApiError extends Error {
   readonly code: string;
@@ -168,6 +177,108 @@ export const shiftApi = {
     );
   },
 
+  getConnectionProviders(): Promise<ConnectionProviderGuide[]> {
+    return requestApi<ConnectionProviderGuide[]>('/api/connections/providers', {
+      method: 'GET',
+    });
+  },
+
+  getConnectionGroups(): Promise<ConnectionGroup[]> {
+    return requestApi<ConnectionGroup[]>('/api/connection-groups', {
+      method: 'GET',
+    });
+  },
+
+  createConnectionGroup(input: CreateConnectionGroupInput): Promise<ConnectionGroup> {
+    return requestApi<ConnectionGroup>('/api/connection-groups', {
+      method: 'POST',
+      body: JSON.stringify({
+        label: input.label.trim(),
+        model: input.model.trim(),
+        connectionIds: input.connectionIds,
+      }),
+    });
+  },
+
+  updateConnectionGroup(id: string, input: CreateConnectionGroupInput): Promise<ConnectionGroup> {
+    return requestApi<ConnectionGroup>(`/api/connection-groups/${encodeURIComponent(id)}`, {
+      method: 'POST',
+      body: JSON.stringify({
+        label: input.label.trim(),
+        model: input.model.trim(),
+        connectionIds: input.connectionIds,
+      }),
+    });
+  },
+
+  getConnectionConfig(connectionId: string): Promise<ConnectionConfig> {
+    return requestApi<ConnectionConfig>(
+      `/api/connections/${encodeURIComponent(connectionId)}/config`,
+      { method: 'GET' },
+    );
+  },
+
+  updateConnectionConfig(connectionId: string, input: UpdateConnectionInput): Promise<Connection> {
+    if (isApiConnectionKind(input.kind)) {
+      const apiInput = input as Extract<UpdateConnectionInput, { baseUrl: string }>;
+      const body: Record<string, string | boolean> = {
+        kind: apiInput.kind,
+        label: apiInput.label.trim(),
+        baseUrl: apiInput.baseUrl.trim(),
+      };
+      if (apiInput.model && apiInput.model.trim()) {
+        body.model = apiInput.model.trim();
+      }
+      if (apiInput.clearCredential) {
+        body.clearCredential = true;
+      } else {
+        if (apiInput.apiKey && apiInput.apiKey.trim()) {
+          body.apiKey = apiInput.apiKey.trim();
+        }
+        if (apiInput.envName && apiInput.envName.trim()) {
+          body.envName = apiInput.envName.trim();
+        }
+      }
+      return requestApi<Connection>(
+        `/api/connections/${encodeURIComponent(connectionId)}/config`,
+        {
+          method: 'POST',
+          body: JSON.stringify(body),
+        },
+      );
+    }
+
+    const runnerInput = input as Extract<UpdateConnectionInput, { kind: 'codex' | 'claude' | 'antigravity' | 'opencode' }>;
+    const body: Record<string, string> = {
+      kind: runnerInput.kind,
+      label: runnerInput.label.trim(),
+    };
+    if (runnerInput.model && runnerInput.model.trim()) {
+      body.model = runnerInput.model.trim();
+    }
+    if (
+      (runnerInput.kind === 'codex' || runnerInput.kind === 'claude') &&
+      runnerInput.profileDir &&
+      runnerInput.profileDir.trim()
+    ) {
+      body.profileDir = runnerInput.profileDir.trim();
+    }
+    return requestApi<Connection>(
+      `/api/connections/${encodeURIComponent(connectionId)}/config`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    );
+  },
+
+  discoverMagpie(): Promise<MagpieDiscoveryResult> {
+    return requestApi<MagpieDiscoveryResult>('/api/connections/magpie/discover', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
   createSession(input: CreateSessionInput): Promise<Session> {
     const body: Record<string, string | null> = {
       connectionId: input.connectionId,
@@ -204,7 +315,7 @@ export const shiftApi = {
   },
 
   sendMessage(sessionId: string, input: SendMessageInput): Promise<{ turnId: string }> {
-    const payload: Record<string, string | boolean | null> = {
+    const payload: Record<string, string | number | boolean | null> = {
       text: input.text,
       requestId: input.requestId,
     };
@@ -217,9 +328,40 @@ export const shiftApi = {
     if ('model' in input && input.model !== undefined) {
       payload.model = input.model;
     }
+    if (input.intent) {
+      payload.intent = input.intent;
+    }
+    if (typeof input.completion === 'string' && input.completion.trim().length > 0) {
+      payload.completion = input.completion.trim();
+    }
+    if (
+      typeof input.maxTurns === 'number' &&
+      Number.isInteger(input.maxTurns) &&
+      input.maxTurns >= 1 &&
+      input.maxTurns <= 100
+    ) {
+      payload.maxTurns = input.maxTurns;
+    }
     return requestApi<{ turnId: string }>(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  },
+
+  getSessionGoal(sessionId: string): Promise<SessionGoal | null> {
+    return requestApi<SessionGoal | null>(`/api/sessions/${encodeURIComponent(sessionId)}/goal`, {
+      method: 'GET',
+    });
+  },
+
+  actOnSessionGoal(
+    sessionId: string,
+    action: GoalAction,
+    requestId: string,
+  ): Promise<SessionGoal | null> {
+    return requestApi<SessionGoal | null>(`/api/sessions/${encodeURIComponent(sessionId)}/goal`, {
+      method: 'POST',
+      body: JSON.stringify({ action, requestId }),
     });
   },
 
@@ -269,18 +411,21 @@ export const shiftApi = {
   },
 
   createConnection(input: CreateConnectionInput): Promise<Connection> {
-    if (input.kind === 'openai-compatible' || input.kind === 'openai-responses') {
+    if (isApiConnectionKind(input.kind)) {
+      const apiInput = input as Extract<CreateConnectionInput, { baseUrl: string }>;
       const body: Record<string, string> = {
-        kind: input.kind,
-        label: input.label.trim(),
-        baseUrl: input.baseUrl.trim(),
-        model: input.model.trim(),
+        kind: apiInput.kind,
+        label: apiInput.label.trim(),
+        baseUrl: apiInput.baseUrl.trim(),
       };
-      if (input.apiKey && input.apiKey.trim()) {
-        body.apiKey = input.apiKey.trim();
+      if (apiInput.model && apiInput.model.trim()) {
+        body.model = apiInput.model.trim();
       }
-      if (input.envName && input.envName.trim()) {
-        body.envName = input.envName.trim();
+      if (apiInput.apiKey && apiInput.apiKey.trim()) {
+        body.apiKey = apiInput.apiKey.trim();
+      }
+      if (apiInput.envName && apiInput.envName.trim()) {
+        body.envName = apiInput.envName.trim();
       }
       return requestApi<Connection>('/api/connections', {
         method: 'POST',
@@ -295,7 +440,13 @@ export const shiftApi = {
     if (input.model && input.model.trim()) {
       body.model = input.model.trim();
     }
-    if('profileDir' in input && input.profileDir)body.profileDir=input.profileDir;
+    if (
+      (input.kind === 'codex' || input.kind === 'claude') &&
+      'profileDir' in input &&
+      input.profileDir
+    ) {
+      body.profileDir = input.profileDir;
+    }
     return requestApi<Connection>('/api/connections', {
       method: 'POST',
       body: JSON.stringify(body),

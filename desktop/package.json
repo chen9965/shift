@@ -1,6 +1,6 @@
 {
   "name": "@shift-run/desktop",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "description": "Shift Windows desktop client",
   "license": "MIT",
@@ -19,7 +19,9 @@
     "package:win": "npm run build && electron-builder --win nsis --x64"
   },
   "dependencies": {
+    "@dagrejs/dagre": "3.1.4",
     "@tanstack/vue-virtual": "^3.10.8",
+    "@vue-flow/core": "1.48.2",
     "pinia": "^2.3.0",
     "vue": "^3.5.13"
   },

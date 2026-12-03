@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Check, Search, X } from '@lucide/vue';
+import { Check, RefreshCw, Search, X } from '@lucide/vue';
 import ProviderGlyph from '@/components/ProviderGlyph.vue';
 import { computed, nextTick, ref, watch } from 'vue';
 import AnchoredPopover from '@/components/AnchoredPopover.vue';
@@ -10,7 +10,11 @@ import type {
 } from '@/types/protocol';
 import {
   canConnectionUseCustomModel,
+  getConnectionCatalogMeta,
   getConnectionKindLabel,
+  getConnectionSetupMeta,
+  isApiConnectionKind,
+  isRoutingGroupKind,
   isValidCustomModelId,
   normalizeModelId,
 } from '@/utils/format';
@@ -222,6 +226,45 @@ const inputAriaLabel = computed(() => {
 const isInitialCatalogLoading = computed(
   () => browsedCatalogState.value.status === 'loading' && !browsedCatalog.value,
 );
+
+function getSourceTooltip(conn: Connection): string {
+  const isCli = !isApiConnectionKind(conn.kind) && !isRoutingGroupKind(conn.kind);
+  const setup = getConnectionSetupMeta(conn.readiness?.setup, conn.available, isCli).label;
+  const parts = [conn.label, getConnectionKindLabel(conn.kind)];
+  if (conn.billing) {
+    parts.push(conn.billing);
+  }
+  parts.push(setup);
+  if (conn.readiness?.lastSuccessAt) {
+    parts.push('已验证调用');
+  }
+  return parts.join(' · ');
+}
+
+const footerReadinessText = computed(() => {
+  const conn = browsedConnection.value;
+  if (!conn) {
+    return '';
+  }
+  const isCli = !isApiConnectionKind(conn.kind) && !isRoutingGroupKind(conn.kind);
+  const setupLabel = getConnectionSetupMeta(conn.readiness?.setup, conn.available, isCli).label;
+  const parts = [getConnectionKindLabel(conn.kind)];
+  if (conn.billing) {
+    parts.push(conn.billing);
+  }
+  if (conn.readiness?.lastSuccessAt) {
+    parts.push('已验证调用');
+  } else {
+    parts.push(setupLabel);
+  }
+  if (conn.readiness?.catalog && !isRoutingGroupKind(conn.kind)) {
+    const catLabel = getConnectionCatalogMeta(conn.readiness.catalog).label;
+    if (conn.readiness.catalog === 'failed' || conn.readiness.catalog === 'manual') {
+      parts.push(catLabel);
+    }
+  }
+  return parts.join(' · ');
+});
 
 function setSourceTabRef(id: string, el: unknown): void {
   sourceTabRefs.value[id] = el instanceof HTMLButtonElement ? el : null;
@@ -461,9 +504,12 @@ watch(
             class="source-pill interactive"
             :class="{
               'source-pill--active': browsedConnection?.id === conn.id,
-              'source-pill--offline': !conn.available,
+              'source-pill--offline':
+                !conn.available ||
+                conn.readiness?.setup === 'client_missing' ||
+                conn.readiness?.setup === 'missing_credential',
             }"
-            :title="`${conn.label} · ${getConnectionKindLabel(conn.kind)}${conn.available ? '' : ' (未就绪)'}`"
+            :title="getSourceTooltip(conn)"
             @click="switchBrowsedSource(conn.id, false)"
           >
             <!-- Provider Glyph (14px consistent stroke) -->
@@ -516,19 +562,27 @@ watch(
           </button>
         </div>
 
-        <!-- Surface-owned Catalog Error Notice with Retry -->
+        <!-- Surface-owned Catalog or Last Inference Error Notice with Retry -->
         <div
-          v-if="browsedCatalogState.status === 'error' && browsedConnection"
+          v-if="
+            browsedConnection &&
+            (browsedCatalogState.status === 'error' || browsedConnection.readiness?.lastError)
+          "
           class="model-catalog-error"
           role="status"
         >
-          <span class="model-catalog-error-text">
-            {{ browsedCatalogState.error || '目录暂不可用' }}
+          <span
+            class="model-catalog-error-text"
+            :title="browsedCatalogState.error || browsedConnection.readiness?.lastError || '目录暂不可用'"
+          >
+            {{ browsedCatalogState.error || browsedConnection.readiness?.lastError || '目录暂不可用' }}
             <template v-if="canCustomModel"> · 可上方输入模型 ID</template>
           </span>
           <button
+            v-if="!isRoutingGroupKind(browsedConnection.kind)"
             type="button"
             class="model-retry-btn interactive"
+            :disabled="browsedCatalogState.status === 'loading'"
             @click="emit('retry-catalog', browsedConnection.id)"
           >
             重试
@@ -605,19 +659,35 @@ watch(
         </div>
       </template>
 
-      <!-- Quiet Footer: Connection & Billing Settings remain in Original Modal -->
+      <!-- Quiet Footer: Honest Readiness + Manual Catalog Refresh + Connection Settings -->
       <div class="model-menu-footer">
-        <span v-if="browsedConnection" class="model-footer-meta">
-          {{ getConnectionKindLabel(browsedConnection.kind) }}
-          <template v-if="!browsedConnection.available"> · 未就绪</template>
-        </span>
-        <button
-          type="button"
-          class="model-settings-btn interactive"
-          @click="emit('open-settings')"
+        <span
+          v-if="browsedConnection"
+          class="model-footer-meta"
+          :title="footerReadinessText"
         >
-          连接设置…
-        </button>
+          {{ footerReadinessText }}
+        </span>
+        <div class="model-footer-actions">
+          <button
+            v-if="browsedConnection && !isRoutingGroupKind(browsedConnection.kind)"
+            type="button"
+            class="model-settings-btn interactive"
+            :disabled="browsedCatalogState.status === 'loading'"
+            title="重新拉取该连接的模型目录"
+            @click="emit('retry-catalog', browsedConnection.id)"
+          >
+            <RefreshCw :size="13" aria-hidden="true" />
+            <span>{{ browsedCatalogState.status === 'loading' ? '获取中' : '刷新目录' }}</span>
+          </button>
+          <button
+            type="button"
+            class="model-settings-btn interactive"
+            @click="emit('open-settings')"
+          >
+            连接设置…
+          </button>
+        </div>
       </div>
     </div>
   </AnchoredPopover>
@@ -922,8 +992,18 @@ watch(
   white-space: nowrap;
 }
 
-.model-settings-btn {
+.model-footer-actions {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.model-settings-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   height: 26px;
   padding: 0 8px;
   border-radius: var(--radius-sm);

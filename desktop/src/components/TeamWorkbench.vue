@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onDeactivated, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onActivated, onDeactivated, onMounted, reactive, ref, watch } from 'vue';
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -7,27 +7,39 @@ import {
   ChevronDown,
   CircleAlert,
   Clock3,
+  FileText,
   FolderOpen,
   GitBranch,
   List,
   Plus,
   RotateCcw,
+  ShieldAlert,
+  SlidersHorizontal,
   Square,
-  Users,
   X,
 } from '@lucide/vue';
 import ModelPickerMenu from './ModelPickerMenu.vue';
 import TeamAssignments from './TeamAssignments.vue';
+import TeamTaskGraph from './TeamTaskGraph.vue';
 import ProviderGlyph from './ProviderGlyph.vue';
 import { requestApi, shiftApi } from '@/services/api';
 import type {
+  Assignment,
   Connection,
   ConnectionCatalogState,
+  JobStatus,
   ModelSelection,
   SessionMode,
   Skill,
+  TeamAttempt,
+  TeamAttemptArtifact,
+  TeamRun,
+  TeamStatus,
+  TeamSummary,
+  TeamTask,
+  Worker,
 } from '@/types/protocol';
-import type { Assignment, TeamRun, TeamSummary, TeamTask, Worker } from '../../../src/shared/team';
+import { createUuid, formatByteSize, getPathBasename } from '@/utils/format';
 
 const props = defineProps<{
   connections: Connection[];
@@ -35,13 +47,20 @@ const props = defineProps<{
   catalogs: Record<string, ConnectionCatalogState | undefined>;
   active: boolean;
   changed: number;
+  selectedRunId?: string | null;
+  createNonce?: number;
 }>();
+
 const emit = defineEmits<{
   catalog: [id: string, refresh?: boolean];
   settings: [];
   session: [id: string];
+  'update:selectedRunId': [id: string | null];
+  'teams-loaded': [summaries: TeamSummary[]];
+  toast: [message: string, tone: 'neutral' | 'done' | 'fail'];
 }>();
-const names = {
+
+const names: Record<TeamStatus | JobStatus, string> = {
   planning: '规划中',
   review: '待确认分工',
   queued: '等待执行',
@@ -52,121 +71,323 @@ const names = {
   completed: '已完成',
   cancelled: '已停止',
 };
+
 const screen = ref<'new' | 'list' | 'run'>('new');
-const summaries = ref<TeamSummary[]>([]),
-  run = ref<TeamRun | null>(null);
-const goal = ref(''),
-  planned = ref(false),
-  planner = ref<ModelSelection | null>(null);
-const workers = ref<Worker[]>([]),
-  manual = ref<Assignment[]>([]),
-  editing = ref<Assignment[] | null>(null);
-const workspace = ref<string | null>(null),
-  mode = ref<SessionMode>('ask');
-const busy = ref(false),
-  error = ref(''),
-  retryWorker = ref<Record<string, string>>({});
-const picker = ref(''),
-  anchor = ref<HTMLElement | null>(null),
-  editRevision = ref(0);
-const activeChoice = computed(() =>
-  picker.value === '@planner' ? planner.value : workers.value.find((w) => w.id === picker.value),
+const summaries = ref<TeamSummary[]>([]);
+const run = ref<TeamRun | null>(null);
+
+// Goal editor state
+const goal = ref('');
+const planned = ref(false);
+const singleSplitOptIn = ref(false);
+const planner = ref<ModelSelection | null>(null);
+const workers = ref<Worker[]>([]);
+const workerOptionsOpen = reactive<Record<string, boolean>>({});
+const manual = ref<Assignment[]>([]);
+const editing = ref<Assignment[] | null>(null);
+const workspace = ref<string | null>(null);
+const mode = ref<SessionMode>('ask');
+const directTaskId = ref(createUuid());
+
+// Run inspection state
+const selectedTaskId = ref<string | null>(null);
+const inspectedAttemptIdx = reactive<Record<string, number>>({});
+const revealingArtifactKey = ref<string | null>(null);
+
+const busy = ref(false);
+const error = ref('');
+const retryWorker = ref<Record<string, string>>({});
+const picker = ref('');
+const anchor = ref<HTMLElement | null>(null);
+const editRevision = ref(0);
+
+const activeChoice = computed<ModelSelection | null>(() => {
+  if (picker.value === '@planner') {
+    return planner.value;
+  }
+  if (picker.value === '@add-worker') {
+    return null;
+  }
+  const found = workers.value.find((w) => w.id === picker.value);
+  return found ? { connectionId: found.connectionId, model: found.model } : null;
+});
+
+const isSingleDirectMode = computed(
+  () => workers.value.length === 1 && !singleSplitOptIn.value && !planned.value,
 );
-const complete = computed(
-  () =>
-    !!goal.value.trim() &&
-    workers.value.length > 0 &&
-    workers.value.every((w) => w.connectionId && w.model) &&
-    (planned.value ? !!planner.value?.model : validTasks(manual.value)) &&
-    (mode.value !== 'isolated' || !!workspace.value),
+
+const showCollaborationSwitch = computed(
+  () => workers.value.length >= 2 || (workers.value.length === 1 && singleSplitOptIn.value),
 );
-const progress = computed(() => run.value?.tasks.filter((t) => t.status === 'completed').length ?? 0);
+
+const complete = computed(() => {
+  if (!goal.value.trim()) {
+    return false;
+  }
+  if (workers.value.length === 0 || !workers.value.every((w) => w.connectionId && w.model)) {
+    return false;
+  }
+  if (mode.value === 'isolated' && !workspace.value) {
+    return false;
+  }
+  if (isSingleDirectMode.value) {
+    return true;
+  }
+  return planned.value ? Boolean(planner.value?.connectionId && planner.value?.model) : validTasks(manual.value);
+});
+
+const progress = computed(
+  () => run.value?.tasks.filter((t) => t.status === 'completed').length ?? 0,
+);
 const planAttempt = computed(() => run.value?.planning.at(-1));
 const canEdit = computed(
   () =>
-    run.value?.planner &&
-    !run.value.tasks.some((t) => t.attempts.length) &&
-    ['failed', 'review', 'paused', 'cancelled'].includes(run.value.status) &&
-    run.value.planning.every((a) => a.status !== 'running'),
+    Boolean(run.value?.planner) &&
+    !run.value!.tasks.some((t) => t.attempts.length) &&
+    ['failed', 'review', 'paused', 'cancelled'].includes(run.value!.status) &&
+    run.value!.planning.every((a) => a.status !== 'running'),
 );
+
+const selectedTask = computed<TeamTask | null>(() => {
+  const currentRun = run.value;
+  if (!currentRun || currentRun.tasks.length === 0) {
+    return null;
+  }
+  if (selectedTaskId.value) {
+    const matched = currentRun.tasks.find((t) => t.id === selectedTaskId.value);
+    if (matched) {
+      return matched;
+    }
+  }
+  return currentRun.tasks[0] ?? null;
+});
+
+const selectedTaskIndex = computed(() => {
+  if (!run.value || !selectedTask.value) {
+    return -1;
+  }
+  return run.value.tasks.findIndex((t) => t.id === selectedTask.value!.id);
+});
+
+const selectedTaskAttention = computed(() => {
+  if (!run.value || !selectedTask.value) {
+    return null;
+  }
+  return run.value.attention?.[selectedTask.value.id] ?? null;
+});
+
+const selectedTaskAttempt = computed<TeamAttempt | null>(() => {
+  const task = selectedTask.value;
+  if (!task || task.attempts.length === 0) {
+    return null;
+  }
+  const idx = inspectedAttemptIdx[task.id];
+  if (typeof idx === 'number' && idx >= 0 && idx < task.attempts.length) {
+    return task.attempts[idx];
+  }
+  return task.attempts[task.attempts.length - 1] ?? null;
+});
+
+const selectedTaskAttemptIndex = computed(() => {
+  const task = selectedTask.value;
+  if (!task || task.attempts.length === 0) {
+    return -1;
+  }
+  const idx = inspectedAttemptIdx[task.id];
+  if (typeof idx === 'number' && idx >= 0 && idx < task.attempts.length) {
+    return idx;
+  }
+  return task.attempts.length - 1;
+});
+
 const direct = (id: string) => props.connections.find((c) => c.id === id);
-function validTasks(items: Assignment[]) {
-  return items.length > 0 && items.every((t) => t.workerId && t.instruction.trim());
+
+function validTasks(items: Assignment[]): boolean {
+  return items.length > 0 && items.every((t) => Boolean(t.workerId && t.instruction.trim()));
 }
-function seatName(w: Pick<Worker, 'name'>, i: number) {
-  return w.name || '执行席位 ' + (i + 1);
+
+function seatName(w: Pick<Worker, 'name'>, i: number): string {
+  return w.name || `执行席位 ${i + 1}`;
 }
-function owner(id: string) {
+
+function owner(id: string): string {
   const i = run.value?.workers.findIndex((w) => w.id === id) ?? -1;
   return i < 0 ? '' : seatName(run.value!.workers[i], i);
 }
-function status(t: TeamTask) {
+
+function workerModelFor(id: string): string {
+  return run.value?.workers.find((w) => w.id === id)?.model ?? '';
+}
+
+function workerConnLabelFor(id: string): string {
+  const w = run.value?.workers.find((item) => item.id === id);
+  return w ? direct(w.connectionId)?.label ?? '' : '';
+}
+
+function skillNameById(skillId: string | null): string {
+  if (!skillId) {
+    return '';
+  }
+  return props.skills.find((s) => s.id === skillId)?.name || skillId;
+}
+
+function status(t: TeamTask): string {
   if (
     t.status === 'queued' &&
     t.dependsOn.some((id) => run.value?.tasks.find((p) => p.id === id)?.status !== 'completed')
-  )
+  ) {
     return '等待前置任务';
+  }
   return names[t.status];
 }
-function addSeat() {
-  workers.value.push({ id: crypto.randomUUID(), name: '', connectionId: '', model: '', skillId: null });
+
+function pickDefaultTaskId(targetRun: TeamRun | null): string | null {
+  if (!targetRun || targetRun.tasks.length === 0) {
+    return null;
+  }
+  const approvalTask = targetRun.tasks.find((t) => targetRun.attention?.[t.id]?.approval);
+  if (approvalTask) {
+    return approvalTask.id;
+  }
+  const failedTask = targetRun.tasks.find((t) =>
+    ['failed', 'interrupted'].includes(t.status),
+  );
+  if (failedTask) {
+    return failedTask.id;
+  }
+  const runningTask = targetRun.tasks.find((t) => t.status === 'running');
+  if (runningTask) {
+    return runningTask.id;
+  }
+  return targetRun.tasks[0]?.id ?? null;
 }
-function removeSeat(id: string) {
+
+function syncSelectedTask(nextRun: TeamRun | null, isRunChanged: boolean): void {
+  if (!nextRun || nextRun.tasks.length === 0) {
+    selectedTaskId.value = null;
+    return;
+  }
+  if (!isRunChanged && selectedTaskId.value && nextRun.tasks.some((t) => t.id === selectedTaskId.value)) {
+    return;
+  }
+  selectedTaskId.value = pickDefaultTaskId(nextRun);
+}
+
+function removeSeat(id: string): void {
   workers.value = workers.value.filter((w) => w.id !== id);
-  for (const t of manual.value) if (t.workerId === id) t.workerId = '';
+  delete workerOptionsOpen[id];
+  for (const t of manual.value) {
+    if (t.workerId === id) {
+      t.workerId = '';
+    }
+  }
+  if (workers.value.length <= 1) {
+    if (manual.value.length === 0) {
+      singleSplitOptIn.value = false;
+      planned.value = false;
+    }
+  }
 }
-function openPicker(id: string, e: MouseEvent) {
+
+function openPicker(id: string, e: MouseEvent): void {
   anchor.value = e.currentTarget as HTMLElement;
   picker.value = id;
 }
-function closePicker(focus = false) {
+
+function closePicker(focus = false): void {
   picker.value = '';
-  if (focus) void nextTick(() => anchor.value?.focus());
+  if (focus) {
+    void nextTick(() => anchor.value?.focus());
+  }
 }
-function choose(s: ModelSelection) {
-  if (!s.model) return;
-  if (picker.value === '@planner') planner.value = s;
-  else {
-    const w = workers.value.find((w) => w.id === picker.value);
-    if (w) Object.assign(w, s);
+
+function choose(s: ModelSelection): void {
+  if (!s.model) {
+    return;
+  }
+  if (picker.value === '@planner') {
+    planner.value = s;
+  } else if (picker.value === '@add-worker') {
+    workers.value.push({
+      id: createUuid(),
+      name: '',
+      connectionId: s.connectionId,
+      model: s.model,
+      skillId: null,
+    });
+  } else {
+    const w = workers.value.find((item) => item.id === picker.value);
+    if (w) {
+      w.connectionId = s.connectionId;
+      w.model = s.model;
+    }
   }
   closePicker(true);
 }
-function beginNew() {
+
+function beginNew(): void {
   screen.value = 'new';
   editing.value = null;
   error.value = '';
+  emit('update:selectedRunId', null);
 }
-async function pickFolder() {
+
+function openListScreen(): void {
+  screen.value = 'list';
+  editing.value = null;
+  emit('update:selectedRunId', null);
+}
+
+async function pickFolder(): Promise<void> {
   try {
     const { path } = await shiftApi.pickWorkspace();
-    if (path) workspace.value = path;
+    if (path) {
+      workspace.value = path;
+    }
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
   }
 }
+
 let selection = 0;
-function applyRun(next: TeamRun) {
-  if (run.value?.id === next.id && run.value.revision > next.revision) return;
+
+function applyRun(next: TeamRun): void {
+  const isRunChanged = run.value?.id !== next.id;
+  if (!isRunChanged && run.value && run.value.revision > next.revision) {
+    return;
+  }
   run.value = next;
+  syncSelectedTask(next, isRunChanged);
 }
-async function openRun(id: string) {
+
+async function openRun(id: string): Promise<void> {
   const version = ++selection;
   try {
-    const next = await requestApi<TeamRun>('/api/teams/' + id);
-    if (version !== selection) return;
+    const next = await requestApi<TeamRun>('/api/teams/' + encodeURIComponent(id));
+    if (version !== selection) {
+      return;
+    }
+    const isRunChanged = run.value?.id !== next.id;
     run.value = next;
+    syncSelectedTask(next, isRunChanged);
     screen.value = 'run';
     editing.value = null;
     error.value = '';
+    emit('update:selectedRunId', next.id);
   } catch (e) {
-    if (version === selection) error.value = e instanceof Error ? e.message : String(e);
+    if (version === selection) {
+      error.value = e instanceof Error ? e.message : String(e);
+    }
   }
 }
-let refreshing = false,
-  dirty = false;
-async function refresh() {
-  if (!props.active) return;
+
+let refreshing = false;
+let dirty = false;
+
+async function refresh(): Promise<void> {
+  if (!props.active) {
+    return;
+  }
   if (refreshing) {
     dirty = true;
     return;
@@ -178,10 +399,13 @@ async function refresh() {
       const selected = screen.value === 'run' ? run.value?.id : null;
       const [list, detail] = await Promise.all([
         requestApi<TeamSummary[]>('/api/teams'),
-        selected ? requestApi<TeamRun>('/api/teams/' + selected) : null,
+        selected ? requestApi<TeamRun>('/api/teams/' + encodeURIComponent(selected)) : null,
       ]);
       summaries.value = list;
-      if (detail && screen.value === 'run' && run.value?.id === selected) applyRun(detail);
+      emit('teams-loaded', list);
+      if (detail && screen.value === 'run' && run.value?.id === selected) {
+        applyRun(detail);
+      }
     } while (dirty && props.active);
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
@@ -189,31 +413,64 @@ async function refresh() {
     refreshing = false;
   }
 }
+
 onMounted(async () => {
   await refresh();
-  if (summaries.value.length && screen.value === 'new' && !goal.value && !workers.value.length)
-    screen.value = 'list';
+  if (props.selectedRunId) {
+    await openRun(props.selectedRunId);
+  }
 });
+
 watch(
   () => [props.changed, props.active],
-  () => void refresh(),
+  () => {
+    void refresh();
+  },
 );
+
+watch(
+  () => props.selectedRunId,
+  (nextId) => {
+    if (nextId && (screen.value !== 'run' || run.value?.id !== nextId)) {
+      void openRun(nextId);
+    }
+  },
+);
+
+watch(
+  () => props.createNonce,
+  (nonce, prev) => {
+    if (typeof nonce === 'number' && nonce > 0 && nonce !== prev) {
+      beginNew();
+    }
+  },
+);
+
 onDeactivated(() => closePicker());
 onActivated(() => {
-  if (run.value) void refresh();
+  if (props.selectedRunId && (screen.value !== 'run' || run.value?.id !== props.selectedRunId)) {
+    void openRun(props.selectedRunId);
+  } else {
+    void refresh();
+  }
 });
+
 const requests = new Map<string, string>();
-function requestFor(payload: unknown) {
+
+function requestFor(payload: unknown): string {
   const key = JSON.stringify(payload);
   let id = requests.get(key);
   if (!id) {
-    id = crypto.randomUUID();
+    id = createUuid();
     requests.set(key, id);
   }
   return id;
 }
-async function mutate(url: string, body: object) {
-  if (busy.value) return false;
+
+async function mutate(url: string, body: object): Promise<boolean> {
+  if (busy.value) {
+    return false;
+  }
   busy.value = true;
   error.value = '';
   try {
@@ -223,6 +480,7 @@ async function mutate(url: string, body: object) {
     screen.value = 'run';
     editing.value = null;
     requests.clear();
+    emit('update:selectedRunId', next.id);
     void refresh();
     return true;
   } catch (e) {
@@ -232,33 +490,66 @@ async function mutate(url: string, body: object) {
     busy.value = false;
   }
 }
-async function create() {
-  if (!complete.value) return;
+
+async function create(): Promise<void> {
+  if (!complete.value) {
+    return;
+  }
+  const cleanGoal = goal.value.trim();
+  const useDirectSingle = isSingleDirectMode.value;
+  const tasksPayload: Assignment[] | undefined = useDirectSingle
+    ? [
+        {
+          id: directTaskId.value,
+          workerId: workers.value[0].id,
+          instruction: cleanGoal,
+          dependsOn: [],
+        },
+      ]
+    : planned.value
+      ? undefined
+      : manual.value;
+
   const data = {
-    goal: goal.value.trim(),
-    planner: planned.value ? planner.value : null,
+    goal: cleanGoal,
+    planner: !useDirectSingle && planned.value ? planner.value : null,
     workers: workers.value,
     mode: mode.value,
     workspacePath: workspace.value,
-    ...(planned.value ? {} : { tasks: manual.value }),
+    ...(tasksPayload ? { tasks: tasksPayload } : {}),
   };
+
   if (await mutate('/api/teams', { ...data, id: requestFor(data) })) {
     goal.value = '';
     workers.value = [];
     planned.value = false;
+    singleSplitOptIn.value = false;
     planner.value = null;
     manual.value = [];
     mode.value = 'ask';
     workspace.value = null;
+    directTaskId.value = createUuid();
+    for (const key of Object.keys(workerOptionsOpen)) {
+      delete workerOptionsOpen[key];
+    }
   }
 }
-function act(action: string, data: object = {}) {
-  if (!run.value) return;
+
+function act(action: string, data: object = {}): Promise<boolean> | undefined {
+  if (!run.value) {
+    return;
+  }
   const cmd = { action, ...data };
-  return mutate('/api/teams/' + run.value.id, { ...cmd, requestId: requestFor([run.value.id, cmd]) });
+  return mutate('/api/teams/' + encodeURIComponent(run.value.id), {
+    ...cmd,
+    requestId: requestFor([run.value.id, cmd]),
+  });
 }
-function edit() {
-  if (!run.value) return;
+
+function edit(): void {
+  if (!run.value) {
+    return;
+  }
   editing.value = run.value.tasks.map(({ id, workerId, instruction, dependsOn }) => ({
     id,
     workerId,
@@ -267,8 +558,11 @@ function edit() {
   }));
   editRevision.value = run.value.revision;
 }
-function start() {
-  if (!run.value) return;
+
+function start(): Promise<boolean> | undefined {
+  if (!run.value) {
+    return;
+  }
   const items = editing.value ?? run.value.tasks;
   return act('start', {
     revision: editing.value ? editRevision.value : run.value.revision,
@@ -280,86 +574,140 @@ function start() {
     })),
   });
 }
+
+async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttemptArtifact): Promise<void> {
+  const key = `${attempt.sessionId}:${artifact.seq}`;
+  if (revealingArtifactKey.value) {
+    return;
+  }
+  revealingArtifactKey.value = key;
+  try {
+    const loc = await shiftApi.getArtifact(attempt.sessionId, artifact.seq);
+    if (!loc?.path) {
+      emit('toast', '未找到该产物的本地文件路径', 'fail');
+      return;
+    }
+    if (!window.shiftDesktop?.revealInFolder) {
+      emit('toast', '当前环境不支持调用系统资源管理器定位文件', 'fail');
+      return;
+    }
+    const ok = await window.shiftDesktop.revealInFolder(loc.path);
+    if (!ok) {
+      emit(
+        'toast',
+        `无法在文件夹中显示：${loc.relativePath || loc.path}（文件可能已被移动或删除）`,
+        'fail',
+      );
+      return;
+    }
+    if (loc.matchesReceipt === false) {
+      emit(
+        'toast',
+        `已定位 ${loc.relativePath || getPathBasename(loc.path)}（内容在生成后已有更新）`,
+        'neutral',
+      );
+    }
+  } catch (e) {
+    emit('toast', e instanceof Error ? e.message : '打开产物失败', 'fail');
+  } finally {
+    revealingArtifactKey.value = null;
+  }
+}
 </script>
 
 <template>
-  <section class="team-workbench" aria-label="团队任务">
-    <div class="tw-inner">
+  <section class="team-workbench" aria-label="团队目标">
+    <div class="tw-inner" :class="{ 'tw-inner--wide': screen === 'run' && !editing }">
       <div class="tw-heading">
         <div>
           <button
             v-if="screen === 'run'"
+            type="button"
             class="tw-icon"
             aria-label="返回团队记录"
-            @click="screen = 'list'"
+            @click="openListScreen"
           >
             <ArrowLeft :size="18" />
           </button>
-          <h2>{{ screen === 'new' ? '组建团队' : screen === 'list' ? '团队记录' : '任务进度' }}</h2>
+          <h2>{{ screen === 'new' ? '新建目标' : screen === 'list' ? '团队目标' : '任务依赖与详情' }}</h2>
         </div>
-        <button v-if="screen === 'new' && summaries.length" class="tw-link" @click="screen = 'list'">
-          <List :size="16" />团队记录
+        <button
+          v-if="screen === 'new' && summaries.length"
+          type="button"
+          class="tw-link"
+          @click="openListScreen"
+        >
+          <List :size="16" />团队记录 ({{ summaries.length }})
         </button>
-        <button v-else-if="screen !== 'new'" class="tw-link" @click="beginNew">
-          <Plus :size="16" />新建团队
+        <button v-else-if="screen !== 'new'" type="button" class="tw-link" @click="beginNew">
+          <Plus :size="16" />新建目标
         </button>
       </div>
 
       <p v-if="error" class="tw-error" role="alert">{{ error }}</p>
 
-      <form v-if="screen === 'new'" @submit.prevent="create">
-        <label class="tw-label" for="team-goal">目标</label>
-        <textarea id="team-goal" v-model="goal" rows="2" maxlength="24000" class="tw-goal" />
-        <section class="tw-block">
-          <header>
-            <h3>分工方式</h3>
-            <div class="tw-switch">
-              <button type="button" :aria-pressed="!planned" @click="planned = false">手动分工</button
-              ><button type="button" :aria-pressed="planned" @click="planned = true">模型规划</button>
-            </div>
-          </header>
-          <div v-if="planned" class="tw-seat">
-            <span>总规划模型</span>
-            <button
-              type="button"
-              class="tw-choice"
-              aria-label="选择总规划模型"
-              @click="openPicker('@planner', $event)"
-            >
-              <ProviderGlyph v-if="planner" :kind="direct(planner.connectionId)?.kind || ''" />
-              <span
-                >{{ planner?.model || '选择模型'
-                }}<small v-if="planner">{{ direct(planner.connectionId)?.label }}</small></span
-              ><ChevronDown :size="14" />
-            </button>
-          </div>
-        </section>
+      <!-- ── 1. Compact First-Use Goal Editor ──────────────────────────── -->
+      <form v-if="screen === 'new'" class="tw-editor" @submit.prevent="create">
+        <div class="tw-goal-box">
+          <label class="tw-label" for="team-goal">目标</label>
+          <textarea
+            id="team-goal"
+            v-model="goal"
+            rows="3"
+            maxlength="24000"
+            class="tw-goal"
+            placeholder=""
+          />
+        </div>
 
         <section class="tw-block">
           <header>
-            <h3>执行席位</h3>
-            <button type="button" class="tw-link" @click="addSeat"><Plus :size="15" />添加席位</button>
+            <h3>执行模型</h3>
+            <button
+              type="button"
+              class="tw-link tw-add-worker"
+              @click="openPicker('@add-worker', $event)"
+            >
+              <Plus :size="15" />添加执行模型
+            </button>
           </header>
+
+          <p v-if="workers.length === 0" class="tw-note">
+            从你的已配置模型中选择 1 个即可直接执行该目标；选择多个时可手动分工或使用规划模型拆解。
+          </p>
+
           <div v-for="(w, i) in workers" :key="w.id" class="tw-worker">
             <div class="tw-row">
-              <Users :size="16" /><input
-                v-model="w.name"
-                class="tw-name"
-                :placeholder="'执行席位 ' + (i + 1)"
-                :aria-label="'席位 ' + (i + 1) + ' 名称'"
-                maxlength="100"
-              />
               <button
                 type="button"
-                class="tw-choice"
-                :aria-label="'选择席位 ' + (i + 1) + ' 模型'"
+                class="tw-choice tw-choice--grow"
+                :aria-label="'切换执行模型 ' + (i + 1)"
                 @click="openPicker(w.id, $event)"
               >
-                <ProviderGlyph v-if="w.model" :kind="direct(w.connectionId)?.kind || ''" /><span
-                  >{{ w.model || '选择模型'
-                  }}<small v-if="w.model">{{ direct(w.connectionId)?.label }}</small></span
-                ><ChevronDown :size="14" />
+                <ProviderGlyph :kind="direct(w.connectionId)?.kind || ''" :size="15" />
+                <span class="tw-choice-text">
+                  <span class="tw-choice-model mono">{{ w.model || '选择模型' }}</span>
+                  <small>
+                    {{ direct(w.connectionId)?.label || '未选择来源' }}
+                    <template v-if="w.name"> · {{ w.name }}</template>
+                    <template v-if="w.skillId"> · {{ skillNameById(w.skillId) }}</template>
+                  </small>
+                </span>
+                <ChevronDown :size="14" />
               </button>
+
+              <button
+                type="button"
+                class="tw-icon"
+                :class="{ 'tw-icon--active': Boolean(workerOptionsOpen[w.id] || w.name || w.skillId) }"
+                :aria-expanded="Boolean(workerOptionsOpen[w.id])"
+                :aria-label="'席位 ' + (i + 1) + ' 名称与技能'"
+                title="名称与技能（可选）"
+                @click="workerOptionsOpen[w.id] = !workerOptionsOpen[w.id]"
+              >
+                <SlidersHorizontal :size="15" />
+              </button>
+
               <button
                 type="button"
                 class="tw-icon"
@@ -369,20 +717,103 @@ function start() {
                 <X :size="15" />
               </button>
             </div>
-            <label v-if="skills.length" class="tw-skill"
-              >技能
-              <select v-model="w.skillId" :aria-label="'席位 ' + (i + 1) + ' 技能'">
-                <option :value="null">无</option>
-                <option v-for="s in skills" :value="s.id" :key="s.id">{{ s.name }}</option>
-              </select>
-            </label>
+
+            <div v-if="workerOptionsOpen[w.id]" class="tw-worker-advanced">
+              <label class="tw-adv-field">
+                <span>席位名称</span>
+                <input
+                  v-model="w.name"
+                  class="tw-name"
+                  :placeholder="'执行席位 ' + (i + 1)"
+                  :aria-label="'席位 ' + (i + 1) + ' 名称'"
+                  maxlength="100"
+                />
+              </label>
+              <label v-if="skills.length" class="tw-adv-field">
+                <span>技能</span>
+                <select v-model="w.skillId" :aria-label="'席位 ' + (i + 1) + ' 技能'">
+                  <option :value="null">无</option>
+                  <option v-for="s in skills" :key="s.id" :value="s.id">{{ s.name }}</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div v-if="workers.length === 1 && !singleSplitOptIn" class="tw-direct-hint">
+            <span class="tw-note">单执行模型将直接围绕上方目标启动执行，无需额外拆分表单。</span>
+            <button
+              type="button"
+              class="tw-link"
+              @click="singleSplitOptIn = true"
+            >
+              拆分子任务或指定规划器
+            </button>
           </div>
         </section>
-        <TeamAssignments v-if="!planned" v-model="manual" :workers="workers" />
+
+        <!-- Collaboration mode only shown for 2+ workers or explicit opt-in -->
+        <section v-if="showCollaborationSwitch" class="tw-block">
+          <header>
+            <h3>分工方式</h3>
+            <div class="tw-switch">
+              <button
+                type="button"
+                :aria-pressed="!planned"
+                @click="planned = false"
+              >
+                手动分工
+              </button>
+              <button
+                type="button"
+                :aria-pressed="planned"
+                @click="planned = true"
+              >
+                模型规划
+              </button>
+            </div>
+          </header>
+
+          <div v-if="planned" class="tw-seat">
+            <span>总规划模型</span>
+            <button
+              type="button"
+              class="tw-choice"
+              aria-label="选择总规划模型"
+              @click="openPicker('@planner', $event)"
+            >
+              <ProviderGlyph v-if="planner" :kind="direct(planner.connectionId)?.kind || ''" :size="15" />
+              <span class="tw-choice-text">
+                <span class="tw-choice-model mono">{{ planner?.model || '选择模型' }}</span>
+                <small v-if="planner">{{ direct(planner.connectionId)?.label }}</small>
+              </span>
+              <ChevronDown :size="14" />
+            </button>
+          </div>
+
+          <button
+            v-if="workers.length === 1"
+            type="button"
+            class="tw-link tw-revert-direct"
+            @click="
+              singleSplitOptIn = false;
+              planned = false;
+            "
+          >
+            改回单目标直接执行
+          </button>
+        </section>
+
+        <TeamAssignments
+          v-if="showCollaborationSwitch && !planned"
+          v-model="manual"
+          :workers="workers"
+        />
+
         <div class="tw-actions">
           <button type="button" class="tw-link tw-folder" @click="pickFolder">
-            <FolderOpen :size="16" />{{ workspace || '选择文件夹' }}</button
-          ><button
+            <FolderOpen :size="16" />{{ workspace || '选择文件夹' }}
+          </button>
+          <button
             v-if="workspace"
             type="button"
             class="tw-icon"
@@ -400,34 +831,45 @@ function start() {
             <option v-if="workspace" value="isolated">Git 隔离</option>
           </select>
           <button type="submit" class="tw-primary" :disabled="busy || !complete">
-            {{ planned ? '生成分工' : '开始执行' }}
+            {{ !isSingleDirectMode && planned ? '生成分工' : '开始执行' }}
           </button>
         </div>
-        <small v-if="workspace && workers.length > 1" class="tw-note">{{
-          mode === 'ask'
-            ? '同一目录中的写入任务依次执行。'
-            : mode === 'isolated'
-              ? '每项工作使用独立工作树，变更可在各自的会话里审阅和应用。'
-              : '各席位可以同时读取工作目录。'
-        }}</small>
+
+        <small v-if="workspace && workers.length > 1" class="tw-note">
+          {{
+            mode === 'ask'
+              ? '同一目录中的写入任务依次执行。'
+              : mode === 'isolated'
+                ? '每项工作使用独立工作树，变更可在各自的会话里审阅和应用。'
+                : '各席位可以同时读取工作目录。'
+          }}
+        </small>
       </form>
 
+      <!-- ── 2. Team Goals History List ────────────────────────────────── -->
       <div v-else-if="screen === 'list'" class="tw-history">
         <button v-for="r in summaries" :key="r.id" type="button" @click="openRun(r.id)">
-          <span>{{ r.goal }}</span
-          ><small>{{ names[r.status] }} · {{ r.done }}/{{ r.total }}</small
-          ><ArrowUpRight :size="16" />
+          <span class="tw-history-goal">{{ r.goal }}</span>
+          <small>{{ names[r.status] }} · {{ r.done }}/{{ r.total }}</small>
+          <ArrowUpRight :size="16" />
         </button>
-        <p v-if="!summaries.length" class="tw-note">暂无团队记录</p>
+        <p v-if="!summaries.length" class="tw-note">暂无团队目标记录</p>
       </div>
 
-      <div v-else-if="run">
+      <!-- ── 3. Per-Run Interactive DAG + Task Detail View ─────────────── -->
+      <div v-else-if="run" class="tw-run-view">
         <h3 class="tw-run-goal">{{ run.goal }}</h3>
+
         <div class="tw-progress" role="status">
-          <span :data-status="run.status" class="tw-dot"></span>{{ names[run.status]
-          }}<span v-if="run.tasks.length"> · {{ progress }}/{{ run.tasks.length }} 项完成</span>
+          <span :data-status="run.status" class="tw-dot"></span>
+          <span>{{ names[run.status] }}</span>
+          <span v-if="run.tasks.length"> · {{ progress }}/{{ run.tasks.length }} 项完成</span>
+          <span v-if="run.workspacePath" class="tw-run-ws mono" :title="run.workspacePath">
+            · {{ getPathBasename(run.workspacePath) }}
+          </span>
           <button
             v-if="['running', 'planning', 'paused'].includes(run.status)"
+            type="button"
             class="tw-link"
             :disabled="busy"
             @click="act('stop')"
@@ -435,98 +877,271 @@ function start() {
             <Square :size="13" />停止团队
           </button>
         </div>
+
         <div v-if="run.planner" class="tw-plan-line">
-          <GitBranch :size="16" /><span
-            >总规划 · <b>{{ run.planner.model }}</b> ·
-            {{ direct(run.planner.connectionId)?.label }}</span
-          >
+          <GitBranch :size="15" />
+          <span>
+            总规划 · <b>{{ run.planner.model }}</b>
+            <template v-if="direct(run.planner.connectionId)?.label">
+              · {{ direct(run.planner.connectionId)?.label }}
+            </template>
+          </span>
           <button
             v-if="planAttempt?.turnId"
-            class="tw-icon"
+            type="button"
+            class="tw-link"
             aria-label="打开规划会话"
-            @click="emit('session', planAttempt.sessionId)"
+            @click="planAttempt && emit('session', planAttempt.sessionId)"
           >
-            <ArrowUpRight :size="15" />
+            规划会话<ArrowUpRight :size="14" />
           </button>
         </div>
-        <p v-if="planAttempt?.error" class="tw-error">{{ planAttempt.error }}</p>
+
+        <p v-if="planAttempt?.error" class="tw-error" role="alert">{{ planAttempt.error }}</p>
+
+        <!-- Preserved Review / Manual Editing Flow -->
         <TeamAssignments v-if="editing" v-model="editing" :workers="run.workers" />
-        <ol v-else class="tw-jobs">
-          <li v-for="(t, i) in run.tasks" :key="t.id" :data-task-status="t.status">
-            <span class="tw-job-state" :data-status="t.status"
-              ><Check v-if="t.status === 'completed'" :size="16" /><CircleAlert
-                v-else-if="['failed', 'interrupted', 'cancelled'].includes(t.status)"
-                :size="16" /><Clock3 v-else :size="16"
-            /></span>
-            <div class="tw-job-body">
-              <h4>{{ t.instruction }}</h4>
-              <div class="tw-meta">
-                {{ owner(t.workerId) }} ·
-                <b>{{ run.workers.find((w) => w.id === t.workerId)?.model }}</b> · {{ status(t) }}
-              </div>
-              <small v-if="t.dependsOn.length" class="tw-note"
-                >前置任务
-                {{
-                  t.dependsOn.map((id) => run!.tasks.findIndex((d) => d.id === id) + 1).join('、')
-                }}</small
-              >
-              <details v-if="t.attempts.length" class="tw-receipts">
-                <summary>
-                  执行记录<span v-if="t.attempts.length > 1"> · {{ t.attempts.length }}</span>
-                </summary>
-                <div v-for="a in t.attempts" :key="a.sessionId" class="tw-receipt">
-                  <div>
-                    {{ direct(a.connectionId)?.label }} · <b>{{ a.model }}</b> · {{ names[a.status]
-                    }}<span v-if="a.endedAt !== null">
-                      · {{ ((a.endedAt - a.startedAt) / 1000).toFixed(1) }} 秒</span
-                    >
+
+        <!-- Interactive Task Dependency Graph + Selected Task Inspector -->
+        <template v-else-if="run.tasks.length > 0">
+          <TeamTaskGraph
+            :run-id="run.id"
+            :tasks="run.tasks"
+            :workers="run.workers"
+            :connections="connections"
+            :attention="run.attention"
+            :selected-task-id="selectedTask?.id ?? null"
+            @select="(id) => (selectedTaskId = id)"
+          />
+
+          <article
+            v-if="selectedTask"
+            class="tw-detail-card"
+            :aria-label="`任务 ${selectedTaskIndex + 1} 详情`"
+          >
+            <header class="tw-detail-head">
+              <div class="tw-detail-title-group">
+                <span class="tw-job-state" :data-status="selectedTask.status">
+                  <Check v-if="selectedTask.status === 'completed'" :size="15" />
+                  <CircleAlert
+                    v-else-if="['failed', 'interrupted', 'cancelled'].includes(selectedTask.status)"
+                    :size="15"
+                  />
+                  <Clock3 v-else :size="15" />
+                </span>
+                <div class="tw-detail-title-wrap">
+                  <div class="tw-detail-kicker">
+                    <span class="mono">#{{ selectedTaskIndex + 1 }}</span>
+                    <span>{{ status(selectedTask) }}</span>
+                    <span>· {{ owner(selectedTask.workerId) }}</span>
+                    <b v-if="workerModelFor(selectedTask.workerId)">
+                      · {{ workerModelFor(selectedTask.workerId) }}
+                    </b>
+                    <span v-if="workerConnLabelFor(selectedTask.workerId)">
+                      ({{ workerConnLabelFor(selectedTask.workerId) }})
+                    </span>
                   </div>
-                  <small v-if="a.usage" :title="a.usage.source"
-                    >最近一次用量回报 · 输入 {{ a.usage.inputTokens ?? '—' }} / 输出
-                    {{ a.usage.outputTokens ?? '—' }} token</small
+                  <h4>{{ selectedTask.instruction }}</h4>
+                </div>
+              </div>
+
+              <div class="tw-detail-head-actions">
+                <button
+                  v-if="run.status === 'running' && ['running', 'queued'].includes(selectedTask.status)"
+                  type="button"
+                  class="tw-link tw-danger-link"
+                  :disabled="busy"
+                  @click="act('stop', { taskId: selectedTask.id })"
+                >
+                  <Square :size="13" />停止任务
+                </button>
+              </div>
+            </header>
+
+            <!-- Live Attention Banner (Approval or Active Tool) -->
+            <div
+              v-if="selectedTaskAttention?.approval"
+              class="tw-attention-bar tw-attention-bar--wait"
+              role="status"
+            >
+              <ShieldAlert :size="15" aria-hidden="true" />
+              <span>该任务正在等待操作审批</span>
+              <button
+                v-if="selectedTaskAttempt"
+                type="button"
+                class="tw-link"
+                @click="emit('session', selectedTaskAttempt.sessionId)"
+              >
+                打开会话处理<ArrowUpRight :size="14" />
+              </button>
+            </div>
+            <div
+              v-else-if="selectedTaskAttention?.tool"
+              class="tw-attention-bar tw-attention-bar--run"
+              role="status"
+            >
+              <span class="vital-dot vital-dot--live"></span>
+              <span>正在执行工具：<b class="mono">{{ selectedTaskAttention.tool }}</b></span>
+            </div>
+
+            <!-- Upstream Dependencies -->
+            <div v-if="selectedTask.dependsOn.length" class="tw-detail-deps">
+              <span class="tw-note">前置任务：</span>
+              <button
+                v-for="depId in selectedTask.dependsOn"
+                :key="depId"
+                type="button"
+                class="tw-dep-chip"
+                @click="selectedTaskId = depId"
+              >
+                #{{ run.tasks.findIndex((d) => d.id === depId) + 1 }}
+              </button>
+            </div>
+
+            <!-- Retry / Reassign Controls -->
+            <div
+              v-if="['failed', 'interrupted', 'cancelled'].includes(selectedTask.status)"
+              class="tw-retry"
+            >
+              <select
+                v-model="retryWorker[selectedTask.id]"
+                :aria-label="'任务 ' + (selectedTaskIndex + 1) + ' 改派席位'"
+              >
+                <option :value="undefined">原执行席位</option>
+                <option v-for="(w, j) in run.workers" :key="w.id" :value="w.id">
+                  {{ seatName(w, j) }} · {{ w.model }}
+                </option>
+              </select>
+              <button
+                type="button"
+                class="tw-link tw-retry-btn"
+                :disabled="busy"
+                @click="act('retry', { taskId: selectedTask.id, workerId: retryWorker[selectedTask.id] })"
+              >
+                <RotateCcw :size="14" />重试任务
+              </button>
+            </div>
+
+            <!-- Attempts & Logs / Artifacts -->
+            <div class="tw-attempt-section">
+              <div class="tw-attempt-head">
+                <span class="tw-attempt-label">
+                  执行记录
+                  <template v-if="selectedTask.attempts.length > 0">
+                    ({{ selectedTask.attempts.length }})
+                  </template>
+                </span>
+                <div
+                  v-if="selectedTask.attempts.length > 1"
+                  class="tw-attempt-tabs"
+                  role="tablist"
+                  aria-label="选择执行记录"
+                >
+                  <button
+                    v-for="(a, idx) in selectedTask.attempts"
+                    :key="a.sessionId + '-' + idx"
+                    type="button"
+                    role="tab"
+                    :aria-selected="selectedTaskAttemptIndex === idx"
+                    class="tw-attempt-tab"
+                    :class="{ 'tw-attempt-tab--active': selectedTaskAttemptIndex === idx }"
+                    @click="inspectedAttemptIdx[selectedTask.id] = idx"
                   >
-                  <p v-if="a.error" class="tw-error">{{ a.error }}</p>
-                  <pre v-if="a.result">{{ a.result }}</pre>
-                  <button v-if="a.turnId" class="tw-link" @click="emit('session', a.sessionId)">
+                    第 {{ idx + 1 }} 次 · {{ names[a.status] }}
+                  </button>
+                </div>
+              </div>
+
+              <p v-if="!selectedTaskAttempt" class="tw-note">
+                {{ status(selectedTask) === '等待前置任务' ? '等待前置任务完成后自动开始。' : '尚未产生执行记录。' }}
+              </p>
+
+              <div v-else class="tw-attempt-body">
+                <div class="tw-attempt-meta">
+                  <span>{{ direct(selectedTaskAttempt.connectionId)?.label || selectedTaskAttempt.connectionId }}</span>
+                  <span>· <b>{{ selectedTaskAttempt.model }}</b></span>
+                  <span>· {{ names[selectedTaskAttempt.status] }}</span>
+                  <span v-if="selectedTaskAttempt.endedAt !== null">
+                    · {{ ((selectedTaskAttempt.endedAt - selectedTaskAttempt.startedAt) / 1000).toFixed(1) }} 秒
+                  </span>
+                  <button
+                    v-if="selectedTaskAttempt.turnId || selectedTaskAttempt.sessionId"
+                    type="button"
+                    class="tw-link tw-open-session"
+                    @click="emit('session', selectedTaskAttempt.sessionId)"
+                  >
                     打开会话<ArrowUpRight :size="14" />
                   </button>
                 </div>
-              </details>
-              <div v-if="['failed', 'interrupted', 'cancelled'].includes(t.status)" class="tw-retry">
-                <select v-model="retryWorker[t.id]" :aria-label="'任务 ' + (i + 1) + ' 改派席位'">
-                  <option :value="undefined">原执行席位</option>
-                  <option v-for="(w, j) in run.workers" :key="w.id" :value="w.id">
-                    {{ seatName(w, j) }} · {{ w.model }}
-                  </option>
-                </select>
-                <button
-                  class="tw-link"
-                  :disabled="busy"
-                  @click="act('retry', { taskId: t.id, workerId: retryWorker[t.id] })"
+
+                <small
+                  v-if="selectedTaskAttempt.usage"
+                  class="tw-note"
+                  :title="selectedTaskAttempt.usage.source"
                 >
-                  <RotateCcw :size="14" />重试
-                </button>
+                  最近一次用量回报 · 输入 {{ selectedTaskAttempt.usage.inputTokens ?? '—' }} / 输出
+                  {{ selectedTaskAttempt.usage.outputTokens ?? '—' }} token
+                </small>
+
+                <p v-if="selectedTaskAttempt.error" class="tw-error" role="alert">
+                  {{ selectedTaskAttempt.error }}
+                </p>
+
+                <pre v-if="selectedTaskAttempt.result" class="tw-attempt-log">{{ selectedTaskAttempt.result }}</pre>
+
+                <div
+                  v-if="selectedTaskAttempt.artifacts && selectedTaskAttempt.artifacts.length > 0"
+                  class="tw-artifacts"
+                >
+                  <div class="tw-artifacts-title">
+                    产物 ({{ selectedTaskAttempt.artifacts.length }})
+                  </div>
+                  <div
+                    v-for="art in selectedTaskAttempt.artifacts"
+                    :key="`${selectedTaskAttempt.sessionId}-${art.seq}-${art.path}`"
+                    class="tw-artifact-row"
+                  >
+                    <FileText :size="14" aria-hidden="true" />
+                    <span class="tw-artifact-path mono" :title="art.path">{{ art.path }}</span>
+                    <span class="tw-artifact-meta mono">
+                      {{ formatByteSize(art.bytes) }}
+                      <template v-if="art.sha256"> · {{ art.sha256.slice(0, 8) }}</template>
+                    </span>
+                    <button
+                      type="button"
+                      class="tw-link"
+                      :disabled="revealingArtifactKey === `${selectedTaskAttempt.sessionId}:${art.seq}`"
+                      @click="revealAttemptArtifact(selectedTaskAttempt, art)"
+                    >
+                      {{
+                        revealingArtifactKey === `${selectedTaskAttempt.sessionId}:${art.seq}`
+                          ? '定位中…'
+                          : '在文件夹中显示'
+                      }}
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
-            <button
-              v-if="run.status === 'running' && ['running', 'queued'].includes(t.status)"
-              class="tw-icon"
-              :aria-label="'停止任务 ' + (i + 1)"
-              :disabled="busy"
-              @click="act('stop', { taskId: t.id })"
-            >
-              <Square :size="13" />
-            </button>
-          </li>
-        </ol>
-        <div class="tw-actions" v-if="canEdit">
-          <button v-if="!editing" class="tw-link" :disabled="busy" @click="edit">编辑分工</button
-          ><button v-else class="tw-link" @click="editing = null">取消编辑</button>
-          <button class="tw-link" :disabled="busy" @click="act('replan')">
+          </article>
+        </template>
+
+        <p v-else class="tw-note">
+          {{ run.status === 'planning' ? '正在由规划模型拆解子任务…' : '当前尚无任务节点。' }}
+        </p>
+
+        <!-- Preserved Review / Edit / Replan / Start / Resume Actions -->
+        <div v-if="canEdit" class="tw-actions">
+          <button v-if="!editing" type="button" class="tw-link" :disabled="busy" @click="edit">
+            编辑分工
+          </button>
+          <button v-else type="button" class="tw-link" @click="editing = null">取消编辑</button>
+          <button type="button" class="tw-link" :disabled="busy" @click="act('replan')">
             <RotateCcw :size="14" />重新规划
           </button>
           <button
             v-if="editing || run.status === 'review'"
+            type="button"
             class="tw-primary"
             :disabled="busy || !validTasks(editing ?? run.tasks)"
             @click="start"
@@ -534,16 +1149,18 @@ function start() {
             确认并执行
           </button>
         </div>
-        <button
+
+        <div
           v-if="run.status === 'paused' && run.tasks.some((t) => t.status === 'queued')"
-          class="tw-primary"
-          :disabled="busy"
-          @click="act('resume')"
+          class="tw-actions"
         >
-          继续调度
-        </button>
+          <button type="button" class="tw-primary" :disabled="busy" @click="act('resume')">
+            继续调度
+          </button>
+        </div>
       </div>
     </div>
+
     <ModelPickerMenu
       :open="!!picker && active"
       :anchor-el="anchor"

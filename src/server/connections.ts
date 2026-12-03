@@ -123,14 +123,16 @@ export class Connections {
         fail(400, 'group_model', p.label + ' 的已获取目录没有模型 ' + group.model + '。可刷新目录；若服务支持这个隐藏模型，可在该连接的模型设置中填写它。');
     }
     const id = existingId ?? randomUUID();
+    const previous = existingId ? this.group(existingId) : null;
     if (existingId) {
-      if (!this.group(existingId)) fail(404, 'group_missing', '找不到账户组。');
+      if (!previous) fail(404, 'group_missing', '找不到账户组。');
       this.assertIdle(id);
     }
     this.store.atomic(() => {
       this.store.db.prepare('INSERT INTO connection_groups VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET label=excluded.label,model=excluded.model,members=excluded.members')
         .run(id, group.label, group.model, JSON.stringify(group.connectionIds));
-      if (existingId) this.store.db.prepare('DELETE FROM connection_health WHERE id=?').run(id);
+      if (previous && (previous.model !== group.model || JSON.stringify(previous.connectionIds) !== JSON.stringify(group.connectionIds)))
+        this.store.db.prepare('DELETE FROM connection_health WHERE id=?').run(id);
     });
     return { ...group, id };
   }
@@ -237,7 +239,7 @@ export class Connections {
     this.store.atomic(() => {
       this.store.db.prepare('INSERT INTO connections(id,label,kind,model,baseUrl,envName,secret,profileDir) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET label=excluded.label,model=excluded.model,baseUrl=excluded.baseUrl,envName=excluded.envName,secret=excluded.secret,profileDir=excluded.profileDir')
         .run(id, p.label, p.kind, p.model || '', baseUrl, envName, secret, profileDir);
-      if (existingId) {
+      if (existing && (existing.baseUrl !== baseUrl || existing.profileDir !== profileDir || existing.envName !== envName || existing.secret !== secret)) {
         this.store.db.prepare('DELETE FROM connection_health WHERE id=? OR id IN (SELECT g.id FROM connection_groups g,json_each(g.members) m WHERE m.value=?)').run(id,id);
         this.store.db.prepare('DELETE FROM connection_models WHERE id=?').run(id);
       }

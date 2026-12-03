@@ -1,4 +1,64 @@
+import type {
+  Assignment,
+  Attempt as BaseTeamAttempt,
+  JobStatus,
+  TeamModel,
+  TeamRun as BaseTeamRun,
+  TeamStatus,
+  TeamSummary,
+  TeamTask as BaseTeamTask,
+  Worker,
+} from '../../../src/shared/team';
+
+export type { Assignment, JobStatus, TeamModel, TeamStatus, TeamSummary, Worker };
+
+export interface TeamAttentionState {
+  approval: boolean;
+  tool: string | null;
+}
+
+export interface TeamAttemptArtifact {
+  seq: number;
+  path: string;
+  sha256: string;
+  bytes: number;
+}
+
+export interface TeamAttempt extends BaseTeamAttempt {
+  artifacts?: TeamAttemptArtifact[];
+}
+
+export interface TeamTask extends Omit<BaseTeamTask, 'attempts'> {
+  attempts: TeamAttempt[];
+}
+
+export interface TeamRun extends Omit<BaseTeamRun, 'planning' | 'tasks'> {
+  planning: TeamAttempt[];
+  tasks: TeamTask[];
+  attention?: Record<string, TeamAttentionState>;
+}
+
 export type SessionMode = 'ask' | 'plan' | 'isolated';
+export type MessageIntent = 'normal' | 'plan' | 'goal';
+
+export type SessionGoalStatus =
+  | 'active'
+  | 'paused'
+  | 'blocked'
+  | 'completed'
+  | 'stopped';
+
+export interface SessionGoal {
+  objective: string;
+  completion: string;
+  status: SessionGoalStatus;
+  turns: number;
+  maxTurns: number | null;
+  summary: string;
+  evidence: string[];
+}
+
+export type GoalAction = 'pause' | 'resume' | 'stop';
 
 export type SessionStatus =
   | 'idle'
@@ -19,11 +79,41 @@ export interface Session {
   mode: SessionMode;
   status: SessionStatus;
   updatedAt: number;
+  teamId?: string | null;
 }
 
-export type OfficialRunnerKind = 'codex' | 'claude' | 'antigravity';
-export type ApiConnectionKind = 'openai-compatible' | 'openai-responses';
-export type ConnectionKind = OfficialRunnerKind | ApiConnectionKind | (string & {});
+export type OfficialRunnerKind = 'codex' | 'claude' | 'antigravity' | 'opencode';
+export type ApiConnectionKind =
+  | 'openai-compatible'
+  | 'openai-responses'
+  | 'anthropic-messages'
+  | 'google-generative';
+export type ConnectionKind =
+  | OfficialRunnerKind
+  | ApiConnectionKind
+  | 'routing-group'
+  | 'external'
+  | (string & {});
+
+export type ConnectionSetupState =
+  | 'client_detected'
+  | 'client_missing'
+  | 'configured'
+  | 'missing_credential';
+
+export type ConnectionCatalogReadiness =
+  | 'unknown'
+  | 'discovered'
+  | 'manual'
+  | 'failed';
+
+export interface ConnectionReadiness {
+  setup: ConnectionSetupState;
+  catalog: ConnectionCatalogReadiness;
+  lastSuccessAt: number | null;
+  lastSuccessModel: string | null;
+  lastError: string | null;
+}
 
 export interface Connection {
   id: string;
@@ -33,6 +123,60 @@ export interface Connection {
   billing: string | null;
   available: boolean;
   detail: string | null;
+  readiness?: ConnectionReadiness;
+}
+
+export interface ConnectionProviderGuide {
+  id: string;
+  label: string;
+  kind: string;
+  docs: string;
+}
+
+export interface ConnectionGroup {
+  id: string;
+  label: string;
+  model: string;
+  connectionIds: string[];
+}
+
+export interface CreateConnectionGroupInput {
+  label: string;
+  model: string;
+  connectionIds: string[];
+}
+
+export interface ConnectionConfig {
+  id: string;
+  kind: ConnectionKind;
+  label: string;
+  model: string | null;
+  baseUrl: string | null;
+  envName: string | null;
+  profileDir: string | null;
+  hasStoredKey: boolean;
+}
+
+export type UpdateConnectionInput =
+  | {
+      kind: ApiConnectionKind;
+      label: string;
+      baseUrl: string;
+      model?: string;
+      apiKey?: string;
+      envName?: string;
+      clearCredential?: boolean;
+    }
+  | {
+      kind: OfficialRunnerKind;
+      label: string;
+      model?: string;
+      profileDir?: string;
+    };
+
+export interface MagpieDiscoveryResult {
+  baseUrl: string;
+  version: string | null;
 }
 
 export interface ModelOption {
@@ -71,6 +215,7 @@ export interface AppStateSnapshot {
   sessions: Session[];
   connections: Connection[];
   skills: Skill[];
+  teams?: TeamSummary[];
 }
 
 export interface CreateSessionInput {
@@ -87,6 +232,9 @@ export interface SendMessageInput {
   interrupt?: boolean;
   connectionId?: string;
   model?: string | null;
+  intent?: MessageIntent;
+  completion?: string;
+  maxTurns?: number;
 }
 
 export type CreateConnectionInput =
@@ -94,7 +242,7 @@ export type CreateConnectionInput =
       kind: ApiConnectionKind;
       label: string;
       baseUrl: string;
-      model: string;
+      model?: string;
       apiKey?: string;
       envName?: string;
     }
@@ -181,6 +329,22 @@ export interface ReviewEventData {
   baseline: string;
 }
 
+export interface RouteAttemptEventData {
+  groupId: string;
+  connectionId: string;
+  model: string;
+  index: number;
+}
+
+export interface RouteResultEventData {
+  connectionId: string;
+  model: string;
+  actualModel?: string | null;
+  completed?: boolean;
+  retry?: boolean;
+  error?: string | null;
+}
+
 export type EventKind =
   | 'user.message'
   | 'assistant.delta'
@@ -193,7 +357,10 @@ export type EventKind =
   | 'approval.resolved'
   | 'plan.updated'
   | 'usage'
-  | 'review';
+  | 'review'
+  | 'goal.changed'
+  | 'route.attempt'
+  | 'route.result';
 
 export interface ShiftEventBase<K extends string = string, D = unknown> {
   seq: number;
@@ -216,7 +383,10 @@ export type ShiftEvent =
   | ShiftEventBase<'approval.resolved', ApprovalResolvedEventData>
   | ShiftEventBase<'plan.updated', PlanUpdatedEventData>
   | ShiftEventBase<'usage', UsageEventData>
-  | ShiftEventBase<'review', ReviewEventData>;
+  | ShiftEventBase<'review', ReviewEventData>
+  | ShiftEventBase<'goal.changed', Record<string, unknown>>
+  | ShiftEventBase<'route.attempt', RouteAttemptEventData>
+  | ShiftEventBase<'route.result', RouteResultEventData>;
 
 export interface SessionSnapshot {
   session: Session;
@@ -289,6 +459,20 @@ export interface ArtifactLocation {
 
 // ── Normalized UI Timeline Models ───────────────────────────────────────────
 
+export interface RouteAttemptRecord {
+  seq: number;
+  groupId: string;
+  connectionId: string;
+  model: string;
+  actualModel: string | null;
+  index: number;
+  completed: boolean | null;
+  retry: boolean;
+  error: string | null;
+  at: number;
+  completedAt: number | null;
+}
+
 export type TimelineEntry =
   | {
       key: string;
@@ -351,6 +535,15 @@ export type TimelineEntry =
       at: number;
       path: string;
       baseline: string;
+    }
+  | {
+      key: string;
+      type: 'route';
+      seq: number;
+      turnId: string | null;
+      at: number;
+      groupId: string;
+      attempts: RouteAttemptRecord[];
     };
 
 export interface AggregatedUsage {

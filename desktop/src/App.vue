@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowUp, Check, ChevronDown, Circle, CircleDot, FileDiff, FileInput, Folder, FolderOpen, ListChecks, MessageSquare, Moon, Network, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Plug, Plus, Square, Store, Sun, X } from '@lucide/vue';
+import { ArrowLeft, ArrowUp, Check, ChevronDown, Circle, CircleDot, FileDiff, FileInput, Folder, FolderOpen, Layers, ListChecks, MessageSquare, Moon, Network, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Plug, Plus, Square, Store, Sun, X } from '@lucide/vue';
 import ProviderGlyph from '@/components/ProviderGlyph.vue';
 import shiftMark from '../build/icon.svg';
 import {
@@ -11,13 +11,14 @@ import {
   ref,
   watch,
 } from 'vue';
+import ConnectionsModal from '@/components/ConnectionsModal.vue';
 import InlineMarkdown from '@/components/InlineMarkdown.vue';
 import ModelPickerMenu from '@/components/ModelPickerMenu.vue';
+import SessionGoalBar from '@/components/SessionGoalBar.vue';
 import TeamWorkbench from '@/components/TeamWorkbench.vue';
 import '@/styles/team.css';
 import SkillMarket from '@/components/SkillMarket.vue';
-import ConnectionQuota from '@/components/ConnectionQuota.vue';
-import { ensureBootstrapped, requestApi, ShiftApiError, shiftApi } from '@/services/api';
+import { ensureBootstrapped, ShiftApiError, shiftApi } from '@/services/api';
 import { viewStateSync } from '@/services/viewState';
 import { SessionEventStream, type WsConnectionState } from '@/services/ws';
 import type {
@@ -26,19 +27,22 @@ import type {
   ActivitySnapshot,
   AggregatedUsage,
   Connection,
-  ApiConnectionKind,
   ConnectionCatalogState,
+  GoalAction,
+  MessageIntent,
   ModelSelection,
-  SendMessageInput,
-  OfficialRunnerKind,
   PersistedGlobalView,
   PlanItem,
+  RouteAttemptRecord,
+  SendMessageInput,
   Session,
   SessionDiff,
+  SessionGoal,
   SessionMode,
   SessionStatus,
   ShiftEvent,
   Skill,
+  TeamSummary,
   TimelineEntry,
 } from '@/types/protocol';
 import { getDiffStatusBadge, parseUnifiedPatch, type ParsedDiffRow } from '@/utils/diff';
@@ -53,11 +57,13 @@ import {
   formatTokenCount,
   formatUsageSourceLabel,
   getConnectionKindLabel,
+  getGoalStatusMeta,
+  getIntentMeta,
   getModeMeta,
   getPathBasename,
   getSessionStatusMeta,
+  getTeamStatusMeta,
   isLiveActivityStatus,
-  isApiConnectionKind,
 } from '@/utils/format';
 import { parseMarkdownBlocks, type MarkdownNode } from '@/utils/markdown';
 
@@ -110,6 +116,8 @@ const sidebarCollapsed = ref(false);
 const stageMode = ref<MainStageMode>('conversation');
 const teamPane = ref<'tasks'|'graph'>('tasks');
 const teamChanged = ref(0);
+const activeTeamRunId = ref<string | null>(null);
+const teamCreateNonce = ref(0);
 
 const initialLoading = ref(true);
 const loadError = ref<string | null>(null);
@@ -117,6 +125,7 @@ const loadError = ref<string | null>(null);
 const sessions = ref<Session[]>([]);
 const connections = ref<Connection[]>([]);
 const skills = ref<Skill[]>([]);
+const teams = ref<TeamSummary[]>([]);
 
 const activeSessionId = ref<string | null>(null);
 const loadingSessionId = ref<string | null>(null);
@@ -125,6 +134,8 @@ const wsState = ref<WsConnectionState>('closed');
 // Per-session reduced event state
 const timelineEntries = ref<TimelineEntry[]>([]);
 const planItems = ref<PlanItem[]>([]);
+const activeGoal = ref<SessionGoal | null>(null);
+const goalActing = ref(false);
 const sessionUsage = ref<AggregatedUsage>({
   inputTokens: null,
   outputTokens: null,
@@ -133,12 +144,16 @@ const sessionUsage = ref<AggregatedUsage>({
   updatedAt: null,
 });
 const expandedTools = reactive<Record<string, boolean>>({});
+const expandedRoutes = reactive<Record<string, boolean>>({});
 const submittingApprovals = reactive<Record<string, boolean>>({});
 const copiedCodeKey = ref<string | null>(null);
 const revealingArtifactSeq = ref<number | null>(null);
 
 // Composer & New Draft State
 const draftText = ref('');
+const draftIntent = ref<MessageIntent>('normal');
+const draftGoalCompletion = ref('');
+const draftGoalMaxTurns = ref<string | number>('');
 const selections = reactive<Record<string,ModelSelection|null|undefined>>({});
 const catalogs = reactive<Record<string,ConnectionCatalogState|undefined>>({});
 const initialBrowseId = ref('');
@@ -185,29 +200,6 @@ async function assignEmployee(id:string) {
   showMarket.value=false;
   startNewDraft({skillId:id});
 }
-const connFormTab = ref<'runner' | 'api'>('runner');
-const connSubmitting = ref(false);
-const connFormError = ref<string | null>(null);
-const runnerForm = reactive<{
-  kind: OfficialRunnerKind|'';
-  label: string;
-  model: string;
-  profileDir:string;
-}>({
-  kind: '',
-  label: '',
-  model: '',
-  profileDir:'',
-});
-const apiForm = reactive({
-  kind:'' as ApiConnectionKind|'',
-  label: '',
-  baseUrl: '',
-  model: '',
-  authMode: 'apiKey' as 'apiKey' | 'envName',
-  apiKey: '',
-  envName: '',
-});
 
 // Toast Host
 const toasts = ref<ToastItem[]>([]);
@@ -230,6 +222,7 @@ let highestSeq = 0;
 let openDeltaEntryKey: string | null = null;
 let toolEntryIndexById = new Map<string, number>();
 let approvalEntryIndexById = new Map<string, number>();
+let routeEntryIndexByTurn = new Map<string, number>();
 let unsubscribeActivateSession: (() => void) | null = null;
 
 // Cross-port SQLite View-State Persistence & Recovery Guards
@@ -244,6 +237,14 @@ let draftLoadSeq = 0;
 
 const sortedSessions = computed(() =>
   [...sessions.value].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)),
+);
+
+const individualSessions = computed(() =>
+  sortedSessions.value.filter((s) => !s.teamId),
+);
+
+const sortedTeams = computed(() =>
+  [...teams.value].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)),
 );
 
 const activeSession = computed<Session | null>(() => {
@@ -261,14 +262,6 @@ const isContinuingSession = computed(() =>
 
 const isCenteredComposer = computed(
   () => stageMode.value === 'conversation' && !activeSession.value,
-);
-
-const apiConnections = computed(() =>
-  connections.value.filter((c) => isApiConnectionKind(c.kind)),
-);
-
-const cliConnections = computed(() =>
-  connections.value.filter((c) => !isApiConnectionKind(c.kind)),
 );
 
 const selectionKey = computed(()=>isContinuingSession.value ? 'selection:'+activeSession.value!.id : 'selection:new');
@@ -294,8 +287,18 @@ const selectedModelLabel = computed(()=>{
 async function loadCatalog(id:string, refresh=false) {
   if(!id || catalogs[id]?.status==='loading' || (!refresh && catalogs[id]?.status==='ready')) return;
   catalogs[id]={status:'loading',data:catalogs[id]?.data??null,error:null};
-  try {catalogs[id]={status:'ready',data:await shiftApi.getConnectionModels(id),error:null};}
-  catch(e){catalogs[id]={status:'error',data:catalogs[id]?.data??null,error:e instanceof Error?e.message:'无法读取模型目录'};}
+  try {
+    catalogs[id]={status:'ready',data:await shiftApi.getConnectionModels(id),error:null};
+    if (refresh) {
+      void refreshStateAndActivityQuietly();
+    }
+  }
+  catch(e){
+    catalogs[id]={status:'error',data:catalogs[id]?.data??null,error:e instanceof Error?e.message:'无法读取模型目录'};
+    if (refresh) {
+      void refreshStateAndActivityQuietly();
+    }
+  }
 }
 function openModelPicker(browseId='') {
   if(isContinuingSession.value && isExternalSession.value) return;
@@ -373,6 +376,16 @@ const planSummary = computed(() => {
   const completed = planItems.value.filter((i) => i.status === 'completed').length;
   const inProgress = planItems.value.find((i) => i.status === 'in_progress')?.text ?? null;
   return { completed, total, inProgress };
+});
+
+const latestRouteEntry = computed<Extract<TimelineEntry, { type: 'route' }> | null>(() => {
+  for (let i = timelineEntries.value.length - 1; i >= 0; i--) {
+    const item = timelineEntries.value[i];
+    if (item.type === 'route') {
+      return item;
+    }
+  }
+  return null;
 });
 
 const parsedDiffRows = computed<ParsedDiffRow[]>(() => {
@@ -868,12 +881,62 @@ function flushAllPersistedStateNow(): void {
   void viewStateSync.flushAll();
 }
 
+function resolveConnectionLabel(connectionId: string | null | undefined): string {
+  if (!connectionId) {
+    return '';
+  }
+  return connections.value.find((c) => c.id === connectionId)?.label || connectionId;
+}
+
+function getRouteAttemptOutcome(attempt: RouteAttemptRecord): {
+  label: string;
+  tone: 'run' | 'wait' | 'done' | 'fail';
+} {
+  if (attempt.completed === true) {
+    return { label: '完成', tone: 'done' };
+  }
+  if (attempt.retry) {
+    return { label: '切换重试', tone: 'wait' };
+  }
+  if (attempt.error || attempt.completed === false) {
+    return { label: '失败', tone: 'fail' };
+  }
+  return { label: '尝试中', tone: 'run' };
+}
+
+function getRouteEntrySummary(entry: Extract<TimelineEntry, { type: 'route' }>): {
+  tone: 'run' | 'wait' | 'done' | 'fail';
+  statusLabel: string;
+  chain: string;
+  modelText: string;
+} {
+  const attempts = entry.attempts;
+  const last = attempts[attempts.length - 1];
+  const chain = attempts.map((a) => resolveConnectionLabel(a.connectionId)).join(' → ');
+  const modelText = last
+    ? last.actualModel && last.actualModel !== last.model
+      ? `${last.model} → ${last.actualModel}`
+      : last.actualModel || last.model
+    : '';
+  if (!last) {
+    return { tone: 'run', statusLabel: '尝试中', chain, modelText };
+  }
+  const outcome = getRouteAttemptOutcome(last);
+  return {
+    tone: outcome.tone,
+    statusLabel: outcome.label,
+    chain,
+    modelText,
+  };
+}
+
 function resetTimelineAccumulator(): void {
   seenSeqs = new Set<number>();
   highestSeq = 0;
   openDeltaEntryKey = null;
   toolEntryIndexById = new Map<string, number>();
   approvalEntryIndexById = new Map<string, number>();
+  routeEntryIndexByTurn = new Map<string, number>();
   timelineEntries.value = [];
   planItems.value = [];
   sessionUsage.value = {
@@ -893,12 +956,14 @@ function reduceEventsIntoState(
   const sorted = [...events].sort((a, b) => a.seq - b.seq);
 
   for (const ev of sorted) {
-    if (seenSeqs.has(ev.seq)) {
-      continue;
-    }
-    seenSeqs.add(ev.seq);
-    if (ev.seq > highestSeq) {
-      highestSeq = ev.seq;
+    if (ev.seq >= 0) {
+      if (seenSeqs.has(ev.seq)) {
+        continue;
+      }
+      seenSeqs.add(ev.seq);
+      if (ev.seq > highestSeq) {
+        highestSeq = ev.seq;
+      }
     }
 
     switch (ev.kind) {
@@ -1175,6 +1240,189 @@ function reduceEventsIntoState(
         });
         break;
       }
+
+      case 'goal.changed': {
+        if (isLiveBatch && activeSessionId.value) {
+          const targetId = ev.sessionId || activeSessionId.value;
+          if (targetId === activeSessionId.value) {
+            void fetchSessionGoal(targetId);
+          }
+        }
+        break;
+      }
+
+      case 'route.attempt': {
+        const groupId = ev.data?.groupId || '';
+        const connectionId = ev.data?.connectionId || '';
+        const model = ev.data?.model || '';
+        const index = typeof ev.data?.index === 'number' ? ev.data.index : 0;
+        const record: RouteAttemptRecord = {
+          seq: ev.seq,
+          groupId,
+          connectionId,
+          model,
+          actualModel: null,
+          index,
+          completed: null,
+          retry: false,
+          error: null,
+          at: ev.at,
+          completedAt: null,
+        };
+
+        const routeKey = ev.turnId ? `${ev.turnId}::${groupId}` : null;
+        let existingIdx = routeKey ? routeEntryIndexByTurn.get(routeKey) : undefined;
+        if (existingIdx === undefined && !ev.turnId && targetEntries.length > 0) {
+          const lastIdx = targetEntries.length - 1;
+          const lastEntry = targetEntries[lastIdx];
+          if (lastEntry?.type === 'route' && lastEntry.groupId === groupId) {
+            existingIdx = lastIdx;
+          }
+        }
+
+        if (existingIdx !== undefined && targetEntries[existingIdx]?.type === 'route') {
+          const prev = targetEntries[existingIdx] as Extract<TimelineEntry, { type: 'route' }>;
+          targetEntries[existingIdx] = {
+            ...prev,
+            attempts: [...prev.attempts, record],
+          };
+          if (prev.attempts.length + 1 > 1) {
+            expandedRoutes[prev.key] = true;
+          }
+        } else {
+          const key = `route-${ev.seq}`;
+          const nextIdx = targetEntries.length;
+          if (routeKey) {
+            routeEntryIndexByTurn.set(routeKey, nextIdx);
+          }
+          targetEntries.push({
+            key,
+            type: 'route',
+            seq: ev.seq,
+            turnId: ev.turnId,
+            at: ev.at,
+            groupId,
+            attempts: [record],
+          });
+        }
+        break;
+      }
+
+      case 'route.result': {
+        const connectionId = ev.data?.connectionId || '';
+        const model = ev.data?.model || '';
+        const actualModel =
+          typeof ev.data?.actualModel === 'string' && ev.data.actualModel.trim()
+            ? ev.data.actualModel.trim()
+            : null;
+        const completed = typeof ev.data?.completed === 'boolean' ? ev.data.completed : null;
+        const retry = Boolean(ev.data?.retry);
+        const errMsg =
+          typeof ev.data?.error === 'string' && ev.data.error.trim()
+            ? ev.data.error.trim()
+            : null;
+
+        let routeIdx = -1;
+        for (let i = targetEntries.length - 1; i >= 0; i--) {
+          const item = targetEntries[i];
+          if (item.type !== 'route') {
+            continue;
+          }
+          if (ev.turnId && item.turnId && item.turnId !== ev.turnId) {
+            continue;
+          }
+          routeIdx = i;
+          break;
+        }
+
+        if (routeIdx !== -1 && targetEntries[routeIdx]?.type === 'route') {
+          const prev = targetEntries[routeIdx] as Extract<TimelineEntry, { type: 'route' }>;
+          const attempts = [...prev.attempts];
+          let matchIdx = -1;
+          for (let j = attempts.length - 1; j >= 0; j--) {
+            if (
+              attempts[j].connectionId === connectionId &&
+              attempts[j].completed === null &&
+              !attempts[j].retry &&
+              attempts[j].error === null
+            ) {
+              matchIdx = j;
+              break;
+            }
+          }
+          if (matchIdx === -1) {
+            for (let j = attempts.length - 1; j >= 0; j--) {
+              if (attempts[j].connectionId === connectionId) {
+                matchIdx = j;
+                break;
+              }
+            }
+          }
+
+          if (matchIdx !== -1) {
+            attempts[matchIdx] = {
+              ...attempts[matchIdx],
+              model: model || attempts[matchIdx].model,
+              actualModel: actualModel ?? attempts[matchIdx].actualModel,
+              completed,
+              retry,
+              error: errMsg,
+              completedAt: ev.at,
+            };
+          } else {
+            attempts.push({
+              seq: ev.seq,
+              groupId: prev.groupId,
+              connectionId,
+              model,
+              actualModel,
+              index: attempts.length,
+              completed,
+              retry,
+              error: errMsg,
+              at: ev.at,
+              completedAt: ev.at,
+            });
+          }
+
+          targetEntries[routeIdx] = {
+            ...prev,
+            attempts,
+          };
+          if (retry || errMsg || attempts.length > 1) {
+            expandedRoutes[prev.key] = true;
+          }
+        } else {
+          const key = `route-res-${ev.seq}`;
+          targetEntries.push({
+            key,
+            type: 'route',
+            seq: ev.seq,
+            turnId: ev.turnId,
+            at: ev.at,
+            groupId: '',
+            attempts: [
+              {
+                seq: ev.seq,
+                groupId: '',
+                connectionId,
+                model,
+                actualModel,
+                index: 0,
+                completed,
+                retry,
+                error: errMsg,
+                at: ev.at,
+                completedAt: ev.at,
+              },
+            ],
+          });
+          if (retry || errMsg) {
+            expandedRoutes[key] = true;
+          }
+        }
+        break;
+      }
     }
   }
 }
@@ -1317,12 +1565,64 @@ async function fetchActivity(): Promise<void> {
   }
 }
 
+async function fetchSessionGoal(sessionId: string): Promise<void> {
+  try {
+    const goalData = await shiftApi.getSessionGoal(sessionId);
+    if (activeSessionId.value === sessionId) {
+      activeGoal.value = goalData;
+    }
+  } catch {
+    // Non-fatal; keep existing goal state until next refresh
+  }
+}
+
+async function handleGoalAction(action: GoalAction): Promise<void> {
+  if (!activeSession.value || isExternalSession.value || goalActing.value) {
+    return;
+  }
+  goalActing.value = true;
+  try {
+    const updated = await shiftApi.actOnSessionGoal(
+      activeSession.value.id,
+      action,
+      createUuid(),
+    );
+    activeGoal.value = updated;
+    if (updated === null) {
+      void fetchSessionGoal(activeSession.value.id);
+    }
+  } catch (err) {
+    pushToast(err instanceof Error ? err.message : '操作目标状态失败', 'fail');
+  } finally {
+    goalActing.value = false;
+  }
+}
+
+function openTeamGoalFromSidebar(teamId: string | null | undefined): void {
+  if (!teamId) {
+    return;
+  }
+  activeTeamRunId.value = teamId;
+  teamPane.value = 'tasks';
+  stageMode.value = 'team';
+}
+
+function startNewTeamGoal(): void {
+  activeTeamRunId.value = null;
+  teamPane.value = 'tasks';
+  stageMode.value = 'team';
+  teamCreateNonce.value += 1;
+}
+
 async function refreshStateAndActivityQuietly(): Promise<void> {
   try {
     const [stateSnap] = await Promise.all([shiftApi.getState(), fetchActivity()]);
     sessions.value = stateSnap.sessions ?? [];
     connections.value = stateSnap.connections ?? [];
     skills.value = stateSnap.skills ?? [];
+    if (Array.isArray(stateSnap.teams)) {
+      teams.value = stateSnap.teams;
+    }
   } catch {
     // Keep existing UI state intact on transient refresh failure
   }
@@ -1345,6 +1645,9 @@ async function initializeWorkbench(): Promise<void> {
     sessions.value = stateSnap.sessions ?? [];
     connections.value = stateSnap.connections ?? [];
     skills.value = stateSnap.skills ?? [];
+    if (Array.isArray(stateSnap.teams)) {
+      teams.value = stateSnap.teams;
+    }
 
     if (savedView) {
       if (savedView.theme === 'light' || savedView.theme === 'dark') {
@@ -1424,6 +1727,7 @@ async function selectSession(
   if (sessionId === null) {
     disconnectActiveStream();
     activeSessionId.value = null;
+    activeGoal.value = null;
     isProgrammaticStageSwitch = true;
     stageMode.value = targetMode;
     isProgrammaticStageSwitch = false;
@@ -1441,6 +1745,7 @@ async function selectSession(
   isHydratingScroll = true;
   disconnectActiveStream();
   activeSessionId.value = sessionId;
+  activeGoal.value = null;
   isProgrammaticStageSwitch = true;
   stageMode.value = targetMode;
   isProgrammaticStageSwitch = false;
@@ -1453,15 +1758,17 @@ async function selectSession(
   persistGlobalView(true);
 
   try {
-    const [snap, savedPosition] = await Promise.all([
+    const [snap, savedPosition, goalSnap] = await Promise.all([
       shiftApi.getSession(sessionId),
       viewStateSync.read<number>(`position:${sessionId}`).catch(() => null),
+      shiftApi.getSessionGoal(sessionId).catch(() => null),
       switchDraftContext(targetMode, sessionId),
     ]);
 
     if (activeSessionId.value !== sessionId) {
       return;
     }
+    activeGoal.value = goalSnap;
     upsertSessionLocal(snap.session);
     if (snap.session.connectionId === 'external' && currentDraftKey !== '') {
       await switchDraftContext(targetMode, sessionId);
@@ -1541,6 +1848,10 @@ function startNewDraft(options?: { workspacePath?: string | null; skillId?: stri
   }
   disconnectActiveStream();
   activeSessionId.value = null;
+  activeGoal.value = null;
+  draftIntent.value = 'normal';
+  draftGoalCompletion.value = '';
+  draftGoalMaxTurns.value = '';
   resetTimelineAccumulator();
   diffData.value = null;
   selectedDiffFile.value = null;
@@ -1613,15 +1924,33 @@ async function submitMessage(isRetry = false, forceInterrupt = false): Promise<v
     openModelPicker();
     return;
   }
-  const submission =
+  let parsedMaxTurns: number | undefined;
+  const maxTurnsStr = String(draftGoalMaxTurns.value ?? '').trim();
+  if (!isRetry && draftIntent.value === 'goal' && maxTurnsStr.length > 0) {
+    const rawTurns = Number(maxTurnsStr);
+    if (!Number.isInteger(rawTurns) || rawTurns < 1 || rawTurns > 100) {
+      sendError.value = '最大轮次请填写 1 到 100 之间的整数';
+      return;
+    }
+    parsedMaxTurns = rawTurns;
+  }
+
+  const submission: SendMessageInput & ModelSelection =
     isRetry && pendingSubmission.value
       ? pendingSubmission.value
       : {
           text: draftText.value.trim(),
           requestId: createUuid(),
-          connectionId:choice.connectionId,
-          model:choice.model,
+          connectionId: choice.connectionId,
+          model: choice.model,
           ...(shouldInterrupt ? { interrupt: true } : {}),
+          ...(draftIntent.value !== 'normal' ? { intent: draftIntent.value } : {}),
+          ...(draftIntent.value === 'goal' && draftGoalCompletion.value.trim()
+            ? { completion: draftGoalCompletion.value.trim() }
+            : {}),
+          ...(draftIntent.value === 'goal' && parsedMaxTurns !== undefined
+            ? { maxTurns: parsedMaxTurns }
+            : {}),
         };
 
   if (!submission.text) {
@@ -1699,6 +2028,12 @@ async function submitMessage(isRetry = false, forceInterrupt = false): Promise<v
     viewStateSync.scheduleWrite(`position:${targetSession.id}`, null, 0);
 
     pendingSubmission.value = null;
+    if (submission.intent === 'goal') {
+      draftGoalCompletion.value = '';
+      draftGoalMaxTurns.value = '';
+      draftIntent.value = 'normal';
+      void fetchSessionGoal(targetSession.id);
+    }
     updateSessionStatusLocal(targetSession.id, 'running', Date.now());
     stickToBottom.value = true;
 
@@ -1920,78 +2255,26 @@ async function handleImportTranscript(): Promise<void> {
   }
 }
 
-async function pickAccountProfile() {
-  try {const result=await requestApi<{path:string|null}>('/api/connections/pick-profile',{method:'POST',body:'{}'});if(result.path)runnerForm.profileDir=result.path;}
-  catch(e){connFormError.value=e instanceof Error?e.message:'无法选择账户目录';}
-}
-function handleRunnerKindChange(kind: OfficialRunnerKind): void {
-  const names: Record<OfficialRunnerKind, string> = {
-    codex: 'Codex',
-    claude: 'Claude',
-    antigravity: 'Antigravity',
-  };
-  const prevDefault = runnerForm.kind ? names[runnerForm.kind] : '';
-  runnerForm.profileDir='';
-  runnerForm.kind = kind;
-  if (!runnerForm.label.trim() || runnerForm.label === prevDefault) {
-    runnerForm.label = names[kind];
+function handleConnectionSaved(saved: Connection): void {
+  const existingIdx = connections.value.findIndex((c) => c.id === saved.id);
+  if (existingIdx !== -1) {
+    connections.value[existingIdx] = saved;
+  } else {
+    connections.value.push(saved);
   }
+  void loadCatalog(saved.id, true);
+  void refreshStateAndActivityQuietly();
 }
 
-async function submitNewConnection(): Promise<void> {
-  if (connSubmitting.value) {
-    return;
+function handleSelectConnectionFromModal(connectionId: string): void {
+  showConnectionsModal.value = false;
+  if (stageMode.value === 'conversation' && !isExternalSession.value) {
+    openModelPicker(connectionId);
   }
-  connFormError.value = null;
-  connSubmitting.value = true;
+}
 
-  try {
-    let created: Connection;
-    if (connFormTab.value === 'runner') {
-      if (!runnerForm.label.trim() || !runnerForm.kind) {
-        connFormError.value = '请选择运行器并填写连接名称';
-        connSubmitting.value = false;
-        return;
-      }
-      created = await shiftApi.createConnection({
-        kind: runnerForm.kind,
-        label: runnerForm.label.trim(),
-        model: runnerForm.model.trim() || undefined,
-        profileDir:runnerForm.profileDir || undefined,
-      });
-    } else {
-      if (!apiForm.kind||!apiForm.label.trim() || !apiForm.baseUrl.trim() || !apiForm.model.trim()) {
-        connFormError.value = '请选择协议，并填写名称、Base URL 与模型标识';
-        connSubmitting.value = false;
-        return;
-      }
-      created = await shiftApi.createConnection({
-        kind: apiForm.kind,
-        label: apiForm.label.trim(),
-        baseUrl: apiForm.baseUrl.trim(),
-        model: apiForm.model.trim(),
-        ...(apiForm.authMode === 'apiKey' && apiForm.apiKey.trim()
-          ? { apiKey: apiForm.apiKey.trim() }
-          : {}),
-        ...(apiForm.authMode === 'envName' && apiForm.envName.trim()
-          ? { envName: apiForm.envName.trim() }
-          : {}),
-      });
-    }
-
-    const existingIdx = connections.value.findIndex((c) => c.id === created.id);
-    if (existingIdx !== -1) {
-      connections.value[existingIdx] = created;
-    } else {
-      connections.value.push(created);
-    }
-    apiForm.apiKey = '';
-    pushToast(`已添加连接 ${created.label}`, 'done');
-  } catch (err) {
-    connFormError.value = err instanceof Error ? err.message : '保存连接失败';
-  } finally {
-    connSubmitting.value = false;
-  }
+function handleRetryCatalog(connectionId: string): void {
+  void loadCatalog(connectionId, true);
 }
 
 // ── Team Canvas Actor Inspection ────────────────────────────────────────────
@@ -2344,6 +2627,17 @@ onBeforeUnmount(() => {
 
       <div class="sidebar-new-wrap">
         <button
+          v-if="stageMode === 'team'"
+          type="button"
+          class="new-session-btn interactive"
+          :class="{ 'new-session-btn--current': activeTeamRunId === null && teamPane === 'tasks' }"
+          @click="startNewTeamGoal"
+        >
+          <Plus :size="18" aria-hidden="true" />
+          <span>新建团队目标</span>
+        </button>
+        <button
+          v-else
           type="button"
           class="new-session-btn interactive"
           :class="{ 'new-session-btn--current': activeSessionId === null && stageMode === 'conversation' }"
@@ -2355,20 +2649,67 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <!-- Persisted Sessions List -->
-      <div class="sessions-scroll" role="list" aria-label="会话列表">
+      <!-- Team Goals List in Team Mode -->
+      <div
+        v-if="stageMode === 'team'"
+        class="sessions-scroll"
+        role="list"
+        aria-label="团队目标列表"
+      >
         <div v-if="initialLoading" class="sidebar-skeleton-list" aria-busy="true">
           <div class="skeleton-row"></div>
           <div class="skeleton-row"></div>
           <div class="skeleton-row"></div>
         </div>
 
-        <div v-else-if="sortedSessions.length === 0" class="sidebar-empty">
+        <div v-else-if="sortedTeams.length === 0" class="sidebar-empty">
+          暂无团队目标
+        </div>
+
+        <button
+          v-for="team in sortedTeams"
+          :key="team.id"
+          type="button"
+          role="listitem"
+          class="session-row interactive"
+          :class="{
+            'session-row--active': activeTeamRunId === team.id && teamPane === 'tasks',
+          }"
+          @click="openTeamGoalFromSidebar(team.id)"
+        >
+          <span
+            class="session-dot"
+            :data-tone="getTeamStatusMeta(team.status).tone"
+            :class="{
+              'vital-dot--live': team.status === 'running' || team.status === 'planning',
+            }"
+            :title="getTeamStatusMeta(team.status).label"
+          ></span>
+          <span class="session-row-body">
+            <span class="session-row-title">{{ team.goal || '未命名目标' }}</span>
+            <span class="session-row-meta">
+              <span class="meta-tag">{{ getTeamStatusMeta(team.status).label }}</span>
+              <span v-if="team.total > 0" class="mono">{{ team.done }}/{{ team.total }}</span>
+              <span class="meta-time">{{ formatRelativeTime(team.updatedAt) }}</span>
+            </span>
+          </span>
+        </button>
+      </div>
+
+      <!-- Persisted Individual Sessions List in Conversation Mode -->
+      <div v-else class="sessions-scroll" role="list" aria-label="会话列表">
+        <div v-if="initialLoading" class="sidebar-skeleton-list" aria-busy="true">
+          <div class="skeleton-row"></div>
+          <div class="skeleton-row"></div>
+          <div class="skeleton-row"></div>
+        </div>
+
+        <div v-else-if="individualSessions.length === 0" class="sidebar-empty">
           暂无会话
         </div>
 
         <button
-          v-for="sess in sortedSessions"
+          v-for="sess in individualSessions"
           :key="sess.id"
           type="button"
           role="listitem"
@@ -2487,6 +2828,17 @@ onBeforeUnmount(() => {
           </template>
 
           <template v-else-if="activeSession">
+            <button
+              v-if="activeSession.teamId"
+              type="button"
+              class="btn btn-ghost interactive topbar-team-back"
+              title="返回所属团队目标"
+              @click="openTeamGoalFromSidebar(activeSession.teamId)"
+            >
+              <ArrowLeft :size="15" aria-hidden="true" />
+              <span>所属团队</span>
+            </button>
+
             <h1 class="topbar-title">
               {{ activeSession.title || '未命名任务' }}
             </h1>
@@ -2575,7 +2927,7 @@ onBeforeUnmount(() => {
 
             <!-- Plan & Usage Inspector Button -->
             <button
-              v-if="planSummary || sessionUsage.updatedAt"
+              v-if="planSummary || sessionUsage.updatedAt || activeGoal || latestRouteEntry"
               type="button"
               class="btn btn-ghost interactive"
               :class="{ 'topbar-toggle--active': inspectorOpen && inspectorTab === 'plan' }"
@@ -2628,9 +2980,23 @@ onBeforeUnmount(() => {
           <!-- 1. SPATIAL LIVE TEAM / PARALLEL ACTIVITY CANVAS              -->
           <!-- ============================================================ -->
           <KeepAlive>
-            <TeamWorkbench v-if="stageMode==='team'" v-show="teamPane==='tasks'" :active="teamPane==='tasks' && stageMode==='team'"
-              :changed="teamChanged" :connections="connections" :skills="skills" :catalogs="catalogs"
-              @catalog="loadCatalog" @settings="showConnectionsModal=true" @session="selectSession" />
+            <TeamWorkbench
+              v-if="stageMode === 'team'"
+              v-show="teamPane === 'tasks'"
+              :active="teamPane === 'tasks' && stageMode === 'team'"
+              :changed="teamChanged"
+              :connections="connections"
+              :skills="skills"
+              :catalogs="catalogs"
+              :selected-run-id="activeTeamRunId"
+              :create-nonce="teamCreateNonce"
+              @catalog="loadCatalog"
+              @settings="showConnectionsModal = true"
+              @session="selectSession"
+              @update:selected-run-id="(id) => (activeTeamRunId = id)"
+              @teams-loaded="(list) => (teams = list)"
+              @toast="pushToast"
+            />
           </KeepAlive>
           <section
             v-if="stageMode === 'team' && teamPane==='graph'"
@@ -2983,6 +3349,16 @@ onBeforeUnmount(() => {
                   正在读取会话…
                 </div>
 
+              <!-- Active Session Goal Contextual Banner -->
+              <SessionGoalBar
+                v-if="activeSession && activeGoal"
+                :goal="activeGoal"
+                :busy="isSessionBusy"
+                :acting="goalActing"
+                :readonly="isExternalSession"
+                @action="handleGoalAction"
+              />
+
               <!-- Live Plan Compact Banner (if plan exists) -->
               <div
                 v-if="activeSession && planSummary"
@@ -3225,6 +3601,79 @@ onBeforeUnmount(() => {
                     <code class="md-inline-code">{{ entry.path }}</code>
                     <span class="review-base">基线 {{ entry.baseline.slice(0, 8) }}</span>
                   </div>
+
+                  <!-- Grouped Request Route Attempt / Failover Trace -->
+                  <div v-else-if="entry.type === 'route'" class="route-trace-card">
+                    <button
+                      type="button"
+                      class="route-trace-head interactive"
+                      :aria-expanded="Boolean(expandedRoutes[entry.key])"
+                      @click="expandedRoutes[entry.key] = !expandedRoutes[entry.key]"
+                    >
+                      <Layers :size="14" class="route-trace-icon" aria-hidden="true" />
+                      <span class="route-trace-group">
+                        {{ entry.groupId ? resolveConnectionLabel(entry.groupId) : '路由分组' }}
+                      </span>
+                      <span class="route-trace-chain" :title="getRouteEntrySummary(entry).chain">
+                        {{ getRouteEntrySummary(entry).chain }}
+                      </span>
+                      <span
+                        v-if="getRouteEntrySummary(entry).modelText"
+                        class="route-trace-model mono"
+                      >
+                        {{ getRouteEntrySummary(entry).modelText }}
+                      </span>
+                      <span class="tool-spacer"></span>
+                      <span
+                        class="status-pill route-trace-pill"
+                        :data-tone="getRouteEntrySummary(entry).tone"
+                      >
+                        {{ getRouteEntrySummary(entry).statusLabel }}
+                      </span>
+                      <ChevronDown
+                        class="tool-chevron"
+                        :class="{ 'tool-chevron--open': expandedRoutes[entry.key] }"
+                        :size="15"
+                        aria-hidden="true"
+                      />
+                    </button>
+
+                    <div v-if="expandedRoutes[entry.key]" class="route-trace-body">
+                      <ol class="route-attempt-list">
+                        <li
+                          v-for="(att, idx) in entry.attempts"
+                          :key="`${entry.key}-${att.seq}-${idx}`"
+                          class="route-attempt-item"
+                        >
+                          <div class="route-attempt-top">
+                            <span class="route-attempt-idx mono">#{{ att.index + 1 }}</span>
+                            <span class="route-attempt-conn">
+                              {{ resolveConnectionLabel(att.connectionId) }}
+                            </span>
+                            <span class="route-attempt-model mono">
+                              {{ att.model }}
+                              <template v-if="att.actualModel && att.actualModel !== att.model">
+                                → {{ att.actualModel }}
+                              </template>
+                            </span>
+                            <span
+                              v-if="att.completedAt && formatDurationMs(att.completedAt - att.at)"
+                              class="route-attempt-dur mono"
+                            >
+                              {{ formatDurationMs(att.completedAt - att.at) }}
+                            </span>
+                            <span
+                              class="status-pill route-trace-pill"
+                              :data-tone="getRouteAttemptOutcome(att).tone"
+                            >
+                              {{ getRouteAttemptOutcome(att).label }}
+                            </span>
+                          </div>
+                          <div v-if="att.error" class="route-attempt-err">{{ att.error }}</div>
+                        </li>
+                      </ol>
+                    </div>
+                  </div>
                 </template>
               </div>
             </div>
@@ -3302,7 +3751,7 @@ onBeforeUnmount(() => {
                     aria-label="执行模式"
                   >
                     <button
-                      v-for="m in (['ask', 'plan', 'isolated'] as SessionMode[])"
+                      v-for="m in (['ask', 'isolated'] as SessionMode[])"
                       :key="m"
                       type="button"
                       role="option"
@@ -3403,14 +3852,62 @@ onBeforeUnmount(() => {
                 class="composer-textarea"
                 rows="2"
                 placeholder=""
-                aria-label="任务输入"
+                :aria-label="draftIntent === 'goal' ? '目标内容' : '任务输入'"
                 @input="resizeComposerTextarea"
                 @blur="handleComposerBlur"
                 @keydown="handleComposerKeydown"
               ></textarea>
 
+              <!-- Contextual Goal Parameters (shown ONLY when intent === 'goal') -->
+              <div v-if="draftIntent === 'goal'" class="composer-goal-row">
+                <label class="composer-goal-field composer-goal-field--wide">
+                  <span class="composer-goal-label">完成条件（可选）</span>
+                  <input
+                    v-model="draftGoalCompletion"
+                    type="text"
+                    class="composer-goal-input"
+                    placeholder=""
+                    aria-label="目标完成条件（可选）"
+                  />
+                </label>
+                <label class="composer-goal-field composer-goal-field--turns">
+                  <span class="composer-goal-label">最大轮次（1-100，可选）</span>
+                  <input
+                    v-model="draftGoalMaxTurns"
+                    type="number"
+                    min="1"
+                    max="100"
+                    step="1"
+                    inputmode="numeric"
+                    class="composer-goal-input mono"
+                    placeholder=""
+                    aria-label="目标最大轮次（1到100，可选）"
+                  />
+                </label>
+              </div>
+
               <div class="composer-controls">
                 <div class="composer-controls-left">
+                  <!-- Message Intent Selector (distinct from workspace/isolation) -->
+                  <div
+                    class="intent-switch"
+                    role="group"
+                    aria-label="消息意图"
+                  >
+                    <button
+                      v-for="intentOpt in (['normal', 'plan', 'goal'] as MessageIntent[])"
+                      :key="intentOpt"
+                      type="button"
+                      class="intent-btn interactive"
+                      :class="{ 'intent-btn--active': draftIntent === intentOpt }"
+                      :aria-pressed="draftIntent === intentOpt"
+                      :title="getIntentMeta(intentOpt).description"
+                      @click="draftIntent = intentOpt"
+                    >
+                      {{ getIntentMeta(intentOpt).label }}
+                    </button>
+                  </div>
+
                   <!-- Skill Selector (when skills exist) -->
                   <div v-if="skills.length > 0 || effectiveSkill" class="popup-anchor">
                     <button
@@ -3491,7 +3988,12 @@ onBeforeUnmount(() => {
                       :disabled="isContinuingSession && isExternalSession" aria-haspopup="dialog"
                       :aria-expanded="activePopup === 'connection'" :title="effectiveConnection ? effectiveConnection.label + ' · ' + (selectedModel?.model || '选择模型') : '选择模型 (Ctrl+/)'"
                       @click="activePopup === 'connection' ? closeModelPicker(true) : openModelPicker()">
-                      <span>{{ selectedModelLabel }}</span>
+                      <span class="model-chip-text">
+                        <span v-if="effectiveConnection && selectedModel?.model" class="model-chip-account">
+                          {{ effectiveConnection.label }} ·
+                        </span>
+                        <span>{{ selectedModelLabel }}</span>
+                      </span>
                       <ChevronDown :size="15" aria-hidden="true" />
                     </button>
                     <ModelPickerMenu :open="activePopup === 'connection'" :anchor-el="connectionTriggerRef"
@@ -3771,6 +4273,77 @@ onBeforeUnmount(() => {
 
           <!-- Inspector Tab: Plan & Supplied Usage -->
           <div v-else class="inspector-body inspector-plan-body">
+            <div v-if="activeGoal" class="insp-section">
+              <h3 class="insp-sec-title">当前目标</h3>
+              <div class="insp-goal-box">
+                <div class="insp-goal-meta">
+                  <span class="status-pill" :data-tone="getGoalStatusMeta(activeGoal.status).tone">
+                    {{ getGoalStatusMeta(activeGoal.status).label }}
+                  </span>
+                  <span class="mono">
+                    {{
+                      activeGoal.maxTurns !== null
+                        ? `${activeGoal.turns}/${activeGoal.maxTurns} 轮`
+                        : `第 ${activeGoal.turns} 轮`
+                    }}
+                  </span>
+                </div>
+                <p class="insp-goal-text">{{ activeGoal.objective }}</p>
+                <p v-if="activeGoal.completion" class="insp-goal-sub">
+                  完成条件：{{ activeGoal.completion }}
+                </p>
+                <p v-if="activeGoal.summary" class="insp-goal-sub">{{ activeGoal.summary }}</p>
+                <ul v-if="activeGoal.evidence.length > 0" class="insp-goal-evidence">
+                  <li v-for="(ev, idx) in activeGoal.evidence" :key="idx">{{ ev }}</li>
+                </ul>
+              </div>
+            </div>
+
+            <div v-if="latestRouteEntry" class="insp-section">
+              <h3 class="insp-sec-title">最近分组路由记录</h3>
+              <div class="insp-goal-box">
+                <div class="insp-goal-meta">
+                  <span>
+                    {{
+                      latestRouteEntry.groupId
+                        ? resolveConnectionLabel(latestRouteEntry.groupId)
+                        : '路由分组'
+                    }}
+                  </span>
+                  <span
+                    class="status-pill"
+                    :data-tone="getRouteEntrySummary(latestRouteEntry).tone"
+                  >
+                    {{ getRouteEntrySummary(latestRouteEntry).statusLabel }}
+                  </span>
+                </div>
+                <ol class="route-attempt-list">
+                  <li
+                    v-for="(att, idx) in latestRouteEntry.attempts"
+                    :key="`insp-route-${att.seq}-${idx}`"
+                    class="route-attempt-item"
+                  >
+                    <div class="route-attempt-top">
+                      <span class="route-attempt-idx mono">#{{ att.index + 1 }}</span>
+                      <span class="route-attempt-conn">
+                        {{ resolveConnectionLabel(att.connectionId) }}
+                      </span>
+                      <span class="route-attempt-model mono">
+                        {{ att.actualModel || att.model }}
+                      </span>
+                      <span
+                        class="status-pill route-trace-pill"
+                        :data-tone="getRouteAttemptOutcome(att).tone"
+                      >
+                        {{ getRouteAttemptOutcome(att).label }}
+                      </span>
+                    </div>
+                    <div v-if="att.error" class="route-attempt-err">{{ att.error }}</div>
+                  </li>
+                </ol>
+              </div>
+            </div>
+
             <div class="insp-section">
               <h3 class="insp-sec-title">任务步骤</h3>
               <div v-if="planItems.length === 0" class="insp-empty">
@@ -3851,275 +4424,22 @@ onBeforeUnmount(() => {
       <SkillMarket v-if="showMarket" @close="showMarket=false" @assign="assignEmployee"
         @session="id=>{showMarket=false;selectSession(id)}" @changed="refreshStateAndActivityQuietly" />
     </Teleport>
-    <!-- ── Connections Management Modal (Teleport to body) ────────────── -->
+    <ConnectionsModal
+      :open="showConnectionsModal"
+      :connections="connections"
+      :selected-model="selectedModel"
+      :catalogs="catalogs"
+      @close="showConnectionsModal = false"
+      @select-connection="handleSelectConnectionFromModal"
+      @browse-catalog="loadCatalog"
+      @retry-catalog="handleRetryCatalog"
+      @connection-saved="handleConnectionSaved"
+      @groups-changed="refreshStateAndActivityQuietly"
+      @toast="pushToast"
+    />
+
+    <!-- App-Wide Surviving Toast Host -->
     <Teleport to="body">
-      <Transition name="modal-fade">
-        <div
-          v-if="showConnectionsModal"
-          class="modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="conn-modal-title"
-          @click.self="showConnectionsModal = false"
-        >
-          <div class="modal-card connections-modal">
-            <div class="modal-head">
-              <h2 id="conn-modal-title" class="modal-title">模型与代理连接</h2>
-              <button
-                type="button"
-                class="icon-btn interactive"
-                aria-label="关闭连接管理"
-                @click="showConnectionsModal = false"
-              >
-                <X :size="18" aria-hidden="true" />
-              </button>
-            </div>
-
-            <div class="modal-body">
-              <!-- Configured API Connections vs Local CLI Discovery -->
-              <div class="conn-section-label">API 连接</div>
-              <div v-if="apiConnections.length === 0" class="conn-empty">
-                未添加 API 连接
-              </div>
-              <div v-else class="conn-list">
-                <div
-                  v-for="c in apiConnections"
-                  :key="c.id"
-                  class="conn-card"
-                  :class="{ 'conn-card--selected': selectedModel?.connectionId === c.id }"
-                >
-                  <ConnectionQuota :connection-id="c.id" />
-                  <div class="conn-card-main">
-                    <div class="conn-card-top">
-                      <span class="conn-avail-dot" :data-ok="c.available"></span>
-                      <span class="conn-card-label">{{ c.label }}</span>
-                      <span v-if="c.billing" class="meta-tag">{{ c.billing }}</span>
-                    </div>
-                    <div class="conn-card-detail">
-                      <span v-if="c.model" class="mono">{{ c.model }}</span>
-                      <span v-if="c.detail">{{ c.detail }}</span>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    class="btn btn-secondary interactive"
-                    @click="
-                      showConnectionsModal = false;
-                      openModelPicker(c.id);
-                    "
-                  >
-                    选用
-                  </button>
-                </div>
-              </div>
-
-              <div v-if="cliConnections.length > 0" class="conn-section-label">本机 CLI 检测</div>
-              <div v-if="cliConnections.length > 0" class="conn-list">
-                <div
-                  v-for="c in cliConnections"
-                  :key="c.id"
-                  class="conn-card"
-                  :class="{ 'conn-card--selected': selectedModel?.connectionId === c.id }"
-                >
-                  <ConnectionQuota :connection-id="c.id" />
-                  <div class="conn-card-main">
-                    <div class="conn-card-top">
-                      <span class="conn-avail-dot" :data-ok="c.available"></span>
-                      <span class="conn-card-label">{{ c.label }}</span>
-                      <span class="meta-tag">
-                        {{ c.available ? '已检测到命令' : '未检测到命令' }}
-                      </span>
-                      <span v-if="c.billing" class="meta-tag">{{ c.billing }}</span>
-                    </div>
-                    <div class="conn-card-detail">
-                      <span v-if="c.model" class="mono">{{ c.model }}</span>
-                      <span v-if="c.detail">{{ c.detail }}</span>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    class="btn btn-secondary interactive"
-                    @click="
-                      showConnectionsModal = false;
-                      openModelPicker(c.id);
-                    "
-                  >
-                    选用
-                  </button>
-                </div>
-              </div>
-
-              <!-- Add New Connection Form -->
-              <div class="conn-add-block">
-                <div class="conn-tabs" role="tablist">
-                  <button
-                    type="button"
-                    role="tab"
-                    :aria-selected="connFormTab === 'runner'"
-                    class="seg-btn interactive"
-                    :class="{ 'seg-btn--active': connFormTab === 'runner' }"
-                    @click="connFormTab = 'runner'"
-                  >
-                    本机 CLI (Codex / Claude / Antigravity)
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    :aria-selected="connFormTab === 'api'"
-                    class="seg-btn interactive"
-                    :class="{ 'seg-btn--active': connFormTab === 'api' }"
-                    @click="connFormTab = 'api'"
-                  >
-                    OpenAI 兼容 API
-                  </button>
-                </div>
-
-                <form class="conn-form" @submit.prevent="submitNewConnection">
-                  <template v-if="connFormTab === 'runner'">
-                    <div class="form-row-grid">
-                      <div>
-                        <label class="field-label" for="runner-kind">CLI 类型</label>
-                        <select
-                          id="runner-kind"
-                          :value="runnerForm.kind"
-                          class="field-select"
-                          @change="
-                            handleRunnerKindChange(
-                              ($event.target as HTMLSelectElement).value as OfficialRunnerKind,
-                            )
-                          "
-                        >
-                          <option value="" disabled>选择运行器</option>
-                          <option value="codex">Codex</option>
-                          <option value="claude">Claude Code</option>
-                          <option value="antigravity">Google Antigravity</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label class="field-label" for="runner-label">名称</label>
-                        <input
-                          id="runner-label"
-                          v-model="runnerForm.label"
-                          type="text"
-                          class="field-input"
-                          placeholder=""
-                        />
-                      </div>
-                    </div>
-                    <div>
-                      <label class="field-label" for="runner-model">指定模型（可选）</label>
-                      <input
-                        id="runner-model"
-                        v-model="runnerForm.model"
-                        type="text"
-                        class="field-input mono"
-                        placeholder=""
-                      />
-                    </div>
-                    <div v-if="runnerForm.kind==='codex'||runnerForm.kind==='claude'">
-                      <button type="button" class="btn btn-secondary interactive" @click="pickAccountProfile">选择账户配置目录</button>
-                      <span v-if="runnerForm.profileDir" class="field-label">{{runnerForm.profileDir}}</span>
-                    </div>
-                  </template>
-
-                  <template v-else>
-                    <div>
-                      <label for="api-protocol" class="field-label">协议</label>
-                      <select id="api-protocol" v-model="apiForm.kind" class="field-select">
-                        <option value="" disabled>选择 API 协议</option>
-                        <option value="openai-compatible">Chat Completions</option>
-                        <option value="openai-responses">Responses</option>
-                      </select>
-                    </div>
-                    <div class="form-row-grid">
-                      <div>
-                        <label class="field-label" for="api-label">名称</label>
-                        <input
-                          id="api-label"
-                          v-model="apiForm.label"
-                          type="text"
-                          class="field-input"
-                          placeholder=""
-                        />
-                      </div>
-                      <div>
-                        <label class="field-label" for="api-model">模型 ID</label>
-                        <input
-                          id="api-model"
-                          v-model="apiForm.model"
-                          type="text"
-                          class="field-input mono"
-                          placeholder=""
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label class="field-label" for="api-base">Base URL</label>
-                      <input
-                        id="api-base"
-                        v-model="apiForm.baseUrl"
-                        type="url"
-                        class="field-input mono"
-                        placeholder=""
-                      />
-                    </div>
-
-                    <div class="form-row-grid">
-                      <div>
-                        <label class="field-label" for="api-auth-mode">凭据方式</label>
-                        <select
-                          id="api-auth-mode"
-                          v-model="apiForm.authMode"
-                          class="field-select"
-                        >
-                          <option value="apiKey">API Key</option>
-                          <option value="envName">环境变量</option>
-                        </select>
-                      </div>
-                      <div v-if="apiForm.authMode === 'apiKey'">
-                        <label class="field-label" for="api-key">API Key</label>
-                        <input
-                          id="api-key"
-                          v-model="apiForm.apiKey"
-                          type="password"
-                          autocomplete="off"
-                          class="field-input mono"
-                          placeholder=""
-                        />
-                      </div>
-                      <div v-else>
-                        <label class="field-label" for="api-env">环境变量名</label>
-                        <input
-                          id="api-env"
-                          v-model="apiForm.envName"
-                          type="text"
-                          class="field-input mono"
-                          placeholder=""
-                        />
-                      </div>
-                    </div>
-                  </template>
-
-                  <div v-if="connFormError" class="conn-error">{{ connFormError }}</div>
-
-                  <div class="conn-submit-row">
-                    <button
-                      type="submit"
-                      class="btn btn-primary interactive"
-                      :disabled="connSubmitting"
-                    >
-                      {{ connSubmitting ? '保存中…' : '保存连接' }}
-                    </button>
-                  </div>
-                </form>
-              </div>
-            </div>
-          </div>
-        </div>
-      </Transition>
-
-      <!-- App-Wide Surviving Toast Host -->
       <div class="toast-host" aria-live="polite">
         <TransitionGroup name="toast-anim">
           <div
@@ -6260,6 +6580,257 @@ onBeforeUnmount(() => {
   gap: 6px;
 }
 
+.topbar-team-back {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.intent-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--bg-subtle);
+}
+
+.intent-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  transition:
+    color var(--dur-1) var(--ease-out),
+    background-color var(--dur-1) var(--ease-out);
+}
+
+.intent-btn--active {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shift-shadow-btn);
+}
+
+.composer-goal-row {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.composer-goal-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.composer-goal-field--wide {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.composer-goal-field--turns {
+  width: 156px;
+  flex-shrink: 0;
+}
+
+.composer-goal-label {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.composer-goal-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 12.5px;
+}
+
+.composer-goal-input:focus {
+  border-color: var(--key);
+}
+
+.model-chip-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-chip-account {
+  color: var(--faint);
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+.insp-goal-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.insp-goal-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.insp-goal-text {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.insp-goal-sub {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.insp-goal-evidence {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.route-trace-card {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.route-trace-head {
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: left;
+}
+
+.route-trace-icon {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.route-trace-group {
+  font-weight: 500;
+  color: var(--ink);
+  flex-shrink: 0;
+}
+
+.route-trace-chain {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.route-trace-model {
+  font-size: 11.5px;
+  color: var(--faint);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.route-trace-pill {
+  height: 19px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+
+.route-trace-body {
+  padding: 8px 10px 9px;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.route-attempt-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.route-attempt-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+}
+
+.route-attempt-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.route-attempt-idx {
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.route-attempt-conn {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.route-attempt-model {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.route-attempt-dur {
+  font-size: 11px;
+  color: var(--faint);
+  margin-left: auto;
+}
+
+.route-attempt-err {
+  padding-left: 22px;
+  font-size: 11.5px;
+  color: var(--fail);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .external-bar-actions {
   display: inline-flex;
   align-items: center;
@@ -6267,146 +6838,7 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
-/* ── Connections Modal & App Toast Host ─────────────────────────────────── */
-
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  background: var(--backdrop);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  z-index: 100;
-}
-
-.connections-modal {
-  width: 100%;
-  max-width: 580px;
-  max-height: 86vh;
-  border-radius: var(--radius-xl);
-  background: var(--surface);
-  border: 1px solid var(--line-strong);
-  box-shadow: var(--shadow-float);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.modal-head {
-  padding: 14px 18px;
-  border-bottom: 1px solid var(--line);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.modal-title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 500;
-}
-
-.modal-body {
-  padding: 16px 18px 20px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.conn-section-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
-}
-
-.conn-empty {
-  font-size: 13px;
-  color: var(--faint);
-}
-
-.conn-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.conn-card {
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--line);
-  background: var(--bg);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.conn-card-main {order:-1;flex:1 1 170px;min-width:0}
-
-.conn-card--selected {
-  border-color: var(--accent);
-}
-
-.conn-card-top {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.conn-card-label {
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.conn-card-detail {
-  margin-top: 3px;
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  font-size: 12px;
-  color: var(--faint);
-}
-
-.conn-add-block {
-  margin-top: 6px;
-  padding-top: 14px;
-  border-top: 1px solid var(--line);
-}
-
-.conn-tabs {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px;
-  padding: 3px;
-  border-radius: var(--radius-md);
-  background: var(--surface-2);
-  margin-bottom: 14px;
-}
-
-.conn-form {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.form-row-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-}
-
-.conn-error {
-  font-size: 12.5px;
-  color: var(--fail);
-}
-
-.conn-submit-row {
-  display: flex;
-  justify-content: flex-end;
-}
+/* ── App Toast Host ─────────────────────────────────────────────────────── */
 
 .toast-host {
   position: fixed;

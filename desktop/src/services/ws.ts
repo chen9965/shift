@@ -100,8 +100,19 @@ export class SessionEventStream {
       }
       try {
         const parsed = JSON.parse(messageEvent.data) as ShiftEvent;
-        if (parsed && typeof parsed.seq === 'number' && typeof parsed.kind === 'string') {
-          this.enqueueEvent(parsed);
+        if (parsed && typeof parsed.kind === 'string') {
+          if (typeof parsed.seq === 'number') {
+            this.enqueueEvent(parsed);
+          } else if (parsed.kind === 'goal.changed') {
+            this.enqueueEvent({
+              seq: -1,
+              sessionId: parsed.sessionId ?? '',
+              turnId: parsed.turnId ?? null,
+              kind: 'goal.changed',
+              at: typeof parsed.at === 'number' ? parsed.at : Date.now(),
+              data: (parsed.data as Record<string, unknown>) ?? {},
+            });
+          }
         }
       } catch {
         // Ignore malformed frame
