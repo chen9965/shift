@@ -52,6 +52,8 @@ async function codexTurn(io: Lines, ctx: Context, p: Profile, cwd: string, promp
   void complete.catch(() => {});
   rpc.request = async (m, a) => {
     if (m === 'item/tool/call') {
+      if (a.threadId !== rootThread && ['delegate_tasks', 'collect_results', 'read_handoff', 'read_task_input', 'model_info'].includes(a.tool))
+        return { contentItems:[{ type:'inputText', text:'此工具只属于发起这项工作的会话。' }], success:false };
       const work = runTool(ctx, a.tool, a.arguments, a.callId);
       ctx.pendingTools.add(work);
       const out = await work.finally(() => ctx.pendingTools.delete(work));

@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { realpath } from 'node:fs/promises';
-import path from 'node:path';
+import { executionDirectory } from './work-session.js';
 import { Store } from './store.js';
 import { Connections, executable, type Runner } from './connections.js';
 import { dispatch } from './dispatch.js';
 import { Goals, GoalOutput, goalAction, type TurnOptions } from './goals.js';
-import { readHandoff, type HandoffFile } from './artifacts.js';
+import { readHandoff, readTaskInput, type HandoffFile } from './artifacts.js';
 import type { SkillMarket } from './market.js';
 import { fail, reason, type ModelSelection, type Status } from './protocol.js';
 import type { Context } from './tools.js';
@@ -30,7 +29,8 @@ interface Redirect {
 }
 export class Engine {
   readonly goals: Goals;
-  delegation?: (session: Context['session'], turnId: string, signal: AbortSignal) => Context['delegateTasks'];
+  teamTools?: (session: Context['session'], turnId: string, signal: AbortSignal) => Pick<Context, 'delegateTasks' | 'collectResults' | 'fileDelivery'>;
+  stopDelegated?: (sessionId: string, turnId: string) => void;
   private live = new Map<string, Live>();
   private redirects = new Map<string, Redirect>();
   private closing = false;
@@ -101,6 +101,7 @@ export class Engine {
     };
     this.redirects.set(id, next);
     current.redirecting = true;
+    this.stopDelegated?.(id, current.turnId);
     current.controller.abort();
     this.clearDecisions(id, current);
     try {
@@ -137,7 +138,7 @@ export class Engine {
       turnId,
       signal,
       pendingTools: new Set(),
-      delegateTasks: this.delegation?.(session, turnId, signal),
+      ...this.teamTools?.(session, turnId, signal),
       emit: (kind, data) => {
         signal.throwIfAborted();
         if (output && typeof data.text === 'string' && (kind === 'assistant.delta' || kind === 'assistant.message')) {
@@ -162,16 +163,17 @@ export class Engine {
     };
     let state: Status = 'completed', detail = '';
     try {
-      if (
-        session.executionPath &&
-        path.relative(session.executionPath, await realpath(session.executionPath)) !== ''
-      )
-        throw new Error('工作目录指向已发生变化，请重新选择。');
+      await executionDirectory(this.store, session);
+      signal.throwIfAborted();
       const configured = this.connections.get(session.connectionId);
       const p = { ...configured, model: session.model ?? configured.model };
-      const events = this.store.modelContext(id);
+      const start = this.store.turnStart(id, turnId);
+      if (start === null) throw new Error('找不到本轮用户消息。');
+      const events = this.store.modelContext(id, start + 1);
       const receipt = this.store.db.prepare("SELECT data FROM events WHERE sessionId=? AND kind='team.inputs' LIMIT 1").get(id);
-      const inputs = receipt ? JSON.parse(String(receipt.data)).files : null;
+      const handoff = receipt ? JSON.parse(String(receipt.data)) : null;
+      const inputs = handoff?.files;
+      if (handoff?.brief) ctx.readTaskInput = (taskId, offset) => readTaskInput(this.store, handoff.brief, taskId, offset);
       if (Array.isArray(inputs) && inputs.length) ctx.readHandoff = (seq, offset) => {
         const file = inputs.find((entry: HandoffFile) => entry.seq === seq);
         if (!file) fail(404,'handoff_missing','未向此任务交接该文件。');
@@ -265,6 +267,7 @@ export class Engine {
     const l = this.live.get(id);
     if (!l) return { cancelled: this.goals.pauseScheduled(id) || !!next };
     l.redirecting = false;
+    if (!this.closing) this.stopDelegated?.(id, l.turnId);
     l.controller.abort();
     this.clearDecisions(id, l);
     return { cancelled: true };

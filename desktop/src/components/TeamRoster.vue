@@ -11,7 +11,8 @@ function activity(task: TeamTask) {
   const info = props.run.attention?.[task.id];
   if (info?.approval) return '等待你批准';
   if (info?.tool) return info.tool;
-  if (task.status === 'queued' && task.dependsOn.some(id => props.run.tasks.find(t => t.id === id)?.status !== 'completed')) return '等待前置交付';
+  if (task.status === 'queued' && task.dependsOn.some(id => props.run.tasks.find(t => t.id === id)?.status !== 'completed'))
+    return props.run.status === 'failed' ? '前置任务未交付' : '等待前置交付';
   return states[task.status];
 }
 </script>

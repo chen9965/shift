@@ -52,6 +52,7 @@ export async function sdkTurn(
       }),
     ]),
   );
+  let delivered: ReturnType<NonNullable<Context['fileDelivery']>>;
   let lastModel = '',
     stepText = '',
     steps = 0,
@@ -66,7 +67,11 @@ export async function sdkTurn(
       system: instructions(ctx, skill),
       messages: history(events) as ModelMessage[],
       tools,
-      stopWhen: isStepCount(32),
+      stopWhen: [isStepCount(32), ({ steps }) => {
+        const calls = steps.at(-1)?.toolCalls;
+        delivered = calls?.length === 1 && calls[0]?.toolName === 'delegate_tasks' ? ctx.fileDelivery?.() : undefined;
+        return !!delivered;
+      }],
       abortSignal: ctx.signal,
       maxRetries: 0,
       onError: () => {},
@@ -109,6 +114,11 @@ export async function sdkTurn(
           });
       }
       if (part.type === 'finish') {
+        if (part.finishReason === 'tool-calls' && delivered) {
+          ctx.emit('assistant.message', delivered);
+          finished = true;
+          continue;
+        }
         if (part.finishReason !== 'stop')
           throw new Error(steps >= 32 ? '单轮已达到 32 次模型调用。' : '模型输出停止：' + part.finishReason);
         if (!stepText.trim()) throw new Error('模型返回了空结果。');

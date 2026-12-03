@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
+import { EventEmitter, once } from 'node:events';
 import path from 'node:path';
 import type { TeamModel, TeamRun, TeamSummary, TeamTask, Attempt, JobStatus, Worker } from '../shared/team.js';
 import { fail, reason, type Event } from './protocol.js';
-import type { Context } from './tools.js';
+import type { Context, TeamResultQuery } from './tools.js';
 import type { Engine } from './engine.js';
 import { canIsolate } from './git.js';
-import { openWorkSession } from './work-session.js';
+import { executionDirectory, openWorkSession, sessionFiles } from './work-session.js';
 import { readHandoff, type HandoffFile } from './artifacts.js';
 import { pathsOverlap } from './workspace-access.js';
 import {
@@ -32,6 +33,14 @@ interface Job {
 
 const terminal = new Set<JobStatus>(['completed', 'failed', 'interrupted', 'cancelled']);
 const signature = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+function deliveryVersion(run: TeamRun) {
+  return signature(run.tasks.map(t => [t.id, t.status, t.attempts.at(-1)?.sessionId]));
+}
+function workerOutcome(run: TeamRun) {
+  const completed = new Set(run.tasks.filter(t => t.status === 'completed').map(t => t.id));
+  if (run.tasks.some(t => t.status === 'running' || (t.status === 'queued' && t.dependsOn.every(id => completed.has(id))))) return null;
+  return completed.size === run.tasks.length ? 'completed' : 'failed';
+}
 function attemptFor(run: TeamRun, taskId: string | null) {
   return (taskId === null ? run.planning : run.tasks.find((t) => t.id === taskId)?.attempts)?.at(-1);
 }
@@ -40,6 +49,7 @@ export class Teams {
   private jobs = new Map<string, Job>();
   private launching = new Set<Promise<void>>();
   private notified = new Set<string>();
+  private deliveries = new EventEmitter();
   private tick: NodeJS.Immediate | null = null;
   private closing = false;
   private get store() {
@@ -52,13 +62,30 @@ export class Teams {
   ) {
     this.recover();
     this.store.listeners.add(this.onEvent);
-    engine.delegation = (session, turnId, signal) => this.delegation(session, turnId, signal);
+    engine.teamTools = (session, turnId, signal) => {
+      const job = this.jobs.get(session.id);
+      const coordinator = job?.taskId === null && this.get(job.runId).automatic;
+      const canCollect = coordinator || (!session.teamId && !job);
+      return {
+        delegateTasks: this.delegation(session, turnId, signal),
+        collectResults: canCollect ? query => this.collect(session.id, query, signal) : undefined,
+        fileDelivery: coordinator ? () => this.fileDelivery(job.runId) : undefined,
+      };
+    };
+    engine.stopDelegated = (sessionId, turnId) => {
+      const owned = this.store.db.prepare("SELECT 1 FROM team_runs WHERE id=? AND json_extract(data,'$.parentSessionId')=? AND json_extract(data,'$.status') IN ('running','planning','paused')").get(turnId, sessionId);
+      if (owned) this.act(turnId, { action:'stop', requestId:randomUUID() });
+    };
   }
 
   get(id: string): TeamRun {
     const row = this.store.db.prepare('SELECT data FROM team_runs WHERE id=?').get(id);
     if (!row) fail(404, 'team_missing', '找不到并行任务。');
     return JSON.parse(String(row.data));
+  }
+  private reportedModel(sessionId: string, turnId: string) {
+    const row = this.store.db.prepare("SELECT json_extract(data,'$.model') AS model FROM events WHERE sessionId=? AND turnId=? AND kind='model' AND json_type(data,'$.model')='text' ORDER BY seq DESC LIMIT 1").get(sessionId, turnId);
+    return typeof row?.model === 'string' ? row.model.slice(0,256) : null;
   }
   details(id: string) {
     const run = this.get(id);
@@ -67,8 +94,8 @@ export class Teams {
       for (const a of task.attempts) {
         this.restoreArtifacts(a);
         if (a.turnId && !a.reportedModel) {
-          const reported=this.store.db.prepare("SELECT json_extract(data,'$.model') AS model FROM events WHERE sessionId=? AND turnId=? AND kind='model' AND json_type(data,'$.model')='text' ORDER BY seq DESC LIMIT 1").get(a.sessionId,a.turnId);
-          if (typeof reported?.model === 'string') a.reportedModel=reported.model.slice(0,256);
+          const reported = this.reportedModel(a.sessionId, a.turnId);
+          if (reported) a.reportedModel = reported;
         }
       }
       const live = task.attempts.at(-1);
@@ -151,19 +178,26 @@ export class Teams {
     run.updatedAt = Date.now();
     this.store.atomic(() => {
       if (run.parentSessionId && ['completed','failed','cancelled'].includes(run.status) && !this.hasLive(run.id)) {
-        const receipt = signature([run.status, run.planning.at(-1)?.sessionId,
+        const planner = run.planning.at(-1);
+        const receipt = signature([run.status, planner?.sessionId,
           ...run.tasks.map(t => [t.status, t.attempts.at(-1)?.sessionId])]);
         if (receipt !== run.parentReceipt) {
-          const delivered = run.tasks.filter(t => t.status === 'completed');
-          const consumed = new Set(delivered.flatMap(t => t.dependsOn));
-          const results = delivered.filter(t => !consumed.has(t.id)).map(t => {
-            const a = t.attempts.at(-1)!;
-            return { title: t.title || run.workers.find(w => w.id === t.workerId)?.name || t.instruction.slice(0, 80), text: a.result };
-          });
-          const budget = Math.floor(20000 / Math.max(results.length, 1));
-          const text = results.filter(r => r.text).map(r => '### ' + r.title + '\n\n' + (r.text.length > budget ? r.text.slice(0,budget) + '\n…' : r.text)).join('\n\n');
-          const state = run.status === 'failed' ? '并行工作需要处理。' : run.status === 'cancelled' ? '并行工作已停止。' : '并行工作已完成。';
-          this.store.event(run.parentSessionId, run.id, 'assistant.message', { text: [state, text].filter(Boolean).join('\n\n'), teamRunId: run.id });
+          if (run.dispatched && !run.automatic) {
+            this.store.event(run.parentSessionId, run.id, 'team.finished', { runId:run.id, status:run.status });
+          } else if (planner?.status === 'completed' && planner.result && run.plannerDelivery === deliveryVersion(run)) {
+            this.store.event(run.parentSessionId, run.id, 'assistant.message', { text: planner.result, teamRunId: run.id, ...(planner.deliverySessionId ? { deliverySessionId:planner.deliverySessionId } : {}) });
+          } else {
+            const delivered = run.tasks.filter(t => t.status === 'completed');
+            const consumed = new Set(delivered.flatMap(t => t.dependsOn));
+            const results = delivered.filter(t => !consumed.has(t.id)).map(t => {
+              const a = t.attempts.at(-1)!;
+              return { title: t.title || run.workers.find(w => w.id === t.workerId)?.name || t.instruction.slice(0, 80), text: a.result };
+            });
+            const budget = Math.floor(20000 / Math.max(results.length, 1));
+            const text = results.filter(r => r.text).map(r => '### ' + r.title + '\n\n' + (r.text.length > budget ? r.text.slice(0,budget) + '\n…' : r.text)).join('\n\n');
+            const state = (run.tasks.length === 1 ? '工作' : '并行工作') + (run.status === 'failed' ? '需要处理。' : run.status === 'cancelled' ? '已停止。' : '已完成。');
+            this.store.event(run.parentSessionId, run.id, 'assistant.message', { text: [state, planner?.error, text].filter(Boolean).join('\n\n'), teamRunId: run.id });
+          }
           run.parentReceipt = receipt;
         }
       }
@@ -178,39 +212,111 @@ export class Teams {
       this.tick = null;
       const changed = [...this.notified];
       this.notified.clear();
-      for (const id of changed) this.notify(id);
+      for (const id of changed) {
+        this.notify(id);
+        this.deliveries.emit(id);
+      }
       this.schedule();
     });
+  }
+
+  private fileDelivery(runId: string) {
+    const run = this.get(runId);
+    if (!run.finalArtifactTaskId || run.status !== 'running' || run.mode === 'isolated' || run.isolatedWrites ||
+        run.plannerDelivery !== deliveryVersion(run) || workerOutcome(run) !== 'completed') return;
+    const attempt = this.task(run, run.finalArtifactTaskId).attempts.at(-1);
+    if (attempt?.artifacts?.length && attempt.result) return { text:attempt.result, deliverySessionId:attempt.sessionId };
+  }
+
+  private async collect(owner: string, query: TeamResultQuery, signal: AbortSignal) {
+    const { runId, taskId, seq, offset = 0 } = query;
+    let run = this.get(runId);
+    const job = this.jobs.get(owner);
+    const coordinator = job?.taskId === null && job.runId === runId && run.automatic;
+    if (!coordinator && run.parentSessionId !== owner) fail(404, 'team_missing', '找不到此会话的并行工作。');
+    if (coordinator && !run.dispatched) fail(409, 'team_state', '请先提交分工。');
+    let status = run.status;
+    signal.throwIfAborted();
+    while (true) {
+      const task = taskId ? this.task(run, taskId) : null;
+      status = run.status;
+      if (task && terminal.has(task.status)) break;
+      if (coordinator) {
+        const outcome = workerOutcome(run);
+        if (outcome || run.status === 'cancelled') {
+          if (run.status === 'running' && outcome) status = outcome;
+          if (!task && run.status !== 'cancelled') {
+            const version = deliveryVersion(run);
+            if (run.plannerDelivery !== version) {
+              run.plannerDelivery = version;
+              this.save(run);
+            }
+          }
+          break;
+        }
+      }
+      if (!['running','planning'].includes(run.status) && !this.hasLive(runId)) break;
+      await once(this.deliveries, runId, { signal });
+      run = this.get(runId);
+    }
+    const length = taskId ? 12000 : Math.min(3000, Math.floor(14000 / Math.max(1, run.tasks.length)));
+    const tasks = taskId ? [this.task(run, taskId)] : run.tasks;
+    if (seq !== undefined) {
+      const attempt = tasks[0]!.attempts.at(-1);
+      if (attempt) this.restoreArtifacts(attempt);
+      const file = attempt?.artifacts?.find(item => item.seq === seq);
+      if (!file || !attempt) fail(404, 'handoff_missing', '此任务没有这份文件回执。');
+      return readHandoff(this.store, { ...file, taskId:tasks[0]!.id, sessionId:attempt.sessionId }, offset);
+    }
+    return {
+      runId, status, dispatched:run.tasks.length,
+      ...(run.planning.at(-1)?.error ? { planningError:run.planning.at(-1)!.error } : {}),
+      tasks:tasks.map(t => {
+        const a = t.attempts.at(-1);
+        if (a) this.restoreArtifacts(a);
+        const files = a?.artifacts ?? [];
+        const result = a?.result ?? '';
+        return { id:t.id, title:t.title, status:t.status, dependsOn:t.dependsOn,
+          model:a?.reportedModel || a?.model, error:a?.error?.slice(0,600),
+          text:result.slice(offset, offset + length), nextOffset:offset + length < result.length ? offset + length : null,
+          files:(taskId ? files : files.slice(0, 6)).map(f => ({ seq:f.seq, path:f.path, bytes:f.bytes })),
+          fileCount:files.length };
+      }),
+    };
   }
 
   private delegation(session: Context['session'], turnId: string, signal: AbortSignal): Context['delegateTasks'] {
     const job = this.jobs.get(session.id);
     if (job) {
       if (job.taskId || !this.get(job.runId).automatic) return;
-      return async input => {
+      return async ({ tasks, finalArtifactTaskId, singleTaskReason }, started) => {
         const run = this.get(job.runId);
-        if (run.dispatched) return { runId:run.id, dispatched:run.tasks.length };
+        if (run.dispatched) return this.collect(session.id, { runId:run.id }, signal);
         if (job.stopped || this.closing || run.status !== 'planning' || !run.planner) fail(409,'team_state','派工已经结束。');
         const model = this.engine.connections.chooseModel(run.planner.connectionId, true) || run.planner.model;
-        const plan = automaticProposal(JSON.stringify(input), model, run.planner.connectionId, run.workers.filter(w => w.employeeId));
+        const plan = automaticProposal(JSON.stringify({ tasks, finalArtifactTaskId, singleTaskReason }), model, run.planner.connectionId, run.workers.filter(w => w.employeeId), true, run.planner.model);
+        run.conversationModel = { requestedModel:run.planner.model, reportedModel:this.reportedModel(session.id, turnId) };
         Object.assign(run, plan, { dispatched:true, status:'running' });
         this.useIndependentWorktrees(run);
         this.save(run);
-        return { runId:run.id, dispatched:run.tasks.length };
+        started(run.id);
+        return this.collect(session.id, { runId:run.id }, signal);
       };
     }
-    if (session.teamId || session.mode === 'plan' || !session.model) return;
-    return async input => {
+    if (session.teamId || !session.model) return;
+    return async ({ background, tasks }, started) => {
       if (this.closing) fail(409,'team_state','当前正在关闭工作区。');
       const message = this.store.db.prepare('SELECT text FROM requests WHERE sessionId=? AND turnId=?').get(session.id,turnId);
       if (typeof message?.text !== 'string') fail(409,'parent_context','找不到发起本次派工的消息。');
       const model = this.engine.connections.chooseModel(session.connectionId, true) || session.model!;
-      const plan = automaticProposal(JSON.stringify(input), model, session.connectionId, this.engine.market.employees()
-        .filter(e => e.skillId).map(e => ({ id:e.id,employeeId:e.id,name:e.name,skillId:e.skillId,model,connectionId:session.connectionId })));
+      const assignments = session.mode === 'plan' ? tasks.map(task => ({ ...task, access:'read' as const })) : tasks;
+      const plan = automaticProposal(JSON.stringify({ tasks:assignments }), model, session.connectionId, this.engine.market.employees()
+        .filter(e => e.skillId).map(e => ({ id:e.id,employeeId:e.id,name:e.name,skillId:e.skillId,model,connectionId:session.connectionId })), false);
       const run = await this.create({ id:turnId,goal:message.text,planner:null,workers:plan.workers,
         tasks:plan.tasks.map(({status,attempts,...task}) => task),workspacePath:session.workspacePath,mode:session.mode },
         async () => { throw new Error('缺少父会话工作目录授权。'); }, session, signal);
-      return { runId:run.id, dispatched:run.tasks.length };
+      started(run.id);
+      return background ? { runId:run.id, dispatched:run.tasks.length, status:run.status } : this.collect(session.id, { runId:run.id }, signal);
     };
   }
 
@@ -259,27 +365,32 @@ export class Teams {
     const workspacePath = parent ? parent.workspacePath : data.workspacePath ? await grant(data.workspacePath) : null;
     if (data.mode === 'isolated' && !workspacePath)
       fail(409, 'git_required', '隔离模式需要选择 Git 工作区。');
+    const parentId = parent?.id ?? randomUUID();
+    const executionPath = parent ? await executionDirectory(this.store, parent) : workspacePath ?? await sessionFiles(this.store, parentId);
     const nativeWriter = automatic && planner ? this.nativeWrites(planner) : !!caller && data.workers.some(w => this.nativeWrites(w));
     const worktreeEligible = !!(nativeWriter && workspacePath && data.mode === 'ask' && await canIsolate(workspacePath));
     return this.store.atomic(() => {
       signal?.throwIfAborted();
       const concurrent = existing();
       if (concurrent) return concurrent;
+      if (parent && this.store.session(parent.id).executionPath !== executionPath)
+        fail(409, 'parent_context', '父会话已更换工作目录。');
       const rootModel = data.planner ?? data.workers[0]!;
       const parentSession = parent ?? this.store.create({
-        id: randomUUID(), title: data.goal.slice(0, 90), status: 'idle', updatedAt: Date.now(), connectionId: rootModel.connectionId, model: rootModel.model,
-        mode: data.mode === 'isolated' ? 'plan' : data.mode, workspacePath, executionPath: workspacePath, baseline: null, applied: null, skillId: null,
+        id: parentId, title: data.goal.slice(0, 90), status: 'idle', updatedAt: Date.now(), connectionId: rootModel.connectionId, model: rootModel.model,
+        mode: data.mode === 'isolated' ? 'plan' : data.mode, workspacePath, executionPath, baseline: null, applied: null, skillId: null,
       });
-      if (!parent) this.store.event(parentSession.id, null, 'session.created', { workspacePath });
+      if (!parent) this.store.event(parentSession.id, null, 'session.created', { workspacePath, executionPath });
       if (parent && !this.store.db.prepare("SELECT 1 FROM events WHERE sessionId=? AND kind='user.message' LIMIT 1").get(parent.id))
         this.store.db.prepare('UPDATE sessions SET title=? WHERE id=?').run(data.goal.slice(0,90), parent.id);
       if (!caller) this.store.event(parentSession.id, data.id, 'user.message', { text: data.goal, teamRunId: data.id });
       const run: TeamRun = {
         ...data,
         parentSessionId: parentSession.id,
-        ...(caller ? { dispatched:true } : {}),
+        ...(caller ? { dispatched:true, conversationModel:{ requestedModel:caller.model, reportedModel:this.reportedModel(caller.id, data.id) } } : {}),
         ...(worktreeEligible ? {worktreeEligible:true} : {}),
         workspacePath,
+        executionPath,
         tasks,
         planning: [],
         revision: 0,
@@ -409,7 +520,7 @@ export class Teams {
         if (t.status !== 'queued' || occupied.has(t.workerId)) continue;
         if (!t.dependsOn.every((id) => this.task(run, id).status === 'completed')) continue;
         const worker = run.workers.find((w) => w.id === t.workerId)!;
-        const nativeWrites = t.access !== 'read' && this.nativeWrites(worker);
+        const nativeWrites = run.mode !== 'plan' && t.access !== 'read' && this.nativeWrites(worker);
         if (
           shared &&
           [...this.jobs.values()].some((j) => j.sharedPath && (nativeWrites || j.nativeWrites) && pathsOverlap(j.sharedPath, shared))
@@ -421,7 +532,8 @@ export class Teams {
         occupied.add(t.workerId);
       }
       if (!this.hasLive(run.id) && !waitingForWorkspace) {
-        run.status = run.tasks.every((t) => t.status === 'completed') ? 'completed' : 'failed';
+        const summaryFailed = run.plannerDelivery === deliveryVersion(run) && run.planning.at(-1)?.status !== 'completed';
+        run.status = !summaryFailed && workerOutcome(run) === 'completed' ? 'completed' : 'failed';
         this.save(run);
       }
     }
@@ -431,7 +543,8 @@ export class Teams {
       run.tasks.every(task => !task.dependsOn.length) && run.tasks.some(task => task.access !== 'read');
   }
   private sharedPath(run: TeamRun) {
-    return run.mode === 'ask' && !run.isolatedWrites ? run.workspacePath : null;
+    if (run.isolatedWrites || (run.mode === 'isolated' && (!run.executionPath || run.executionPath === run.workspacePath))) return null;
+    return run.executionPath ?? run.workspacePath ?? (run.parentSessionId ? path.join(this.store.dir, 'scratch', run.parentSessionId) : null);
   }
   private nativeWrites(model: TeamModel) {
     const kind = this.engine.connections.get(model.connectionId).kind;
@@ -462,7 +575,7 @@ export class Teams {
       taskId: task?.id ?? null,
       sessionId,
       sharedPath: task ? this.sharedPath(run) : null,
-      nativeWrites: !!task && task.access !== 'read' && this.nativeWrites(model),
+      nativeWrites: !!task && run.mode !== 'plan' && task.access !== 'read' && this.nativeWrites(model),
       stopped: false,
     };
     this.jobs.set(sessionId, job);
@@ -477,16 +590,20 @@ export class Teams {
     if (run.workspacePath && path.relative(run.workspacePath, await realpath(run.workspacePath)) !== '')
       throw new Error('工作目录指向已发生变化。');
     const worker = task ? run.workers.find((w) => w.id === task.workerId) : null;
+    const directory = run.executionPath ?? run.workspacePath ?? await sessionFiles(this.store, run.parentSessionId ?? run.id);
+    const parentWorktree = run.mode === 'isolated' && !!run.executionPath && directory !== run.workspacePath;
+    const writeMode = parentWorktree ? 'ask' : run.isolatedWrites ? 'isolated' : run.mode;
     const session = await openWorkSession(
       this.store,
       {
         connectionId: model.connectionId,
         model: model.model,
-        workspacePath: run.workspacePath,
-        mode: task && task.access !== 'read' ? (run.isolatedWrites ? 'isolated' : run.mode) : 'plan',
+        workspacePath: parentWorktree ? directory : run.workspacePath,
+        mode: task && task.access !== 'read' ? writeMode : 'plan',
         skillId: worker?.skillId ?? null,
       },
       job.sessionId,
+      directory,
     );
     if (job.stopped || this.closing) throw new Error('已停止派工。');
     const files: HandoffFile[] = [];
@@ -500,21 +617,27 @@ export class Teams {
       }
     }
     const preview = files.map(({ taskId, seq, path, bytes }) => ({ taskId, seq, path, bytes, preview: undefined as string | undefined }));
-    if (files.length) {
-      this.store.event(session.id, null, 'team.inputs', { files });
-      const kind = this.engine.connections.get(model.connectionId).kind;
-      if (kind === 'claude' || kind === 'antigravity' || kind === 'opencode') {
-        const sample = files.slice(0, 12), limit = Math.floor(6000 / sample.length);
-        for (const [i, file] of sample.entries()) {
-          try {
-            const page = await readHandoff(this.store, file, 0, limit);
-            preview[i]!.preview = page.text + (page.nextOffset === null ? '' : '\n[节选]');
-          } catch (e) { preview[i]!.preview = reason(e); }
-        }
+    const profile = this.engine.connections.get(model.connectionId);
+    const scopedTools = !!profile.baseUrl || profile.kind === 'codex' || profile.kind === 'routing-group';
+    if (files.length && !scopedTools) {
+      const sample = files.slice(0, 12), limit = Math.floor(6000 / sample.length);
+      for (const [i, file] of sample.entries()) {
+        try {
+          const page = await readHandoff(this.store, file, 0, limit);
+          preview[i]!.preview = page.text + (page.nextOffset === null ? '' : '\n[节选]');
+        } catch (e) { preview[i]!.preview = reason(e); }
       }
     }
     if (job.stopped || this.closing) throw new Error('已停止派工。');
-    let prompt = task ? workerPrompt(run, task, preview) : plannerPrompt(run, this.engine.market.available(), run.workers);
+    const work = task ? workerPrompt(run, task, preview, scopedTools) : null;
+    if (files.length || work?.paged) {
+      const parents = (task?.dependsOn ?? []).map(id => {
+        const a = this.task(run, id).attempts.at(-1)!;
+        return { id, sessionId:a.sessionId, turnId:a.turnId };
+      });
+      this.store.event(session.id, null, 'team.inputs', { files, ...(work?.paged ? { brief:{ runId:run.id, parents } } : {}) });
+    }
+    let prompt = work?.text ?? plannerPrompt(run, this.engine.market.available(), run.workers);
     if (!task && run.parentSessionId) {
       const start = this.store.db.prepare("SELECT seq FROM events WHERE sessionId=? AND turnId=? AND kind='user.message' LIMIT 1").get(run.parentSessionId, run.id);
       const context = this.store.modelContext(run.parentSessionId, Number(start?.seq ?? 0))
@@ -581,9 +704,9 @@ export class Teams {
     a.error = error;
     captureReceipt(a, events);
     if (taskId !== null) {
-      if (status === 'completed' && !a.result && run.tasks.some((t) => t.dependsOn.includes(taskId))) {
+      if (status === 'completed' && !a.result) {
         a.status = 'failed';
-        a.error = '本次执行没有返回可交接的文本或文件记录。';
+        a.error = '本次执行没有返回文本或文件回执。';
       }
       this.task(run, taskId).status = a.status;
     } else if (run.status !== 'cancelled' && !run.dispatched) {
@@ -592,9 +715,12 @@ export class Teams {
           if (run.automatic && run.planner) {
             const { connectionId, model } = run.planner;
             const selection = this.engine.connections.chooseModel(connectionId, true) || model;
-            const plan = automaticProposal(a.result, selection, connectionId, run.workers.filter(w => w.employeeId));
+            const plan = automaticProposal(a.result, selection, connectionId, run.workers.filter(w => w.employeeId), true, model);
+            run.conversationModel = { requestedModel:model, reportedModel:a.reportedModel ?? null };
             run.tasks = plan.tasks;
             run.workers = plan.workers;
+            run.finalArtifactTaskId = plan.finalArtifactTaskId;
+            run.singleTaskReason = plan.singleTaskReason;
             this.useIndependentWorktrees(run);
             run.status = 'running';
           } else {
@@ -612,6 +738,10 @@ export class Teams {
   private onEvent = (event: Event) => {
     if (['status','approval.request','approval.resolved','tool.start','tool.result'].includes(event.kind) && this.jobs.has(event.sessionId))
       this.notify(this.jobs.get(event.sessionId)!.runId);
+    if (event.kind === 'status' && event.turnId && terminal.has(event.data.status as JobStatus)) {
+      const parent = this.store.db.prepare("SELECT 1 FROM team_runs WHERE id=? AND json_extract(data,'$.parentSessionId')=?").get(event.turnId, event.sessionId);
+      if (parent) this.notify(event.turnId);
+    }
   };
   private recover() {
     // Restore receipts from the original request. Starting another model call always requires a user action.
@@ -652,7 +782,8 @@ export class Teams {
     }
   }
   prepareClose() {
-    this.engine.delegation=undefined;
+    this.engine.teamTools = undefined;
+    this.engine.stopDelegated = undefined;
     this.closing = true;
     if (this.tick) clearImmediate(this.tick);
     this.store.listeners.delete(this.onEvent);

@@ -4,6 +4,7 @@ import {
   Check,
   ChevronRight,
   Compass,
+  Folder,
   FolderOpen,
   GitBranch,
   Network,
@@ -38,6 +39,7 @@ const emit = defineEmits<{
   'toggle-intent': [intent: Exclude<MessageIntent, 'normal'>];
   'start-parallel': [];
   'pick-workspace': [];
+  'open-files': [];
   'toggle-isolated': [];
   'select-skill': [skillId: string | null];
   'open-market': [];
@@ -301,6 +303,12 @@ watch(
             {{ getPathBasename(workspacePath) }}
           </span>
         </span>
+      </button>
+
+      <button v-if="isContinuingSession && !workspacePath" type="button" role="menuitem"
+        class="plus-item interactive" @click="emit('open-files')">
+        <Folder :size="15" class="plus-item-icon" aria-hidden="true" />
+        <span class="plus-item-title">打开会话文件夹</span>
       </button>
 
       <button

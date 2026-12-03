@@ -1072,6 +1072,15 @@ function reduceEventsIntoState(
         break;
       }
 
+      case 'team.started': {
+        const idx = toolEntryIndexById.get(ev.data.id);
+        if (idx !== undefined) {
+          const entry = targetEntries[idx];
+          if (entry?.type === 'tool') targetEntries[idx] = { ...entry, teamRunId:ev.data.runId };
+        }
+        break;
+      }
+
       case 'tool.result': {
         const toolId = ev.data?.id || `tool-${ev.seq}`;
         const existingIdx = toolEntryIndexById.get(toolId);
@@ -1908,6 +1917,18 @@ function startNewDraft(options?: { workspacePath?: string | null; skillId?: stri
 }
 
 // ── User Actions (Composer, Pickers, Approvals, Diff, Connections, Import) ──
+
+async function openSessionFiles(): Promise<void> {
+  closePlus(true);
+  const id = activeSession.value?.id;
+  if (!id) return;
+  try {
+    const { path } = await requestApi<{path:string}>('/api/sessions/' + encodeURIComponent(id) + '/files-directory');
+    if (!await window.shiftDesktop?.revealInFolder(path)) pushToast('无法打开会话文件夹。', 'fail');
+  } catch (error) {
+    pushToast(error instanceof Error ? error.message : '无法打开会话文件夹。', 'fail');
+  }
+}
 
 async function handlePickOrAttachWorkspace(): Promise<void> {
   activePopup.value = null;
@@ -3514,8 +3535,8 @@ onBeforeUnmount(() => {
                   </article>
 
                   <!-- Tool Execution Row -->
-                  <TeamThread v-else-if="entry.type==='tool' && entry.name==='delegate_tasks' && entry.ok && delegatedRun(entry.output)"
-                    :id="delegatedRun(entry.output)" :revision="(teamRevisions[delegatedRun(entry.output)] || 0) + teamReconnect" @open="openTeamGoalFromSidebar"
+                  <TeamThread v-else-if="entry.type==='tool' && entry.name==='delegate_tasks' && (entry.teamRunId || (entry.ok && delegatedRun(entry.output)))"
+                    :id="entry.teamRunId || delegatedRun(entry.output)" :revision="(teamRevisions[entry.teamRunId || delegatedRun(entry.output)] || 0) + teamReconnect" @open="openTeamGoalFromSidebar"
                     @session="id=>selectSession(id)" @preview="target=>previewTarget=target" />
                   <div v-else-if="entry.type === 'tool'" class="tool-trace-card">
                     <div class="tool-trace-row">
@@ -3850,7 +3871,7 @@ onBeforeUnmount(() => {
                   </button>
                   <ComposerPlusMenu :open="activePopup==='plus'" :anchor-el="plusTriggerRef" :is-continuing-session="isContinuingSession"
                     :intent="draftIntent" :mode="effectiveMode" :workspace-path="effectiveWorkspacePath" :skills="skills" :selected-skill-id="effectiveSkill?.id ?? null"
-                    @close="closePlus" @toggle-intent="setIntent" @pick-workspace="handlePickOrAttachWorkspace" @start-parallel="startParallelFromComposer"
+                    @close="closePlus" @toggle-intent="setIntent" @pick-workspace="handlePickOrAttachWorkspace" @open-files="openSessionFiles" @start-parallel="startParallelFromComposer"
                     @toggle-isolated="draftMode=draftMode==='isolated'?'ask':'isolated'; closePlus(true)"
                     @select-skill="id=>{ draftSkillId=id; closePlus(true) }" @open-market="openMarket" />
                 </div>

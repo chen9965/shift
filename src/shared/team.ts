@@ -47,6 +47,7 @@ export interface Attempt extends TeamModel {
   error: string | null;
   result: string;
   reportedModel?: string;
+  deliverySessionId?: string;
   reportedUsd?: number;
   usage: { inputTokens: number | null; outputTokens: number | null; source: string } | null;
 }
@@ -60,7 +61,12 @@ export interface TeamRun {
   automatic?: boolean;
   parentSessionId?: string;
   parentReceipt?: string;
+  plannerDelivery?: string;
+  finalArtifactTaskId?: string;
+  singleTaskReason?: string;
+  conversationModel?: { requestedModel: string | null; reportedModel: string | null };
   dispatched?: boolean;
+  executionPath?: string;
   worktreeEligible?: boolean;
   isolatedWrites?: boolean;
   execution?: { peak: number; total: number; reported: number; input: number | null; output: number | null; usd: number; priced: number };

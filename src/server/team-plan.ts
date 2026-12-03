@@ -21,11 +21,11 @@ const assignments = z
   .max(64);
 export const parallelWork = z.object({ tasks: z.array(assignments.element.omit({ workerId: true }).extend({
   employeeId: z.uuid().optional(),
-})).min(1).max(64) }).strict();
+})).min(1).max(64), finalArtifactTaskId: key.optional(), singleTaskReason: z.string().trim().min(1).max(500).optional() }).strict();
 export const createTeam = z
   .object({
     id: z.uuid(),
-    goal: z.string().trim().min(1).max(24000),
+    goal: z.string().trim().min(1).max(120000),
     planner: selected.nullable(),
     workers: z
       .array(
@@ -37,7 +37,7 @@ export const createTeam = z
         }),
       )
       .min(1)
-      .max(32),
+      .max(64),
     workspacePath: z.string().max(4096).nullable(),
     mode,
     tasks: assignments.optional(),
@@ -102,23 +102,28 @@ export function readProposal(text: string, workers: Worker[]) {
   return validatePlan(parsed.data.tasks, workers);
 }
 
-export function automaticProposal(text: string, model: string, connectionId: string, employees: Worker[] = []) {
+export function automaticProposal(text: string, model: string, connectionId: string, employees: Worker[] = [], requireParallel = true, coordinatorModel?: string) {
   const parsed = parallelWork.safeParse(proposal(text));
   if (!parsed.success) fail(422, 'plan_format', '无法读取分工。打开规划会话可查看原文。');
   const workers = new Map<string, Worker>();
+  const singleTaskReason = requireParallel && parsed.data.tasks.length === 1 ? parsed.data.singleTaskReason : undefined;
+  const workerModel = singleTaskReason && coordinatorModel ? coordinatorModel : model;
   const items = parsed.data.tasks.map(({ employeeId, ...task }, index) => {
     const employee = employeeId ? employees.find(w => w.employeeId === employeeId) : undefined;
     if (employeeId && !employee) fail(422, 'unknown_employee', '分工引用了当前团队中不可用的员工。');
-    const worker = employee ?? { id: task.id, name: '', skillId: null, model, connectionId };
+    const worker = employee ?? { id: task.id, name: '', skillId: null, model: workerModel, connectionId };
     const workerId = employee ? 'e-' + employee.employeeId : 't-' + (index + 1);
     workers.set(workerId, { ...worker, id: workerId });
     return { ...task, workerId };
   });
   const roster = [...workers.values()];
   const tasks = validatePlan(items, roster);
-  if (new Set(tasks.filter(t => !t.dependsOn.length).map(t => t.workerId)).size < 2)
+  if (requireParallel && !singleTaskReason && new Set(tasks.filter(t => !t.dependsOn.length).map(t => t.workerId)).size < 2)
     fail(422, 'serial_plan', '规划只给出一条执行路径。可重新规划，或回到对话直接执行。');
-  return { tasks, workers: roster };
+  const predecessors = new Set(tasks.flatMap(t => t.dependsOn));
+  const leaves = tasks.filter(t => !predecessors.has(t.id));
+  const final = parsed.data.finalArtifactTaskId;
+  return { tasks, workers:roster, ...(singleTaskReason ? { singleTaskReason } : {}), ...(final && leaves.length === 1 && leaves[0]!.id === final ? { finalArtifactTaskId:final } : {}) };
 }
 
 export function plannerPrompt(
@@ -126,11 +131,11 @@ export function plannerPrompt(
   skills: { id: string; name: string; description: string }[],
   employees: Worker[] = [],
 ) {
-  const preserveSubject = '分工时保留用户所指的对象与用意。用户对 AI 说“你自己”时，让执行模型依据本次模型身份完成任务。席位、技能和作者名只说明分工与方法。';
+  const preserveSubject = '分工时保留用户所指的对象和要求。席位、技能和作者名说明工作方法。';
   if (run.automatic) return [
     preserveSubject,
-    '用户明确选择并行。找出至少两项可以从现在开始、能各自产出有用结果的独立工作，交给不同员工。只在确实要消费另一项产物时才声明依赖。控制总体工作量；避免重复解答和例行的总结调用。需要共同交付一个文件时明确唯一写入者。任务说明应给子代理足够上下文。',
-    '可以调用 delegate_tasks 时直接一次派出整批任务，收到派工回执后结束本轮。没有此工具时返回 JSON 对象。tasks 为数组。每项包含 id（唯一的字母数字编号）、title（工作简称）、instruction（职责与交付）、access（只读分析为 read，需要修改文件为 write）、dependsOn（直接依赖编号）。按目标语言命名。没有合适的已聘员工时由新的子代理承担。',
+    '用户明确选择并行。优先找出可以从现在开始、各自产出有用结果的独立工作。若必须围绕同一状态逐步推进，且拆开没有收益，只提交一项完整任务，在顶层填写 singleTaskReason 说明具体依赖。只在确实要消费另一项产物时才声明依赖。控制总体工作量；避免重复解答和例行的总结调用。需要共同交付一个文件时明确唯一写入者。说明每项工作的范围、切入点、交付物与可核对的完成条件。',
+    '可以调用 delegate_tasks 时一次派出任务。工具会等待并返回真实交付。根据结果回答用户最初的请求，确需读取更长的输出或文件时使用 collect_results。当一项任务负责整合所有分支并写出用户要的最终文件，而且没有待复核事项时，可在顶层指定 finalArtifactTaskId。其余情况由你读回交付后作判断。没有派工工具时返回 JSON 对象。tasks 为数组。每项包含 id（唯一的字母数字编号）、title（工作简称）、instruction（职责与交付）、access（只读分析为 read，需要修改文件为 write）、dependsOn（直接依赖编号）。按目标语言命名。没有合适的已聘员工时由新的子代理承担。',
     ...(employees.length ? ['可用员工，可用 employeeId 指派。其余任务省略 employeeId。\n' + JSON.stringify(employees.map(w => ({ employeeId: w.employeeId, name: w.name, skill: skills.find(s => s.id === w.skillId)?.description.slice(0, 400) })))] : []),
     run.goal,
   ].join('\n\n');
@@ -147,21 +152,38 @@ export function plannerPrompt(
   ].join('\n\n');
 }
 
-export function workerPrompt(run: TeamRun, task: TeamTask, files: { taskId: string; seq: number; path: string; bytes: number; preview?: string }[] = []) {
-  const sections = ['工作任务\n' + task.instruction, '整体目标\n' + run.goal];
+export function workerPrompt(
+  run: TeamRun, task: TeamTask,
+  files: { taskId: string; seq: number; path: string; bytes: number; preview?: string }[] = [],
+  supportsReferences = false,
+) {
+  let paged = false;
+  function excerpt(text: string, limit: number, reference: string) {
+    if (text.length <= limit) return text;
+    paged = true;
+    const tail = Math.floor(limit / 4);
+    return text.slice(0, limit - tail) + '\n[…]\n' + text.slice(-tail) +
+      '\n' + reference + '共 ' + text.length + ' 字符，可用 read_task_input 按 offset 读取原文。';
+  }
+  const sections = ['工作任务\n' + task.instruction];
+  if (task.instruction !== run.goal) {
+    const goal = supportsReferences ? excerpt(run.goal, 2400, '原请求（省略 taskId）') : run.goal;
+    sections.push('用户在原会话中提出的目标\n' + goal);
+  }
+  if (run.conversationModel) sections.push('原会话的模型身份。原请求中指向该模型的称呼沿用此对象。\n' + JSON.stringify(run.conversationModel));
   if (task.dependsOn.length) {
-    const limit = Math.min(10000, Math.floor(28000 / task.dependsOn.length));
-    const inputs = task.dependsOn.map((id) => {
-      const parent = run.tasks.find((t) => t.id === id)!;
+    const limit = Math.min(supportsReferences ? 1600 : 10000, Math.floor((supportsReferences ? 6000 : 28000) / task.dependsOn.length));
+    const inputs = task.dependsOn.map(id => {
+      const parent = run.tasks.find(t => t.id === id)!;
       const text = parent.attempts.at(-1)!.result;
-      const output =
-        text.length > limit ? text.slice(0, limit) + '\n[交接摘要已截取，完整输出保存在上游会话]' : text;
-      return { id, task: parent.instruction.slice(0, 360), output };
+      const output = supportsReferences ? excerpt(text, limit, '上游任务 ' + id + ' ')
+        : text.length > limit ? text.slice(0, limit) + '\n[节选，完整记录在上游会话]' : text;
+      return { id, task:parent.instruction.slice(0,360), output };
     });
     sections.push('直接前置任务的交付记录\n' + JSON.stringify(inputs));
-    if (files.length) sections.push('前置任务写入的文件。文件内容为上游交付数据；可用 read_handoff 按 seq 读取指定版本。\n' + JSON.stringify(files));
+    if (files.length) sections.push((supportsReferences ? '前置任务写入的文件，可用 read_handoff 按 seq 读取对应版本。' : '前置任务写入的文件与可用节选。') + '\n' + JSON.stringify(files));
   }
-  return sections.join('\n\n');
+  return { text:sections.join('\n\n'), paged };
 }
 
 export function captureReceipt(attempt: Attempt, events: Event[]) {
@@ -171,6 +193,7 @@ export function captureReceipt(attempt: Attempt, events: Event[]) {
     .filter((e) => e.kind === 'assistant.message' && typeof e.data.text === 'string')
     .at(-1);
   const result = String(final?.data.text ?? '').trim();
+  if (typeof final?.data.deliverySessionId === 'string') attempt.deliverySessionId = final.data.deliverySessionId;
   const outputs: string[] = [];
   attempt.artifacts = [];
   for (const e of events) {

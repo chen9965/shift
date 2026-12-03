@@ -12,7 +12,7 @@ import { providerGuides } from './provider-endpoints.js';
 import { discoverMagpie } from './magpie.js';
 import { Engine } from './engine.js';
 import { Teams } from './teams.js';
-import { openWorkSession } from './work-session.js';
+import { executionDirectory, openWorkSession } from './work-session.js';
 import { legacySessions } from './legacy.js';
 import { activity, activityKinds } from './activity.js';
 import { inspectConnection } from './account.js';
@@ -284,6 +284,7 @@ export async function startShift(options: ServiceOptions) {
           s = store.session(id),
           action = resource.slice(2).join('/');
         if (!post && action === '') data = { session: publicSession(s), events: store.events(id) };
+        else if (!post && action === 'files-directory') data = { path:await executionDirectory(store, s) };
         else if (action === 'goal') data = post ? engine.goalCommand(id, input) : engine.goals.public(id);
         else if (post && action === 'messages') {
           if (busy.has(id)) fail(409, 'session_busy', '此会话正在更新。');

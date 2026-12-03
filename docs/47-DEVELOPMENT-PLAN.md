@@ -105,7 +105,18 @@ Shift 的源码和 Git 仓库位于 `F:\aes\repos\shift`，依赖缓存和交付
 | --- | --- | --- |
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/subagent.md) | 激活子代理返回独立身份；可继续的员工接受后续消息；团队任务另行记录。 | 将长期聘用的员工、一次任务和一次执行分别保存，重试保留原会话。 |
 | [OpenCode](https://github.com/anomalyco/opencode/blob/c8bf9d5823563f798d2db51ad2a909084a698559/packages/core/src/tool/plugin/subagent.ts) 与 [Claude Code](https://code.claude.com/docs/en/sub-agents) | 子会话可在后台工作，结果交回父会话，过程按需查看。 | 主对话可继续输入；在原消息下进入员工，最终交付回到发起处。 |
-| [Codex](https://github.com/openai/codex/blob/ec746e0366ab26dae37f3a24d46fc081238e4c05/codex-rs/core/templates/agents/orchestrator.md) | 编排提示词区分简单任务与可以独立处理的分支，工具层负责真正派工。 | 普通对话直接处理。显式并行要求独立起点，各分支取得足够的任务上下文，只有使用上游产物才等待。 |
+| [Codex](https://github.com/openai/codex/blob/ec746e0366ab26dae37f3a24d46fc081238e4c05/codex-rs/core/templates/agents/orchestrator.md) | 编排提示词区分简单任务与可以独立处理的分支，工具层负责真正派工。 | 普通对话直接处理。显式并行优先安排独立起点。有严格顺序依赖时可沿一条路径推进，并保留原因。 |
 | [Pixel Agents](https://github.com/pixel-agents-hq/pixel-agents/blob/4dd14d612fd37d89ffbbc977959f572395c4eec8/server/src/transcriptParser.ts) 与 [Antigravity Artifacts](https://antigravity.google/docs/artifacts) | 人物根据实际事件活动，交付物有独立的查看入口。 | 头像绑定员工，执行、等待批准和交付使用真实记录；文件预览读取对应版本的写入回执。 |
 
 社区整理的[系统提示词索引](https://github.com/x1xhlol/system-prompts-and-models-of-ai-tools)和[版本归档](https://github.com/Piebald-AI/claude-code-system-prompts)用来查找设计线索。运行机制与版本以维护方源码和文档核对。Shift 的派工指令由本项目编写。对外演示沿用[首发计划](04-LAUNCH-COPY.md)，主打低成本团队的实际作品、成绩和用量。
+
+## 并行调度的取舍（2026-12-03）
+
+| 维护方的实测或实现 | Shift 的执行方式 |
+| --- | --- |
+| Google Research 在固定工具和预算的 180 组配置中，可分工的金融分析与严格顺序的 PlanCraft 得出了相反结果。[论文](https://arxiv.org/abs/2512.08296) | 普通会话由所选模型直接工作。显式并行优先调度多个独立起点。若各步必须依赖同一状态，规划模型可提交一项完整工作，保留所选模型并给出原因。 |
+| Antigravity Swarm 为每个子代理单列职责、工作边界和完成条件，允许用户访问独立会话。[官方文档](https://antigravity.google/docs/swarm/) | 规划模型按交付物分工。有依赖的任务等待上游，独立任务同时启动。用户可以点进对应会话核对过程和文件。 |
+| Anthropic Research 发现重复派工和传递长结果会推高消耗，文件类产物可直接交付。Claude Code 允许把范围明确的工作交给低价模型。[工程记录](https://www.anthropic.com/research/multi-agent-research-system) · [Claude Code](https://code.claude.com/docs/en/sub-agents) | 自动分工采用账户中可用且有价格依据的工具模型。支持 Shift 工具的子代理收到简报，按需读取原任务、直接前置任务的输出与指定版本的文件。API 规划模型可以指定最终文件的唯一负责人。全部分支成功并取得文件回执后，Shift 可直接返回该次交付，省去一次改写。需要整合多份独立结果时仍交由规划模型判断。 |
+| DeepSeek Harness 区分发起者和工作会话，Codex 的等待工具订阅实际子代理状态。[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/subagent.md) · [Codex 源码](https://github.com/openai/codex/blob/ec746e0366ab26dae37f3a24d46fc081238e4c05/codex-rs/core/src/tools/handlers/multi_agents/wait.rs) | 主模型可以等待全部交付、取回一项已完成工作，或先继续独立工作。子代理的完成事件唤醒等待者。 |
+
+产品效果按上文同题实验核对。记录所选模型与服务方报告的模型、独立任务实际重叠、端到端耗时、完整执行与重试的用量及结果质量。缺失的账单保留为未知。文献中的成绩仅适用于原实验。

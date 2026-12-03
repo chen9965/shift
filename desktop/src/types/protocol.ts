@@ -383,6 +383,7 @@ export type EventKind =
   | 'model'
   | 'tool.start'
   | 'tool.result'
+  | 'team.started'
   | 'approval.request'
   | 'approval.resolved'
   | 'plan.updated'
@@ -409,6 +410,7 @@ export type ShiftEvent =
   | ShiftEventBase<'model', ModelEventData>
   | ShiftEventBase<'tool.start', ToolStartEventData>
   | ShiftEventBase<'tool.result', ToolResultEventData>
+  | ShiftEventBase<'team.started', { id:string; runId:string }>
   | ShiftEventBase<'approval.request', ApprovalRequestEventData>
   | ShiftEventBase<'approval.resolved', ApprovalResolvedEventData>
   | ShiftEventBase<'plan.updated', PlanUpdatedEventData>
@@ -526,6 +528,7 @@ export type TimelineEntry =
   | {
       key: string;
       type: 'tool';
+      teamRunId?: string;
       seq: number;
       resultSeq: number | null;
       turnId: string | null;

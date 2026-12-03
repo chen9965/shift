@@ -9,14 +9,24 @@ import { withMutation } from './workspace-access.js';
 import { parallelWork } from './team-plan.js';
 
 const shortPath = z.string().min(1).max(2048);
+const delegation = parallelWork.extend({ background: z.boolean().optional() });
+const resultQuery = z.object({
+  runId: z.uuid(), taskId: z.string().min(1).max(64).optional(),
+  seq: z.number().int().positive().optional(), offset: z.number().int().nonnegative().optional(),
+}).strict();
+export type TeamResultQuery = z.infer<typeof resultQuery>;
 const specs = {
   model_info: {
     description: 'Read this execution’s requested model identifier and the identifier reported by its service so far. Use when the user asks about the executing model. A gateway alias may be all the service discloses.',
     schema: z.object({}).strict(),
   },
   delegate_tasks: {
-    description: 'Start independent child sessions in the background for work that benefits from parallelism. In one call supply distinct, self-contained assignments with a title, instruction, access (read or write) and dependsOn IDs. Use only genuine input dependencies. Each child returns its own deliverable to the parent chat. Avoid duplicate work; direct answers need no delegation. After acceptance you may continue independent work. No polling is needed.',
-    schema: parallelWork,
+    description: 'Delegate a scoped assignment or run independent assignments in concurrent child sessions. Include their context, title, instruction, access and genuine dependencies. In ordinary conversations this returns their actual results for your next step. Use background:true only if you have independent work to do before calling collect_results. Simple requests need no delegation.',
+    schema: delegation,
+  },
+  collect_results: {
+    description: 'Collect work belonging to this conversation. With runId, wait for all assignments and return receipts. With taskId, wait for just that task and read its output in pages. With taskId and a file receipt seq, read that version of the file. Use nextOffset for subsequent pages. Waiting is event-driven.',
+    schema: resultQuery,
   },
   find_skills: {
     description: 'Find enabled, locally installed skills by name, author or description. Returns identifiers for use_skill.',
@@ -25,6 +35,10 @@ const specs = {
   use_skill: {
     description: 'Load an installed skill by its identifier. With path, read one of its bundled text resources.',
     schema: z.object({ id: z.string().max(160), path: shortPath.optional() }),
+  },
+  read_task_input: {
+    description: 'Read a page of the original user brief, or the recorded output of one direct predecessor using its taskId. Use this when your assignment contains an excerpt and you need the omitted details.',
+    schema: z.object({ taskId:z.string().max(64).optional(), offset:z.number().int().nonnegative().default(0) }).strict(),
   },
   read_handoff: {
     description: 'Read a verified file written by a direct dependency in this team run. Use the receipt seq from the assignment and nextOffset to read further.',
@@ -89,7 +103,10 @@ export interface Context {
   findSkills?: (query: string) => unknown;
   useSkill?: (id: string, path?: string) => Promise<string>;
   modelIdentity?: () => { requestedModel: string | null; reportedModel: string | null };
-  delegateTasks?: (work: z.infer<typeof parallelWork>) => Promise<unknown>;
+  delegateTasks?: (work: z.infer<typeof delegation>, started: (runId: string) => void) => Promise<unknown>;
+  collectResults?: (query: TeamResultQuery) => Promise<unknown>;
+  fileDelivery?: () => { text:string; deliverySessionId:string } | undefined;
+  readTaskInput?: (taskId: string | undefined, offset: number) => unknown;
   readHandoff?: (seq: number, offset: number) => Promise<unknown>;
   emit(kind: string, data: Data): void;
   approve(name: string, detail: string): Promise<boolean>;
@@ -98,6 +115,8 @@ export function toolsFor(ctx: Context) {
   return toolSpecs.filter(
     (t) => t.function.name === 'model_info' ? !!ctx.modelIdentity :
       t.function.name === 'delegate_tasks' ? !!ctx.delegateTasks :
+      t.function.name === 'collect_results' ? !!ctx.collectResults :
+      t.function.name === 'read_task_input' ? !!ctx.readTaskInput :
       t.function.name === 'read_handoff' ? !!ctx.readHandoff :
       t.function.name === 'find_skills' ? !!ctx.findSkills :
       t.function.name === 'use_skill' ? !!ctx.useSkill :
@@ -271,12 +290,21 @@ export async function runTool(
       result=ctx.modelIdentity();
     } else if (name === 'delegate_tasks') {
       if (!ctx.delegateTasks) throw new Error('当前会话没有派工权限。');
-      result = await ctx.delegateTasks(parallelWork.parse(input));
+      result = await ctx.delegateTasks(delegation.parse(input), runId => emit('team.started', { runId }));
+    } else if (name === 'collect_results') {
+      if (!ctx.collectResults) throw new Error('当前会话没有可读取的团队交付。');
+      const query = resultQuery.parse(input);
+      if (!query.taskId && (query.seq !== undefined || query.offset !== undefined)) throw new Error('请指定要读取的任务。');
+      result = await ctx.collectResults(query);
     } else if (name === 'find_skills' && ctx.findSkills) {
       result = ctx.findSkills(specs.find_skills.schema.parse(input).query);
     } else if (name === 'use_skill' && ctx.useSkill) {
       const args = specs.use_skill.schema.parse(input);
       result = await ctx.useSkill(args.id, args.path);
+    } else if (name === 'read_task_input') {
+      if (!ctx.readTaskInput) throw new Error('当前会话没有这份任务资料。');
+      const { taskId, offset } = specs.read_task_input.schema.parse(input);
+      result = ctx.readTaskInput(taskId, offset);
     } else if (name === 'read_handoff') {
       if (!ctx.readHandoff) throw new Error('此任务没有已授权的上游文件。');
       const { seq, offset } = specs.read_handoff.schema.parse(input);
@@ -326,7 +354,7 @@ export async function runTool(
           const target = await checked(root, parts, true);
           if ((await currentHash(target)) !== expectedHash)
             throw new Error('文件内容已经改变，请重新读取。');
-          if (!(await ctx.approve(name, JSON.stringify({ path: p, expectedHash, content }))))
+          if (!(await ctx.approve(name, JSON.stringify({ cwd:root, path: p, expectedHash, content }))))
             throw new Error('用户拒绝写入。');
           ctx.signal.throwIfAborted();
           await withMutation(target, ctx.signal, async () => {

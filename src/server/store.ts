@@ -224,21 +224,45 @@ export class Store {
       .all(id, turnId) as unknown as EventRow[];
     return rows.map((r) => ({ ...r, data: JSON.parse(r.data) }));
   }
+  turnStart(id: string, turnId: string) {
+    const row = this.db.prepare("SELECT seq FROM events WHERE sessionId=? AND turnId=? AND kind IN ('user.message','goal.continuation') ORDER BY seq LIMIT 1").get(id, turnId);
+    return row ? Number(row.seq) : null;
+  }
   modelContext(id: string, before = Number.MAX_SAFE_INTEGER): Event[] {
     const rows = this.db.prepare(
-      "SELECT * FROM events WHERE sessionId=? AND kind IN ('user.message','assistant.message','goal.continuation','tool.result') AND seq < ? ORDER BY seq DESC",
+      "SELECT * FROM events WHERE sessionId=? AND kind IN ('user.message','assistant.message','goal.continuation','tool.result','team.finished') AND seq < ? ORDER BY seq DESC",
     ).iterate(id, before);
     const result: Event[] = [];
     let remaining = 48000;
+    let needAnchor = false;
     for (const raw of rows) {
-      const row = raw as unknown as EventRow, data = JSON.parse(row.data);
-      if (row.kind === 'tool.result') data.output = String(data.output).slice(0, 10000);
-      const size = String(row.kind === 'tool.result' ? data.output : data.text).length + 32;
-      if (result.length && size > remaining) break;
+      const row = raw as unknown as EventRow;
+      const user = row.kind === 'user.message' || row.kind === 'goal.continuation';
+      if (remaining < 1200 && !user) {
+        if (!needAnchor) break;
+        continue;
+      }
+      const data = JSON.parse(row.data);
+      const field = row.kind === 'tool.result' ? 'output' : 'text';
+      if (row.kind === 'team.finished') data.text = JSON.stringify({ runId:data.runId, status:data.status });
+      const value = String(data[field] ?? '');
+      const limit = !result.length && user ? value.length : Math.max(0, Math.min(
+        row.kind === 'tool.result' ? 4000 : 12000, remaining - (user ? 32 : 1200)
+      ));
+      if (limit < 120 && value.length > limit) {
+        if (!needAnchor || user) break;
+        continue;
+      }
+      if (value.length > limit) {
+        const marker = '\n[…]\n';
+        const head = Math.floor((limit - marker.length) * 0.65);
+        data[field] = value.slice(0,head) + marker + value.slice(-(limit - marker.length - head));
+      }
       result.push({ ...row, data });
-      remaining -= size;
+      remaining -= String(data[field]).length + 32;
+      needAnchor = !user;
+      if (user && remaining < 1200) break;
     }
-    while (result.length > 1 && !['user.message','goal.continuation'].includes(result.at(-1)!.kind)) result.pop();
     return result.reverse();
   }
   recover() {
