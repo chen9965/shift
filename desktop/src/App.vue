@@ -4,7 +4,7 @@ import {
   nextTick,
   onBeforeUnmount,
   onMounted,
-   reactive,
+  reactive,
   ref,
   watch,
 } from 'vue';
@@ -14,6 +14,7 @@ import { viewStateSync } from '@/services/viewState';
 import { SessionEventStream, type WsConnectionState } from '@/services/ws';
 import type {
   ActivityNode,
+  ActivityNodeStatus,
   ActivitySnapshot,
   AggregatedUsage,
   Connection,
@@ -43,6 +44,7 @@ import {
   getModeMeta,
   getPathBasename,
   getSessionStatusMeta,
+  isLiveActivityStatus,
 } from '@/utils/format';
 import { parseMarkdownBlocks, type MarkdownNode } from '@/utils/markdown';
 
@@ -115,7 +117,6 @@ const sessionUsage = ref<AggregatedUsage>({
   source: null,
   updatedAt: null,
 });
-const sessionUsageById = reactive<Record<string, AggregatedUsage>>({});
 const expandedTools = reactive<Record<string, boolean>>({});
 const submittingApprovals = reactive<Record<string, boolean>>({});
 const copiedCodeKey = ref<string | null>(null);
@@ -172,7 +173,7 @@ const runnerForm = reactive<{
   model: string;
 }>({
   kind: 'codex',
-  label: 'Codex 本地代理',
+  label: 'Codex',
   model: '',
 });
 const apiForm = reactive({
@@ -181,7 +182,7 @@ const apiForm = reactive({
   model: '',
   authMode: 'apiKey' as 'apiKey' | 'envName',
   apiKey: '',
-  envName: 'OPENAI_API_KEY',
+  envName: '',
 });
 
 // Toast Host
@@ -231,6 +232,18 @@ const isExternalSession = computed(() => activeSession.value?.connectionId === '
 
 const isContinuingSession = computed(() =>
   Boolean(activeSession.value && stageMode.value === 'conversation'),
+);
+
+const isCenteredComposer = computed(
+  () => stageMode.value === 'conversation' && !activeSession.value,
+);
+
+const apiConnections = computed(() =>
+  connections.value.filter((c) => c.kind === 'openai-compatible'),
+);
+
+const cliConnections = computed(() =>
+  connections.value.filter((c) => c.kind !== 'openai-compatible'),
 );
 
 const effectiveConnection = computed<Connection | null>(() => {
@@ -325,40 +338,20 @@ const reviewedPathsSet = computed<Set<string>>(() => {
 });
 
 const runningAgentCount = computed(() => {
-  const fromActivity = activity.value.nodes.filter(
-    (n) => n.status === 'running' || n.status === 'awaiting_approval',
-  ).length;
+  const fromActivity = activity.value.nodes.filter((n) => isLiveActivityStatus(n.status)).length;
   if (fromActivity > 0) {
     return fromActivity;
   }
-  return sessions.value.filter((s) => s.status === 'running' || s.status === 'awaiting_approval')
-    .length;
+  return sessions.value.filter((s) => isLiveActivityStatus(s.status)).length;
 });
 
 // ── Spatial Team Graph Layout (GET /api/activity) ───────────────────────────
 
 const effectiveActivityNodes = computed<ActivityNode[]>(() => {
-  if (activity.value.nodes.length > 0) {
-    return [...activity.value.nodes].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  if (activity.value.nodes.length === 0) {
+    return [];
   }
-  // Fallback strictly from real persisted sessions if activity nodes haven't populated yet
-  return sortedSessions.value.map((s) => {
-    const conn = connections.value.find((c) => c.id === s.connectionId);
-    return {
-      id: s.id,
-      sessionId: s.id,
-      title: s.title || '未命名任务',
-      provider: conn ? conn.kind : s.connectionId,
-      model: conn?.model ?? null,
-      status: s.status,
-      tool: null,
-      plan: null,
-      tokensPerSecond: null,
-      workspacePath: s.workspacePath,
-      skillId: s.skillId,
-      updatedAt: s.updatedAt,
-    };
-  });
+  return [...activity.value.nodes].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 });
 
 const teamGraph = computed(() => {
@@ -427,7 +420,7 @@ const teamGraph = computed(() => {
 
   const zones: WorkspaceZoneBox[] = [];
   const positionedNodes: PositionedNode[] = [];
-  const posById = new Map<string, { x: number; y: number; status: SessionStatus }>();
+  const posById = new Map<string, { x: number; y: number; status: ActivityNodeStatus }>();
 
   let cursorY = 28;
   let maxRight = 720;
@@ -501,9 +494,7 @@ const teamGraph = computed(() => {
     innerHeight = Math.max(CARD_H, innerHeight);
     const zoneWidth = innerWidth + ZONE_PAD_X * 2;
     const zoneHeight = ZONE_PAD_TOP + innerHeight + ZONE_PAD_BOTTOM;
-    const activeCount = group.filter(
-      (g) => g.status === 'running' || g.status === 'awaiting_approval',
-    ).length;
+    const activeCount = group.filter((g) => isLiveActivityStatus(g.status)).length;
 
     zones.push({
       key,
@@ -558,7 +549,7 @@ const teamGraph = computed(() => {
 
     const label = formatEdgeKind(edge.kind);
     const badgeWidth = Math.max(66, label.length * 13 + 18);
-    const isLive = toPos.status === 'running' || toPos.status === 'awaiting_approval';
+    const isLive = isLiveActivityStatus(toPos.status);
     edges.push({
       id: `edge-${i}-${edge.from}-${edge.to}`,
       pathD: d,
@@ -658,13 +649,9 @@ function resolveSkillById(skillId: string | null | undefined): Skill | null {
 }
 
 function getNodeRateSource(node: ActivityNode): string | null {
-  return (
-    node.rateSource ??
-    node.usageSource ??
-    node.source ??
-    sessionUsageById[node.sessionId]?.source ??
-    null
-  );
+  return typeof node.speedSource === 'string' && node.speedSource.trim().length > 0
+    ? node.speedSource.trim()
+    : null;
 }
 
 function pushToast(message: string, tone: ToastItem['tone'] = 'neutral'): void {
@@ -1060,7 +1047,6 @@ function reduceEventsIntoState(
             source: u.source ?? prev.source,
             updatedAt: ev.at,
           };
-          sessionUsageById[ev.sessionId] = { ...sessionUsage.value };
         }
         break;
       }
@@ -1891,16 +1877,14 @@ async function handleImportTranscript(): Promise<void> {
 }
 
 function handleRunnerKindChange(kind: OfficialRunnerKind): void {
+  const names: Record<OfficialRunnerKind, string> = {
+    codex: 'Codex',
+    claude: 'Claude',
+    antigravity: 'Antigravity',
+  };
+  const prevDefault = names[runnerForm.kind];
   runnerForm.kind = kind;
-  if (
-    !runnerForm.label ||
-    runnerForm.label.endsWith('本地代理')
-  ) {
-    const names: Record<OfficialRunnerKind, string> = {
-      codex: 'Codex 本地代理',
-      claude: 'Claude 本地代理',
-      antigravity: 'Antigravity 本地代理',
-    };
+  if (!runnerForm.label.trim() || runnerForm.label === prevDefault) {
     runnerForm.label = names[kind];
   }
 }
@@ -1968,27 +1952,6 @@ async function loadActorPeek(sessionId: string): Promise<void> {
   try {
     const snap = await shiftApi.getSession(sessionId);
     const events = snap.events ?? [];
-    for (const ev of events) {
-      if (ev.kind === 'usage' && ev.data) {
-        const prev = sessionUsageById[sessionId];
-        sessionUsageById[sessionId] = {
-          inputTokens:
-            typeof ev.data.inputTokens === 'number'
-              ? ev.data.inputTokens
-              : (prev?.inputTokens ?? null),
-          outputTokens:
-            typeof ev.data.outputTokens === 'number'
-              ? ev.data.outputTokens
-              : (prev?.outputTokens ?? null),
-          latestTokensPerSecond:
-            typeof ev.data.tokensPerSecond === 'number'
-              ? ev.data.tokensPerSecond
-              : (prev?.latestTokensPerSecond ?? null),
-          source: ev.data.source ?? prev?.source ?? null,
-          updatedAt: ev.at,
-        };
-      }
-    }
     if (
       selectedActor.value &&
       selectedActor.value.sessionId === sessionId
@@ -2062,7 +2025,7 @@ function resizeComposerTextarea(): void {
     return;
   }
   el.style.height = 'auto';
-  const nextHeight = Math.min(200, Math.max(44, el.scrollHeight));
+  const nextHeight = Math.min(200, Math.max(52, el.scrollHeight));
   el.style.height = `${nextHeight}px`;
 }
 
@@ -2378,7 +2341,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-else-if="sortedSessions.length === 0" class="sidebar-empty">
-          暂无历史会话，直接在右侧输入目标即可开始
+          暂无会话
         </div>
 
         <button
@@ -2419,7 +2382,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="footer-action interactive"
-          title="配置模型连接 (Codex / Claude / Antigravity / API)"
+          title="模型与连接"
           @click="showConnectionsModal = true"
         >
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -2431,7 +2394,7 @@ onBeforeUnmount(() => {
               stroke-linejoin="round"
             />
           </svg>
-          <span>连接 ({{ connections.length }})</span>
+          <span>连接</span>
         </button>
 
         <button
@@ -2483,7 +2446,10 @@ onBeforeUnmount(() => {
     <!-- ── Main Workspace Column ──────────────────────────────────────── -->
     <div class="main-column">
       <!-- Top Window Header (aligned with Windows caption overlay clearance) -->
-      <header class="topbar drag-region">
+      <header
+        class="topbar drag-region"
+        :class="{ 'topbar--minimal': isCenteredComposer }"
+      >
         <div class="topbar-left no-drag">
           <button
             v-if="sidebarCollapsed"
@@ -2506,31 +2472,35 @@ onBeforeUnmount(() => {
             class="btn btn-ghost interactive"
             @click="stageMode = stageMode === 'team' ? 'conversation' : 'team'"
           >
-            {{ stageMode === 'team' ? '返回对话' : '并行工作' }}
+            {{ stageMode === 'team' ? '对话' : '并行工作' }}
           </button>
 
           <template v-if="stageMode === 'team'">
-            <h1 class="topbar-title">并行工作拓扑</h1>
-            <span class="status-pill" :data-tone="runningAgentCount > 0 ? 'run' : 'neutral'">
+            <h1 class="topbar-title">并行工作</h1>
+            <span
+              v-if="effectiveActivityNodes.length > 0"
+              class="status-pill"
+              :data-tone="runningAgentCount > 0 ? 'run' : 'neutral'"
+            >
               <span
                 class="vital-dot"
                 :class="{ 'vital-dot--live': runningAgentCount > 0 }"
               ></span>
               {{
                 runningAgentCount > 0
-                  ? `${runningAgentCount} 个代理运行中`
-                  : `${effectiveActivityNodes.length} 个已记录任务`
+                  ? `${runningAgentCount} 运行中`
+                  : `${effectiveActivityNodes.length} 项`
               }}
             </span>
           </template>
 
-          <template v-else>
+          <template v-else-if="activeSession">
             <h1 class="topbar-title">
-              {{ activeSession ? activeSession.title || '未命名任务' : '新任务' }}
+              {{ activeSession.title || '未命名任务' }}
             </h1>
 
             <span
-              v-if="activeSession"
+              v-if="getSessionStatusMeta(activeSession.status).label"
               class="status-pill"
               :data-tone="getSessionStatusMeta(activeSession.status).tone"
             >
@@ -2541,13 +2511,13 @@ onBeforeUnmount(() => {
               {{ getSessionStatusMeta(activeSession.status).label }}
             </span>
 
-            <span v-if="isExternalSession" class="readonly-badge">外部记录 · 只读</span>
+            <span v-if="isExternalSession" class="readonly-badge">只读</span>
 
             <span
-              v-if="wsState === 'reconnecting' && activeSession"
+              v-if="wsState === 'reconnecting'"
               class="reconnect-indicator"
             >
-              实时流重连中…
+              重连中…
             </span>
           </template>
         </div>
@@ -2557,6 +2527,7 @@ onBeforeUnmount(() => {
           <div
             v-if="
               stageMode === 'conversation' &&
+              activeSession &&
               (formatRateDisplay(sessionUsage.latestTokensPerSecond, sessionUsage.source) ||
                 formatTokenCount(sessionUsage.outputTokens))
             "
@@ -2577,8 +2548,8 @@ onBeforeUnmount(() => {
             </span>
           </div>
 
-          <!-- Workspace Directory Pill (also allowed on external sessions to inspect diffs) -->
-          <template v-if="stageMode === 'conversation'">
+          <!-- Workspace Directory Pill in active session header -->
+          <template v-if="stageMode === 'conversation' && activeSession">
             <div v-if="effectiveWorkspacePath" class="workspace-chip">
               <button
                 type="button"
@@ -2599,8 +2570,8 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 class="workspace-chip-switch interactive"
-                title="更换关联目录"
-                aria-label="更换关联目录"
+                title="更换目录"
+                aria-label="更换目录"
                 @click="handlePickOrAttachWorkspace"
               >
                 更换
@@ -2610,7 +2581,7 @@ onBeforeUnmount(() => {
               v-else
               type="button"
               class="btn btn-ghost interactive"
-              title="关联本地文件夹或 Git 仓库（可选）"
+              title="选择目录"
               @click="handlePickOrAttachWorkspace"
             >
               <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -2621,12 +2592,12 @@ onBeforeUnmount(() => {
                   stroke-linejoin="round"
                 />
               </svg>
-              <span>关联目录</span>
+              <span>选择目录</span>
             </button>
 
             <!-- Plan & Usage Inspector Button -->
             <button
-              v-if="activeSession && (planSummary || sessionUsage.updatedAt)"
+              v-if="planSummary || sessionUsage.updatedAt"
               type="button"
               class="btn btn-ghost interactive"
               :class="{ 'topbar-toggle--active': inspectorOpen && inspectorTab === 'plan' }"
@@ -2647,7 +2618,7 @@ onBeforeUnmount(() => {
 
             <!-- Diff / Git Inspector Button -->
             <button
-              v-if="activeSession && activeSession.workspacePath"
+              v-if="activeSession.workspacePath"
               type="button"
               class="btn btn-ghost interactive"
               :class="{ 'topbar-toggle--active': inspectorOpen && inspectorTab === 'diff' }"
@@ -2690,45 +2661,34 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <!-- ── Stage Body: Spatial Team View OR Conversation View ───────── -->
+      <!-- ── Stage Body: Center Column (with Persistent Composer) + Inspector ─ -->
       <div class="stage-body">
-        <!-- ============================================================ -->
-        <!-- 1. SPATIAL LIVE TEAM / PARALLEL ACTIVITY CANVAS              -->
-        <!-- ============================================================ -->
-        <section
-          v-if="stageMode === 'team'"
-          class="team-stage"
-          aria-label="代理团队与并行任务拓扑"
+        <div
+          class="center-stage-col"
+          :class="{ 'center-stage-col--empty': isCenteredComposer }"
         >
-          <div class="team-canvas-scroll">
-            <div v-if="effectiveActivityNodes.length === 0" class="team-empty-state">
-              <div class="team-empty-glyph" aria-hidden="true">
-                <svg width="36" height="36" viewBox="0 0 36 36" fill="none">
-                  <circle cx="9" cy="18" r="4" stroke="currentColor" stroke-width="1.6" />
-                  <circle cx="27" cy="10" r="4" stroke="currentColor" stroke-width="1.6" />
-                  <circle cx="27" cy="26" r="4" stroke="currentColor" stroke-width="1.6" />
-                  <path
-                    d="M12.8 16.3L23.2 11.7M12.8 19.7L23.2 24.3"
-                    stroke="currentColor"
-                    stroke-width="1.5"
-                    stroke-dasharray="3 3"
-                  />
-                </svg>
+          <!-- ============================================================ -->
+          <!-- 1. SPATIAL LIVE TEAM / PARALLEL ACTIVITY CANVAS              -->
+          <!-- ============================================================ -->
+          <section
+            v-if="stageMode === 'team'"
+            class="team-stage"
+            :class="{ 'team-stage--empty': effectiveActivityNodes.length === 0 }"
+            aria-label="并行工作"
+          >
+            <div class="team-canvas-scroll">
+              <div v-if="effectiveActivityNodes.length === 0" class="team-empty-state">
+                暂无并行任务
               </div>
-              <h2 class="empty-heading">尚无运行或已记录的代理任务</h2>
-              <p class="empty-sub">
-                在下方输入框直接交代第一个目标，或导入已有的本地 Codex / Claude 会话记录，真实代理与目录协作关系将实时呈现在此画布
-              </p>
-            </div>
 
-            <div
-              v-else
-              class="spatial-board"
-              :style="{
-                width: `${teamGraph.canvasWidth}px`,
-                height: `${teamGraph.canvasHeight}px`,
-              }"
-            >
+              <div
+                v-else
+                class="spatial-board"
+                :style="{
+                  width: `${teamGraph.canvasWidth}px`,
+                  height: `${teamGraph.canvasHeight}px`,
+                }"
+              >
               <!-- Workspace Studio Zones -->
               <div
                 v-for="zone in teamGraph.zones"
@@ -2829,8 +2789,7 @@ onBeforeUnmount(() => {
                 class="actor-station interactive"
                 :class="{
                   'actor-station--selected': selectedActorNodeId === item.node.id,
-                  'actor-station--live':
-                    item.node.status === 'running' || item.node.status === 'awaiting_approval',
+                  'actor-station--live': isLiveActivityStatus(item.node.status),
                 }"
                 :data-tone="getSessionStatusMeta(item.node.status).tone"
                 :style="{
@@ -2897,6 +2856,7 @@ onBeforeUnmount(() => {
                     {{ getConnectionKindLabel(item.node.provider) }}
                   </span>
                   <span
+                    v-if="getSessionStatusMeta(item.node.status).label"
                     class="status-pill actor-status"
                     :data-tone="getSessionStatusMeta(item.node.status).tone"
                   >
@@ -2996,6 +2956,7 @@ onBeforeUnmount(() => {
 
             <div class="peek-meta-bar">
               <span
+                v-if="getSessionStatusMeta(selectedActor.status).label"
                 class="status-pill"
                 :data-tone="getSessionStatusMeta(selectedActor.status).tone"
               >
@@ -3085,92 +3046,65 @@ onBeforeUnmount(() => {
           </aside>
         </section>
 
-        <!-- ============================================================ -->
-        <!-- 2. CONVERSATION TRANSCRIPT STAGE                             -->
-        <!-- ============================================================ -->
-        <section
-          v-else
-          class="conversation-stage"
-          aria-label="对话与任务执行流"
-        >
-          <div
-            ref="transcriptScrollRef"
-            class="transcript-scroll"
-            @scroll.passive="handleTranscriptScroll"
-          >
-            <div class="transcript-column">
-              <!-- Draft Welcome (Zero Repo Required, Zero Marketing Slop) -->
-              <div v-if="!activeSession" class="draft-stage-intro">
-                <h2 class="draft-heading">直接交代目标，无需先选仓库</h2>
-                <p class="draft-sub">
-                  可从零验证想法、关联任意本地文件夹生成产物，或在已有 Git 项目中审阅补丁与差异
-                </p>
-
-                <div class="draft-quick-strip">
-                  <button
-                    type="button"
-                    class="context-pill interactive"
-                    @click="handlePickOrAttachWorkspace"
-                  >
-                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                      <path
-                        d="M2.2 4.5C2.2 3.95 2.65 3.5 3.2 3.5H6.3L7.6 5H12.8C13.35 5 13.8 5.45 13.8 6V11.8C13.8 12.35 13.35 12.8 12.8 12.8H3.2C2.65 12.8 2.2 12.35 2.2 11.8V4.5Z"
-                        stroke="currentColor"
-                        stroke-width="1.3"
-                      />
-                    </svg>
-                    <span>
-                      {{
-                        draftWorkspacePath
-                          ? `已关联: ${getPathBasename(draftWorkspacePath)}`
-                          : '关联本地目录（可选）'
-                      }}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    class="context-pill interactive"
-                    @click="showConnectionsModal = true"
-                  >
-                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                      <circle cx="8" cy="8" r="5.2" stroke="currentColor" stroke-width="1.3" />
-                      <path d="M8 5.2V8L10 9.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-                    </svg>
-                    <span>
-                      {{
-                        effectiveConnection
-                          ? `模型: ${effectiveConnection.label}`
-                          : '配置本地代理或 API 连接'
-                      }}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    class="context-pill interactive"
-                    @click="handleImportTranscript"
-                  >
-                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                      <path
-                        d="M8 2.8V10.2M8 10.2L5.3 7.5M8 10.2L10.7 7.5M3 12.8H13"
-                        stroke="currentColor"
-                        stroke-width="1.3"
-                        stroke-linecap="round"
-                      />
-                    </svg>
-                    <span>导入 Codex / Claude 记录</span>
-                  </button>
-                </div>
-              </div>
-
-              <!-- Loading Existing Session -->
-              <div
-                v-else-if="loadingSessionId === activeSession.id && timelineEntries.length === 0"
-                class="session-loading"
+          <!-- ============================================================ -->
+          <!-- 2A. NEW SESSION BRAND MARK ABOVE CENTERED COMPOSER           -->
+          <!-- ============================================================ -->
+          <div v-else-if="isCenteredComposer" class="empty-hero">
+            <div class="empty-hero-brand">
+              <svg
+                class="empty-hero-mark"
+                width="26"
+                height="26"
+                viewBox="0 0 20 20"
+                fill="none"
+                aria-hidden="true"
               >
-                正在读取会话事件流…
-              </div>
+                <rect
+                  x="2"
+                  y="2"
+                  width="16"
+                  height="16"
+                  rx="4.5"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                />
+                <path
+                  d="M7 7.2H13M7 7.2L6.2 10H13.8L13 12.8H7"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <span class="empty-hero-name">Shift</span>
+            </div>
+          </div>
+
+          <!-- ============================================================ -->
+          <!-- 2B. CONVERSATION TRANSCRIPT STAGE                            -->
+          <!-- ============================================================ -->
+          <section
+            v-else
+            class="conversation-stage"
+            aria-label="对话与任务执行流"
+          >
+            <div
+              ref="transcriptScrollRef"
+              class="transcript-scroll"
+              @scroll.passive="handleTranscriptScroll"
+            >
+              <div class="transcript-column">
+                <!-- Loading Existing Session -->
+                <div
+                  v-if="
+                    activeSession &&
+                    loadingSessionId === activeSession.id &&
+                    timelineEntries.length === 0
+                  "
+                  class="session-loading"
+                >
+                  正在读取会话…
+                </div>
 
               <!-- Live Plan Compact Banner (if plan exists) -->
               <div
@@ -3446,6 +3380,417 @@ onBeforeUnmount(() => {
           </button>
         </section>
 
+        <!-- ── Persistent Composer Stack (Centered on New Session, Bottom-Docked After) ── -->
+        <footer key="persistent-composer-dock" class="composer-dock" aria-label="输入区">
+          <div class="composer-frame">
+            <!-- Top Context Row above Composer (Workspace & Mode, matching DeepSeek Harness) -->
+            <div
+              v-if="!(isExternalSession && stageMode === 'conversation')"
+              class="composer-context-bar"
+            >
+              <div class="folder-inline-group">
+                <button
+                  type="button"
+                  class="context-trigger interactive"
+                  :title="effectiveWorkspacePath || '选择目录'"
+                  @click="handlePickOrAttachWorkspace"
+                >
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path
+                      d="M2.2 4.5C2.2 3.95 2.65 3.5 3.2 3.5H6.3L7.6 5H12.8C13.35 5 13.8 5.45 13.8 6V11.8C13.8 12.35 13.35 12.8 12.8 12.8H3.2C2.65 12.8 2.2 12.35 2.2 11.8V4.5Z"
+                      stroke="currentColor"
+                      stroke-width="1.35"
+                    />
+                  </svg>
+                  <span>
+                    {{
+                      effectiveWorkspacePath
+                        ? getPathBasename(effectiveWorkspacePath)
+                        : '选择目录'
+                    }}
+                  </span>
+                </button>
+                <button
+                  v-if="!isContinuingSession && draftWorkspacePath"
+                  type="button"
+                  class="ctrl-chip-clear interactive"
+                  title="移除目录"
+                  aria-label="移除目录"
+                  @click="clearDraftWorkspace"
+                >
+                  ×
+                </button>
+              </div>
+
+              <div class="popup-anchor">
+                <button
+                  ref="modeTriggerRef"
+                  type="button"
+                  class="context-trigger interactive"
+                  :disabled="Boolean(activeSession && stageMode === 'conversation')"
+                  :title="getModeMeta(effectiveMode).description"
+                  aria-haspopup="listbox"
+                  :aria-expanded="activePopup === 'mode'"
+                  @click="
+                    !(activeSession && stageMode === 'conversation') && togglePopup('mode')
+                  "
+                >
+                  <span>{{ getModeMeta(effectiveMode).label }}</span>
+                  <svg
+                    v-if="!(activeSession && stageMode === 'conversation')"
+                    width="12"
+                    height="12"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M4.5 6.5L8 10L11.5 6.5"
+                      stroke="currentColor"
+                      stroke-width="1.4"
+                      stroke-linecap="round"
+                    />
+                  </svg>
+                </button>
+
+                <Transition name="anchored-popup">
+                  <div
+                    v-if="activePopup === 'mode'"
+                    class="anchored-menu"
+                    role="listbox"
+                    aria-label="执行模式"
+                  >
+                    <button
+                      v-for="m in (['ask', 'plan', 'isolated'] as SessionMode[])"
+                      :key="m"
+                      type="button"
+                      role="option"
+                      :aria-selected="draftMode === m"
+                      class="menu-option interactive"
+                      :class="{ 'menu-option--selected': draftMode === m }"
+                      @click="
+                        draftMode = m;
+                        activePopup = null;
+                      "
+                    >
+                      <span class="menu-opt-body">
+                        <span class="menu-opt-title">{{ getModeMeta(m).label }}</span>
+                        <span class="menu-opt-sub">{{ getModeMeta(m).description }}</span>
+                      </span>
+                    </button>
+                  </div>
+                </Transition>
+              </div>
+            </div>
+
+            <!-- Docked Pending Approval Strip -->
+            <div
+              v-if="pendingApprovals.length > 0 && stageMode === 'conversation' && !isExternalSession"
+              class="docked-approval-strip"
+            >
+              <div class="docked-approval-info">
+                <span class="status-pill" data-tone="wait">待审批 ({{ pendingApprovals.length }})</span>
+                <span class="mono docked-approval-cmd">
+                  {{ pendingApprovals[0].name }}: {{ pendingApprovals[0].detail }}
+                </span>
+              </div>
+              <div class="docked-approval-btns">
+                <button
+                  type="button"
+                  class="btn btn-approve interactive"
+                  :disabled="submittingApprovals[pendingApprovals[0].approvalId]"
+                  @click="handleApprovalDecision(pendingApprovals[0].approvalId, true)"
+                >
+                  允许
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-danger interactive"
+                  :disabled="submittingApprovals[pendingApprovals[0].approvalId]"
+                  @click="handleApprovalDecision(pendingApprovals[0].approvalId, false)"
+                >
+                  拒绝
+                </button>
+              </div>
+            </div>
+
+            <!-- Send Failure Inline Retry Strip (preserves exact requestId) -->
+            <div v-if="sendError" class="composer-error-strip" role="alert">
+              <span>{{ sendError }}</span>
+              <button
+                v-if="pendingSubmission"
+                type="button"
+                class="btn btn-secondary interactive"
+                :disabled="isSending"
+                @click="submitMessage(true)"
+              >
+                重试发送
+              </button>
+            </div>
+
+            <!-- Read-only External Session Bar -->
+            <div v-if="isExternalSession && stageMode === 'conversation'" class="external-composer-bar">
+              <span>外部导入记录（只读）</span>
+              <div class="external-bar-actions">
+                <button
+                  v-if="!effectiveWorkspacePath"
+                  type="button"
+                  class="btn btn-secondary interactive"
+                  @click="handlePickOrAttachWorkspace"
+                >
+                  关联目录
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  class="btn btn-secondary interactive"
+                  @click="openInspector('diff')"
+                >
+                  查看差异
+                </button>
+                <button type="button" class="btn btn-primary interactive" @click="startNewDraft()">
+                  新建任务
+                </button>
+              </div>
+            </div>
+
+            <!-- Live Tactile Composer Card -->
+            <div v-else class="tactile-composer">
+              <textarea
+                ref="composerTextareaRef"
+                v-model="draftText"
+                class="composer-textarea"
+                rows="2"
+                placeholder=""
+                aria-label="任务输入"
+                @input="resizeComposerTextarea"
+                @blur="handleComposerBlur"
+                @keydown="handleComposerKeydown"
+              ></textarea>
+
+              <div class="composer-controls">
+                <div class="composer-controls-left">
+                  <!-- Skill Selector (when skills exist) -->
+                  <div v-if="skills.length > 0 || effectiveSkill" class="popup-anchor">
+                    <button
+                      ref="skillTriggerRef"
+                      type="button"
+                      class="ctrl-chip interactive"
+                      :class="{ 'ctrl-chip--accent': Boolean(effectiveSkill) }"
+                      :disabled="Boolean(activeSession && stageMode === 'conversation')"
+                      aria-haspopup="listbox"
+                      :aria-expanded="activePopup === 'skill'"
+                      @click="
+                        !(activeSession && stageMode === 'conversation') && togglePopup('skill')
+                      "
+                    >
+                      <span>{{ effectiveSkill ? effectiveSkill.name : '技能' }}</span>
+                    </button>
+
+                    <Transition name="anchored-popup">
+                      <div
+                        v-if="activePopup === 'skill'"
+                        class="anchored-menu anchored-menu--wide"
+                        role="listbox"
+                        aria-label="技能列表"
+                      >
+                        <div class="menu-search-box">
+                          <input
+                            v-model="skillFilter"
+                            type="text"
+                            class="field-input menu-search-input"
+                            placeholder=""
+                            aria-label="筛选技能"
+                          />
+                        </div>
+                        <button
+                          v-if="draftSkillId"
+                          type="button"
+                          class="menu-option interactive"
+                          @click="
+                            draftSkillId = null;
+                            activePopup = null;
+                          "
+                        >
+                          <span class="menu-opt-title">不使用技能</span>
+                        </button>
+                        <button
+                          v-for="sk in filteredSkills"
+                          :key="sk.id"
+                          type="button"
+                          role="option"
+                          :aria-selected="draftSkillId === sk.id"
+                          class="menu-option interactive"
+                          :class="{ 'menu-option--selected': draftSkillId === sk.id }"
+                          @click="
+                            draftSkillId = sk.id;
+                            activePopup = null;
+                          "
+                        >
+                          <span class="menu-opt-body">
+                            <span class="menu-opt-title">
+                              {{ sk.name }}
+                              <span v-if="sk.author" class="skill-author">· {{ sk.author }}</span>
+                            </span>
+                            <span class="menu-opt-sub">
+                              {{ sk.description }}
+                              <template v-if="sk.source"> ({{ sk.source }})</template>
+                            </span>
+                          </span>
+                        </button>
+                      </div>
+                    </Transition>
+                  </div>
+                </div>
+
+                <!-- Right Controls: Model/Connection Selector + Send / Steer / Stop -->
+                <div class="composer-controls-right">
+                  <div class="popup-anchor">
+                    <button
+                      ref="connectionTriggerRef"
+                      type="button"
+                      class="ctrl-chip ctrl-chip--plain interactive"
+                      :disabled="Boolean(activeSession && stageMode === 'conversation')"
+                      :title="
+                        activeSession && stageMode === 'conversation'
+                          ? effectiveConnection?.label || ''
+                          : '选择模型 (Ctrl+/)'
+                      "
+                      aria-haspopup="listbox"
+                      :aria-expanded="activePopup === 'connection'"
+                      @click="
+                        !(activeSession && stageMode === 'conversation') &&
+                          togglePopup('connection')
+                      "
+                    >
+                      <span
+                        class="conn-avail-dot"
+                        :data-ok="effectiveConnection?.available ?? false"
+                      ></span>
+                      <span>
+                        {{
+                          effectiveConnection
+                            ? effectiveConnection.label
+                            : '选择模型'
+                        }}
+                      </span>
+                      <svg
+                        v-if="!(activeSession && stageMode === 'conversation')"
+                        width="12"
+                        height="12"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M4.5 6.5L8 10L11.5 6.5"
+                          stroke="currentColor"
+                          stroke-width="1.4"
+                          stroke-linecap="round"
+                        />
+                      </svg>
+                    </button>
+
+                    <Transition name="anchored-popup">
+                      <div
+                        v-if="activePopup === 'connection'"
+                        class="anchored-menu anchored-menu--right"
+                        role="listbox"
+                        aria-label="模型与连接"
+                      >
+                        <div v-if="connections.length === 0" class="menu-empty">
+                          暂无连接
+                        </div>
+                        <button
+                          v-for="conn in connections"
+                          :key="conn.id"
+                          type="button"
+                          role="option"
+                          :aria-selected="draftConnectionId === conn.id"
+                          class="menu-option interactive"
+                          :class="{ 'menu-option--selected': draftConnectionId === conn.id }"
+                          @click="
+                            draftConnectionId = conn.id;
+                            activePopup = null;
+                          "
+                        >
+                          <span class="conn-avail-dot" :data-ok="conn.available"></span>
+                          <span class="menu-opt-body">
+                            <span class="menu-opt-title">{{ conn.label }}</span>
+                            <span class="menu-opt-sub">
+                              {{ getConnectionKindLabel(conn.kind) }}
+                              <template v-if="conn.model"> · {{ conn.model }}</template>
+                              <template v-if="!conn.available">
+                                · {{ conn.kind === 'openai-compatible' ? '未就绪' : '未检测到命令' }}
+                              </template>
+                            </span>
+                          </span>
+                        </button>
+                        <div class="menu-divider"></div>
+                        <button
+                          type="button"
+                          class="menu-action interactive"
+                          @click="
+                            activePopup = null;
+                            showConnectionsModal = true;
+                          "
+                        >
+                          连接设置…
+                        </button>
+                      </div>
+                    </Transition>
+                  </div>
+
+                  <template v-if="isSessionBusy && isContinuingSession">
+                    <button
+                      type="button"
+                      class="btn btn-danger interactive composer-submit-btn"
+                      :disabled="isCancelling"
+                      aria-label="停止"
+                      @click="handleCancelSession"
+                    >
+                      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                        <rect x="2" y="2" width="8" height="8" rx="1.5" fill="currentColor" />
+                      </svg>
+                      <span>{{ isCancelling ? '停止中' : '停止' }}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      class="btn btn-primary interactive composer-submit-btn"
+                      :disabled="isSending || !draftText.trim()"
+                      aria-label="调整任务"
+                      @click="submitMessage(false, true)"
+                    >
+                      <span>{{ isSending ? '提交中' : '调整任务' }}</span>
+                    </button>
+                  </template>
+
+                  <button
+                    v-else
+                    type="button"
+                    class="composer-send-circle interactive"
+                    :disabled="isSending || !draftText.trim()"
+                    aria-label="发送"
+                    @click="submitMessage(false, false)"
+                  >
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <path
+                        d="M8 12.8V3.5M8 3.5L4.3 7.2M8 3.5L11.7 7.2"
+                        stroke="currentColor"
+                        stroke-width="1.7"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </footer>
+      </div>
+
         <!-- ============================================================ -->
         <!-- 3. RIGHT CONTEXTUAL INSPECTOR (Diff / Review / Apply / Plan) -->
         <!-- ============================================================ -->
@@ -3558,8 +3903,8 @@ onBeforeUnmount(() => {
                 v-model="reviewBaseInput"
                 type="text"
                 class="field-input diff-base-input mono"
-                placeholder="指定比较基线 (如 HEAD~1 或 commit)，留空随 HEAD"
-                aria-label="指定 Git 比较基线"
+                placeholder=""
+                aria-label="比较基线引用"
               />
               <button
                 type="submit"
@@ -3579,13 +3924,13 @@ onBeforeUnmount(() => {
               </button>
             </form>
 
-            <div v-if="diffLoading && !diffData" class="insp-empty">正在读取工作区差异…</div>
+            <div v-if="diffLoading && !diffData" class="insp-empty">正在读取变更…</div>
             <div v-else-if="diffError" class="insp-error">{{ diffError }}</div>
             <div
               v-else-if="diffData && diffData.files.length === 0 && !diffData.patch"
               class="insp-empty"
             >
-              当前工作目录尚无未提交或新建的文件变更
+              无文件变更
             </div>
 
             <template v-else-if="diffData">
@@ -3686,7 +4031,7 @@ onBeforeUnmount(() => {
             <div class="insp-section">
               <h3 class="insp-sec-title">任务步骤</h3>
               <div v-if="planItems.length === 0" class="insp-empty">
-                当前会话暂未发布步骤清单
+                暂无步骤清单
               </div>
               <ul v-else class="plan-checklist">
                 <li
@@ -3751,424 +4096,12 @@ onBeforeUnmount(() => {
                 "
                 class="insp-empty"
               >
-                当前连接尚未上报速度或 Token 用量
+                未上报速率或用量
               </p>
             </div>
           </div>
         </aside>
       </div>
-
-      <!-- ── Always-Available Tactile Floating Composer ─────────────────── -->
-      <footer class="composer-dock" aria-label="任务输入台">
-        <div class="composer-frame">
-          <!-- Docked Pending Approval Strip (if scrolled away or in Team mode) -->
-          <div
-            v-if="pendingApprovals.length > 0 && stageMode === 'conversation' && !isExternalSession"
-            class="docked-approval-strip"
-          >
-            <div class="docked-approval-info">
-              <span class="status-pill" data-tone="wait">待审批 ({{ pendingApprovals.length }})</span>
-              <span class="mono docked-approval-cmd">
-                {{ pendingApprovals[0].name }}: {{ pendingApprovals[0].detail }}
-              </span>
-            </div>
-            <div class="docked-approval-btns">
-              <button
-                type="button"
-                class="btn btn-approve interactive"
-                :disabled="submittingApprovals[pendingApprovals[0].approvalId]"
-                @click="handleApprovalDecision(pendingApprovals[0].approvalId, true)"
-              >
-                允许
-              </button>
-              <button
-                type="button"
-                class="btn btn-danger interactive"
-                :disabled="submittingApprovals[pendingApprovals[0].approvalId]"
-                @click="handleApprovalDecision(pendingApprovals[0].approvalId, false)"
-              >
-                拒绝
-              </button>
-            </div>
-          </div>
-
-          <!-- Send Failure Inline Retry Strip (preserves exact requestId) -->
-          <div v-if="sendError" class="composer-error-strip" role="alert">
-            <span>{{ sendError }}</span>
-            <button
-              v-if="pendingSubmission"
-              type="button"
-              class="btn btn-secondary interactive"
-              :disabled="isSending"
-              @click="submitMessage(true)"
-            >
-              重试发送
-            </button>
-          </div>
-
-          <!-- Read-only External Session Bar (supports native folder attach for diff review) -->
-          <div v-if="isExternalSession && stageMode === 'conversation'" class="external-composer-bar">
-            <span>此会话为外部导入的原始记录（只读），可关联本地目录审阅差异与复核</span>
-            <div class="external-bar-actions">
-              <button
-                v-if="!effectiveWorkspacePath"
-                type="button"
-                class="btn btn-secondary interactive"
-                @click="handlePickOrAttachWorkspace"
-              >
-                关联目录查看差异
-              </button>
-              <button
-                v-else
-                type="button"
-                class="btn btn-secondary interactive"
-                @click="openInspector('diff')"
-              >
-                查看目录差异
-              </button>
-              <button type="button" class="btn btn-primary interactive" @click="startNewDraft()">
-                新建可执行任务
-              </button>
-            </div>
-          </div>
-
-          <!-- Live Tactile Composer Card -->
-          <div v-else class="tactile-composer">
-            <textarea
-              ref="composerTextareaRef"
-              v-model="draftText"
-              class="composer-textarea"
-              rows="1"
-              :placeholder="
-                stageMode === 'team'
-                  ? '委派新并行代理任务（Enter 发送，Shift+Enter 换行）…'
-                  : isSessionBusy && isContinuingSession
-                    ? '输入新指示并按 Enter 调整当前任务（保留已有产物继续），或点击停止…'
-                    : activeSession
-                      ? '继续追问、补充约束或调整方向（Enter 发送，Shift+Enter 换行）…'
-                      : '描述你要完成的目标，可随时关联本地文件夹或 Git 仓库…'
-              "
-              aria-label="输入任务目标或追问内容"
-              @input="resizeComposerTextarea"
-              @blur="handleComposerBlur"
-              @keydown="handleComposerKeydown"
-            ></textarea>
-
-            <div class="composer-controls">
-              <div class="composer-controls-left">
-                <!-- 1. Connection Selector (Anchored 150ms Popup, Ctrl+/) -->
-                <div class="popup-anchor">
-                  <button
-                    ref="connectionTriggerRef"
-                    type="button"
-                    class="ctrl-chip interactive"
-                    :disabled="Boolean(activeSession && stageMode === 'conversation')"
-                    :title="
-                      activeSession && stageMode === 'conversation'
-                        ? '当前会话已绑定模型连接'
-                        : '选择模型连接 (Ctrl+/)'
-                    "
-                    aria-haspopup="listbox"
-                    :aria-expanded="activePopup === 'connection'"
-                    @click="
-                      !(activeSession && stageMode === 'conversation') &&
-                        togglePopup('connection')
-                    "
-                  >
-                    <span
-                      class="conn-avail-dot"
-                      :data-ok="effectiveConnection?.available ?? false"
-                    ></span>
-                    <span>
-                      {{
-                        effectiveConnection
-                          ? effectiveConnection.label
-                          : '添加模型连接'
-                      }}
-                    </span>
-                    <svg
-                      v-if="!(activeSession && stageMode === 'conversation')"
-                      width="12"
-                      height="12"
-                      viewBox="0 0 16 16"
-                      fill="none"
-                      aria-hidden="true"
-                    >
-                      <path
-                        d="M4.5 6.5L8 10L11.5 6.5"
-                        stroke="currentColor"
-                        stroke-width="1.4"
-                        stroke-linecap="round"
-                      />
-                    </svg>
-                  </button>
-
-                  <Transition name="anchored-popup">
-                    <div
-                      v-if="activePopup === 'connection'"
-                      class="anchored-menu"
-                      role="listbox"
-                      aria-label="可用模型连接"
-                    >
-                      <div v-if="connections.length === 0" class="menu-empty">
-                        尚未配置本地或 API 模型连接
-                      </div>
-                      <button
-                        v-for="conn in connections"
-                        :key="conn.id"
-                        type="button"
-                        role="option"
-                        :aria-selected="draftConnectionId === conn.id"
-                        class="menu-option interactive"
-                        :class="{ 'menu-option--selected': draftConnectionId === conn.id }"
-                        @click="
-                          draftConnectionId = conn.id;
-                          activePopup = null;
-                        "
-                      >
-                        <span class="conn-avail-dot" :data-ok="conn.available"></span>
-                        <span class="menu-opt-body">
-                          <span class="menu-opt-title">{{ conn.label }}</span>
-                          <span class="menu-opt-sub">
-                            {{ getConnectionKindLabel(conn.kind) }}
-                            <template v-if="conn.model"> · {{ conn.model }}</template>
-                            <template v-if="!conn.available"> · 未就绪</template>
-                          </span>
-                        </span>
-                      </button>
-                      <div class="menu-divider"></div>
-                      <button
-                        type="button"
-                        class="menu-action interactive"
-                        @click="
-                          activePopup = null;
-                          showConnectionsModal = true;
-                        "
-                      >
-                        + 管理或添加连接…
-                      </button>
-                    </div>
-                  </Transition>
-                </div>
-
-                <!-- 2. Execution Mode Selector (ask / plan / isolated) -->
-                <div class="popup-anchor">
-                  <button
-                    ref="modeTriggerRef"
-                    type="button"
-                    class="ctrl-chip interactive"
-                    :disabled="Boolean(activeSession && stageMode === 'conversation')"
-                    :title="getModeMeta(effectiveMode).description"
-                    aria-haspopup="listbox"
-                    :aria-expanded="activePopup === 'mode'"
-                    @click="
-                      !(activeSession && stageMode === 'conversation') && togglePopup('mode')
-                    "
-                  >
-                    <span>{{ getModeMeta(effectiveMode).label }}</span>
-                    <svg
-                      v-if="!(activeSession && stageMode === 'conversation')"
-                      width="12"
-                      height="12"
-                      viewBox="0 0 16 16"
-                      fill="none"
-                      aria-hidden="true"
-                    >
-                      <path
-                        d="M4.5 6.5L8 10L11.5 6.5"
-                        stroke="currentColor"
-                        stroke-width="1.4"
-                        stroke-linecap="round"
-                      />
-                    </svg>
-                  </button>
-
-                  <Transition name="anchored-popup">
-                    <div
-                      v-if="activePopup === 'mode'"
-                      class="anchored-menu"
-                      role="listbox"
-                      aria-label="会话执行模式"
-                    >
-                      <button
-                        v-for="m in (['ask', 'plan', 'isolated'] as SessionMode[])"
-                        :key="m"
-                        type="button"
-                        role="option"
-                        :aria-selected="draftMode === m"
-                        class="menu-option interactive"
-                        :class="{ 'menu-option--selected': draftMode === m }"
-                        @click="
-                          draftMode = m;
-                          activePopup = null;
-                        "
-                      >
-                        <span class="menu-opt-body">
-                          <span class="menu-opt-title">{{ getModeMeta(m).label }}</span>
-                          <span class="menu-opt-sub">{{ getModeMeta(m).description }}</span>
-                        </span>
-                      </button>
-                    </div>
-                  </Transition>
-                </div>
-
-                <!-- 3. Skill Selector -->
-                <div v-if="skills.length > 0 || effectiveSkill" class="popup-anchor">
-                  <button
-                    ref="skillTriggerRef"
-                    type="button"
-                    class="ctrl-chip interactive"
-                    :class="{ 'ctrl-chip--accent': Boolean(effectiveSkill) }"
-                    :disabled="Boolean(activeSession && stageMode === 'conversation')"
-                    aria-haspopup="listbox"
-                    :aria-expanded="activePopup === 'skill'"
-                    @click="
-                      !(activeSession && stageMode === 'conversation') && togglePopup('skill')
-                    "
-                  >
-                    <span>{{ effectiveSkill ? `技能: ${effectiveSkill.name}` : '选用技能' }}</span>
-                  </button>
-
-                  <Transition name="anchored-popup">
-                    <div
-                      v-if="activePopup === 'skill'"
-                      class="anchored-menu anchored-menu--wide"
-                      role="listbox"
-                      aria-label="专家技能列表"
-                    >
-                      <div class="menu-search-box">
-                        <input
-                          v-model="skillFilter"
-                          type="text"
-                          class="field-input menu-search-input"
-                          placeholder="搜索技能或作者…"
-                          aria-label="搜索技能"
-                        />
-                      </div>
-                      <button
-                        v-if="draftSkillId"
-                        type="button"
-                        class="menu-option interactive"
-                        @click="
-                          draftSkillId = null;
-                          activePopup = null;
-                        "
-                      >
-                        <span class="menu-opt-title">不使用预设技能</span>
-                      </button>
-                      <button
-                        v-for="sk in filteredSkills"
-                        :key="sk.id"
-                        type="button"
-                        role="option"
-                        :aria-selected="draftSkillId === sk.id"
-                        class="menu-option interactive"
-                        :class="{ 'menu-option--selected': draftSkillId === sk.id }"
-                        @click="
-                          draftSkillId = sk.id;
-                          activePopup = null;
-                        "
-                      >
-                        <span class="menu-opt-body">
-                          <span class="menu-opt-title">
-                            {{ sk.name }}
-                            <span v-if="sk.author" class="skill-author">· {{ sk.author }}</span>
-                          </span>
-                          <span class="menu-opt-sub">{{ sk.description }}</span>
-                        </span>
-                      </button>
-                    </div>
-                  </Transition>
-                </div>
-
-                <!-- 4. Folder Attach / Clear in Composer -->
-                <div class="folder-inline-group">
-                  <button
-                    type="button"
-                    class="ctrl-chip interactive"
-                    :title="effectiveWorkspacePath || '关联或新建本地工作文件夹'"
-                    @click="handlePickOrAttachWorkspace"
-                  >
-                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                      <path
-                        d="M2.2 4.5C2.2 3.95 2.65 3.5 3.2 3.5H6.3L7.6 5H12.8C13.35 5 13.8 5.45 13.8 6V11.8C13.8 12.35 13.35 12.8 12.8 12.8H3.2C2.65 12.8 2.2 12.35 2.2 11.8V4.5Z"
-                        stroke="currentColor"
-                        stroke-width="1.35"
-                      />
-                    </svg>
-                    <span>
-                      {{
-                        effectiveWorkspacePath
-                          ? getPathBasename(effectiveWorkspacePath)
-                          : '目录'
-                      }}
-                    </span>
-                  </button>
-                  <button
-                    v-if="!isContinuingSession && draftWorkspacePath"
-                    type="button"
-                    class="ctrl-chip-clear interactive"
-                    title="移除所选目录"
-                    aria-label="移除所选目录"
-                    @click="clearDraftWorkspace"
-                  >
-                    ×
-                  </button>
-                </div>
-              </div>
-
-              <!-- Right Actions: Stop vs Steer ("调整任务") when busy, or Send -->
-              <div class="composer-controls-right">
-                <template v-if="isSessionBusy && isContinuingSession">
-                  <button
-                    type="button"
-                    class="btn btn-danger interactive composer-submit-btn"
-                    :disabled="isCancelling"
-                    aria-label="停止当前运行中的任务"
-                    @click="handleCancelSession"
-                  >
-                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                      <rect x="2" y="2" width="8" height="8" rx="1.5" fill="currentColor" />
-                    </svg>
-                    <span>{{ isCancelling ? '停止中' : '停止' }}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    class="btn btn-primary interactive composer-submit-btn"
-                    :disabled="isSending || !draftText.trim()"
-                    title="保留现有产物、中断当前轮次并按新指示继续 (Enter)"
-                    aria-label="调整当前运行中的任务"
-                    @click="submitMessage(false, true)"
-                  >
-                    <span>{{ isSending ? '提交中' : '调整任务' }}</span>
-                  </button>
-                </template>
-
-                <button
-                  v-else
-                  type="button"
-                  class="btn btn-primary interactive composer-submit-btn"
-                  :disabled="isSending || !draftText.trim()"
-                  aria-label="发送任务指令"
-                  @click="submitMessage(false, false)"
-                >
-                  <span>{{ isSending ? '发送中' : '发送' }}</span>
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path
-                      d="M8 12.8V3.5M8 3.5L4.3 7.2M8 3.5L11.7 7.2"
-                      stroke="currentColor"
-                      stroke-width="1.6"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    />
-                  </svg>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </footer>
     </div>
 
     <!-- ── Connections Management Modal (Teleport to body) ────────────── -->
@@ -4203,14 +4136,14 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="modal-body">
-              <!-- Discovered & Configured Connections -->
-              <div class="conn-section-label">已配置连接</div>
-              <div v-if="connections.length === 0" class="conn-empty">
-                当前尚无连接，请在下方添加本地官方代理或兼容 API
+              <!-- Configured API Connections vs Local CLI Discovery -->
+              <div class="conn-section-label">API 连接</div>
+              <div v-if="apiConnections.length === 0" class="conn-empty">
+                未添加 API 连接
               </div>
               <div v-else class="conn-list">
                 <div
-                  v-for="c in connections"
+                  v-for="c in apiConnections"
                   :key="c.id"
                   class="conn-card"
                   :class="{ 'conn-card--selected': draftConnectionId === c.id }"
@@ -4219,7 +4152,41 @@ onBeforeUnmount(() => {
                     <div class="conn-card-top">
                       <span class="conn-avail-dot" :data-ok="c.available"></span>
                       <span class="conn-card-label">{{ c.label }}</span>
-                      <span class="meta-tag">{{ getConnectionKindLabel(c.kind) }}</span>
+                      <span v-if="c.billing" class="meta-tag">{{ c.billing }}</span>
+                    </div>
+                    <div class="conn-card-detail">
+                      <span v-if="c.model" class="mono">{{ c.model }}</span>
+                      <span v-if="c.detail">{{ c.detail }}</span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    class="btn btn-secondary interactive"
+                    @click="
+                      draftConnectionId = c.id;
+                      showConnectionsModal = false;
+                    "
+                  >
+                    选用
+                  </button>
+                </div>
+              </div>
+
+              <div v-if="cliConnections.length > 0" class="conn-section-label">本机 CLI 检测</div>
+              <div v-if="cliConnections.length > 0" class="conn-list">
+                <div
+                  v-for="c in cliConnections"
+                  :key="c.id"
+                  class="conn-card"
+                  :class="{ 'conn-card--selected': draftConnectionId === c.id }"
+                >
+                  <div class="conn-card-main">
+                    <div class="conn-card-top">
+                      <span class="conn-avail-dot" :data-ok="c.available"></span>
+                      <span class="conn-card-label">{{ c.label }}</span>
+                      <span class="meta-tag">
+                        {{ c.available ? '已检测到命令' : '未检测到命令' }}
+                      </span>
                       <span v-if="c.billing" class="meta-tag">{{ c.billing }}</span>
                     </div>
                     <div class="conn-card-detail">
@@ -4251,7 +4218,7 @@ onBeforeUnmount(() => {
                     :class="{ 'seg-btn--active': connFormTab === 'runner' }"
                     @click="connFormTab = 'runner'"
                   >
-                    本地官方代理 (Codex / Claude / Antigravity)
+                    本机 CLI (Codex / Claude / Antigravity)
                   </button>
                   <button
                     type="button"
@@ -4269,7 +4236,7 @@ onBeforeUnmount(() => {
                   <template v-if="connFormTab === 'runner'">
                     <div class="form-row-grid">
                       <div>
-                        <label class="field-label" for="runner-kind">代理类型</label>
+                        <label class="field-label" for="runner-kind">CLI 类型</label>
                         <select
                           id="runner-kind"
                           :value="runnerForm.kind"
@@ -4280,19 +4247,19 @@ onBeforeUnmount(() => {
                             )
                           "
                         >
-                          <option value="codex">Codex (本地 CLI)</option>
-                          <option value="claude">Claude Code (本地 CLI)</option>
-                          <option value="antigravity">Google Antigravity (本地)</option>
+                          <option value="codex">Codex</option>
+                          <option value="claude">Claude Code</option>
+                          <option value="antigravity">Google Antigravity</option>
                         </select>
                       </div>
                       <div>
-                        <label class="field-label" for="runner-label">显示名称</label>
+                        <label class="field-label" for="runner-label">名称</label>
                         <input
                           id="runner-label"
                           v-model="runnerForm.label"
                           type="text"
                           class="field-input"
-                          placeholder="例如：Codex 主力"
+                          placeholder=""
                         />
                       </div>
                     </div>
@@ -4303,46 +4270,43 @@ onBeforeUnmount(() => {
                         v-model="runnerForm.model"
                         type="text"
                         class="field-input mono"
-                        placeholder="留空则沿用本地代理默认模型"
+                        placeholder=""
                       />
-                      <div class="field-hint">
-                        自动探测本机已安装命令；登录态与配额提示在实际执行时由代理原样返回
-                      </div>
                     </div>
                   </template>
 
                   <template v-else>
                     <div class="form-row-grid">
                       <div>
-                        <label class="field-label" for="api-label">连接名称</label>
+                        <label class="field-label" for="api-label">名称</label>
                         <input
                           id="api-label"
                           v-model="apiForm.label"
                           type="text"
                           class="field-input"
-                          placeholder="例如：DeepSeek API"
+                          placeholder=""
                         />
                       </div>
                       <div>
-                        <label class="field-label" for="api-model">模型名称</label>
+                        <label class="field-label" for="api-model">模型 ID</label>
                         <input
                           id="api-model"
                           v-model="apiForm.model"
                           type="text"
                           class="field-input mono"
-                          placeholder="例如：deepseek-chat"
+                          placeholder=""
                         />
                       </div>
                     </div>
 
                     <div>
-                      <label class="field-label" for="api-base">接口地址 (Base URL)</label>
+                      <label class="field-label" for="api-base">Base URL</label>
                       <input
                         id="api-base"
                         v-model="apiForm.baseUrl"
                         type="url"
                         class="field-input mono"
-                        placeholder="https://api.openai.com/v1"
+                        placeholder=""
                       />
                     </div>
 
@@ -4354,8 +4318,8 @@ onBeforeUnmount(() => {
                           v-model="apiForm.authMode"
                           class="field-select"
                         >
-                          <option value="apiKey">直接输入密钥 (系统加密存储)</option>
-                          <option value="envName">读取本机环境变量</option>
+                          <option value="apiKey">API Key</option>
+                          <option value="envName">环境变量</option>
                         </select>
                       </div>
                       <div v-if="apiForm.authMode === 'apiKey'">
@@ -4366,7 +4330,7 @@ onBeforeUnmount(() => {
                           type="password"
                           autocomplete="off"
                           class="field-input mono"
-                          placeholder="sk-..."
+                          placeholder=""
                         />
                       </div>
                       <div v-else>
@@ -4376,7 +4340,7 @@ onBeforeUnmount(() => {
                           v-model="apiForm.envName"
                           type="text"
                           class="field-input mono"
-                          placeholder="OPENAI_API_KEY"
+                          placeholder=""
                         />
                       </div>
                     </div>
@@ -4731,6 +4695,10 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
+.topbar--minimal {
+  border-bottom-color: transparent;
+}
+
 .topbar-left {
   min-width: 0;
   display: flex;
@@ -4855,11 +4823,34 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
+.center-stage-col {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.center-stage-col--empty {
+  justify-content: center;
+  align-items: center;
+  padding: 0 24px 44px;
+  overflow-y: auto;
+}
+
+.center-stage-col--empty .composer-dock {
+  width: 100%;
+  max-width: 708px;
+  padding: 0;
+}
+
 /* ── Spatial Team / Parallel Activity Stage ─────────────────────────────── */
 
 .team-stage {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   position: relative;
   overflow: hidden;
@@ -4868,39 +4859,25 @@ onBeforeUnmount(() => {
   background-size: 20px 20px;
 }
 
+.team-stage--empty {
+  background-image: none;
+}
+
 .team-canvas-scroll {
   flex: 1;
+  min-height: 0;
   overflow: auto;
   position: relative;
 }
 
 .team-empty-state {
-  max-width: 440px;
-  margin: 12vh auto 0;
-  padding: 28px 24px;
-  border-radius: var(--radius-xl);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  text-align: center;
-}
-
-.team-empty-glyph {
-  color: var(--muted);
-  margin-bottom: 12px;
-}
-
-.empty-heading {
-  margin: 0 0 8px;
-  font-size: 16px;
-  font-weight: 500;
-  color: var(--ink);
-}
-
-.empty-sub {
-  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  min-height: 240px;
   font-size: 13px;
-  line-height: 1.65;
-  color: var(--muted);
+  color: var(--faint);
 }
 
 .spatial-board {
@@ -5331,68 +5308,56 @@ onBeforeUnmount(() => {
 
 /* ── Conversation Transcript Stage ──────────────────────────────────────── */
 
+.empty-hero {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  margin-bottom: 26px;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.empty-hero-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ink);
+}
+
+.empty-hero-mark {
+  color: var(--ink);
+  flex-shrink: 0;
+}
+
+.empty-hero-name {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+
 .conversation-stage {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   position: relative;
+  overflow: hidden;
 }
 
 .transcript-scroll {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 24px 20px 16px;
+  padding: 24px 24px 16px;
 }
 
 .transcript-column {
-  max-width: 780px;
+  max-width: 708px;
   margin: 0 auto;
   width: 100%;
-}
-
-.draft-stage-intro {
-  margin: 14vh auto 24px;
-  max-width: 620px;
-}
-
-.draft-heading {
-  margin: 0 0 8px;
-  font-size: 20px;
-  font-weight: 500;
-  line-height: 1.35;
-  color: var(--ink);
-}
-
-.draft-sub {
-  margin: 0 0 20px;
-  font-size: 14px;
-  line-height: 1.65;
-  color: var(--muted);
-}
-
-.draft-quick-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.context-pill {
-  height: 32px;
-  padding: 0 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--muted);
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 13px;
-}
-
-.context-pill:hover {
-  color: var(--ink);
-  border-color: var(--line-strong);
 }
 
 .session-loading {
@@ -6164,31 +6129,49 @@ onBeforeUnmount(() => {
   text-align: right;
 }
 
-/* ── Tactile Floating Composer & Anchored 150ms Popups ──────────────────── */
-
-@keyframes shift-composer-enter {
-  from {
-    opacity: 0;
-    transform: translateY(10px) scale(0.95);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
+/* ── Tactile Persistent Composer & Anchored 150ms Popups ────────────────── */
 
 .composer-dock {
   flex-shrink: 0;
-  padding: 8px 20px 16px;
+  padding: 6px 24px 16px;
   background: var(--bg);
 }
 
 .composer-frame {
-  max-width: 780px;
+  max-width: 708px;
+  width: 100%;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.composer-context-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 2px;
+}
+
+.context-trigger {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-md);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  transition:
+    color var(--dur-1) var(--ease-out),
+    background-color var(--dur-1) var(--ease-out);
+}
+
+.context-trigger:not(:disabled):hover {
+  color: var(--ink);
+  background: var(--surface-2);
 }
 
 .docked-approval-strip,
@@ -6236,18 +6219,28 @@ onBeforeUnmount(() => {
 }
 
 .tactile-composer {
-  transform-origin: bottom center;
   border-radius: var(--radius-xl);
   background: var(--surface);
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--line);
   box-shadow:
-    0 0 0 4px var(--bg),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 12px 30px -10px rgba(8, 13, 20, 0.24),
-    0 2px 6px -2px rgba(8, 13, 20, 0.12);
-  padding: 10px 12px 10px 14px;
-  animation: shift-composer-enter 240ms var(--ease-composer) both;
-  transition: border-color var(--dur-1) var(--ease-out);
+    0 8px 28px -8px rgba(11, 18, 25, 0.08),
+    0 2px 6px -2px rgba(11, 18, 25, 0.04);
+  padding: 12px 14px 12px 16px;
+  transition:
+    border-color var(--dur-1) var(--ease-out),
+    box-shadow var(--dur-1) var(--ease-out);
+}
+
+:global(.dark) .tactile-composer {
+  border-color: var(--line-strong);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.04),
+    0 12px 30px -10px rgba(2, 6, 12, 0.42),
+    0 2px 6px -2px rgba(2, 6, 12, 0.24);
+}
+
+.tactile-composer:hover {
+  border-color: var(--line-strong);
 }
 
 .tactile-composer:focus-within {
@@ -6256,7 +6249,7 @@ onBeforeUnmount(() => {
 
 .composer-textarea {
   width: 100%;
-  min-height: 44px;
+  min-height: 52px;
   max-height: 200px;
   border: 0;
   outline: none;
@@ -6275,6 +6268,7 @@ onBeforeUnmount(() => {
 
 .composer-controls {
   margin-top: 8px;
+  min-height: 32px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -6315,6 +6309,16 @@ onBeforeUnmount(() => {
 .ctrl-chip--accent {
   color: var(--accent);
   border-color: var(--accent);
+}
+
+.ctrl-chip--plain {
+  border-color: transparent;
+  background: transparent;
+}
+
+.ctrl-chip--plain:not(:disabled):hover {
+  border-color: transparent;
+  background: var(--surface-2);
 }
 
 .folder-inline-group {
@@ -6364,6 +6368,12 @@ onBeforeUnmount(() => {
 
 .anchored-menu--wide {
   width: 320px;
+}
+
+.anchored-menu--right {
+  left: auto;
+  right: 0;
+  transform-origin: bottom right;
 }
 
 .anchored-popup-enter-active {
@@ -6458,6 +6468,29 @@ onBeforeUnmount(() => {
   height: 30px;
   padding: 0 13px;
   border-radius: var(--radius-md);
+}
+
+.composer-send-circle {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-pill);
+  background: var(--primary);
+  color: var(--on-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition:
+    transform var(--dur-1) var(--ease-out),
+    opacity var(--dur-1) var(--ease-out);
+}
+
+.composer-send-circle:not(:disabled):active {
+  transform: scale(0.95);
+}
+
+.composer-send-circle:disabled {
+  opacity: 0.36;
 }
 
 .composer-controls-right {
@@ -6677,9 +6710,6 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tactile-composer {
-    animation: none;
-  }
   .spatial-edge--live {
     animation: none;
   }

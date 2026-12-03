@@ -185,19 +185,26 @@ export interface ActivityPlanSummary {
   total: number;
 }
 
+export type ActivityNodeStatus =
+  | SessionStatus
+  | 'unknown'
+  | 'pendingInit'
+  | 'errored'
+  | 'shutdown'
+  | 'notFound'
+  | (string & {});
+
 export interface ActivityNode {
   id: string;
   sessionId: string;
   title: string;
   provider: string;
   model: string | null;
-  status: SessionStatus;
+  status: ActivityNodeStatus;
   tool: string | null;
   plan: ActivityPlanSummary | null;
   tokensPerSecond: number | null;
-  rateSource?: string | null;
-  usageSource?: string | null;
-  source?: string | null;
+  speedSource?: string | null;
   workspacePath: string | null;
   skillId: string | null;
   updatedAt: number;

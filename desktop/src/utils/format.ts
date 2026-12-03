@@ -1,4 +1,9 @@
-import type { ConnectionKind, SessionMode, SessionStatus } from '@/types/protocol';
+import type {
+  ActivityNodeStatus,
+  ConnectionKind,
+  SessionMode,
+  SessionStatus,
+} from '@/types/protocol';
 
 export type StatusTone = 'run' | 'wait' | 'block' | 'done' | 'fail' | 'neutral';
 
@@ -153,23 +158,48 @@ export function formatRateTooltip(source?: string | null): string {
   return `生成速率来源: ${source}`;
 }
 
-export function getSessionStatusMeta(status: SessionStatus): { label: string; tone: StatusTone } {
+export function isLiveActivityStatus(status: SessionStatus | ActivityNodeStatus): boolean {
+  return (
+    status === 'running' ||
+    status === 'awaiting_approval' ||
+    status === 'pendingInit' ||
+    status === 'pending_init'
+  );
+}
+
+export function getSessionStatusMeta(
+  status: SessionStatus | ActivityNodeStatus | null | undefined,
+): { label: string; tone: StatusTone } {
+  if (!status || status === 'unknown') {
+    return { label: '', tone: 'neutral' };
+  }
   switch (status) {
     case 'running':
       return { label: '运行中', tone: 'run' };
     case 'awaiting_approval':
       return { label: '等待审批', tone: 'wait' };
+    case 'pendingInit':
+    case 'pending_init':
+      return { label: '初始化中', tone: 'wait' };
     case 'completed':
       return { label: '已完成', tone: 'done' };
     case 'failed':
       return { label: '失败', tone: 'fail' };
+    case 'errored':
+      return { label: '出错', tone: 'fail' };
     case 'interrupted':
       return { label: '已中断', tone: 'block' };
     case 'cancelled':
       return { label: '已取消', tone: 'neutral' };
+    case 'shutdown':
+      return { label: '已关闭', tone: 'neutral' };
+    case 'notFound':
+    case 'not_found':
+      return { label: '未找到', tone: 'neutral' };
     case 'idle':
-    default:
       return { label: '就绪', tone: 'neutral' };
+    default:
+      return { label: String(status), tone: 'neutral' };
   }
 }
 
