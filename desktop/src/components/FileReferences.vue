@@ -3,7 +3,8 @@ import { computed, provide, ref, watch } from 'vue';
 import { requestApi } from '@/services/api';
 import { parseMarkdownBlocks, type InlineSpan } from '@/utils/markdown';
 import { barePath, fileDestination, fileLinks, type FileLink } from '@/utils/fileReferences';
-import type { PreviewTarget } from '@/utils/preview';
+import { isVisualFile, type PreviewTarget } from '@/utils/preview';
+import InlineArtifact from './InlineArtifact.vue';
 const props = defineProps<{
   sessionId?: string;
   turnId?: string | null;
@@ -74,6 +75,16 @@ const extra = computed(() => {
     (f) => f.produced && !mentioned.has(f.path) && mentioned.add(f.path),
   );
 });
+const inlineTargets = computed(() => {
+  const m=manifest.value;
+  if(!m) return [];
+  const seen=new Set<string>();
+  return m.files.flatMap(file=>{
+    if (file.receipt || !isVisualFile(file.path) || seen.has(file.path)) return [];
+    seen.add(file.path);
+    return [{sessionId:m.sessionId,turnId:m.turnId,anchor:m.seq,path:file.path}];
+  });
+});
 async function open(file: FileLink, line?: number) {
   const m = manifest.value;
   if (!m) return;
@@ -83,7 +94,7 @@ async function open(file: FileLink, line?: number) {
     return;
   }
   const target = { sessionId: m.sessionId, turnId: m.turnId, anchor: m.seq, path: file.path, line };
-  if (!/\.(html?|pdf|docx|xlsx|pptx|odt|ods|odp|mp4|webm|mp3|wav)$/i.test(file.path)) {
+  if (!/\.(pdf|docx|xlsx|pptx|odt|ods|odp|mp4|webm|mp3|wav)$/i.test(file.path)) {
     emit('preview', target);
     return;
   }
@@ -105,6 +116,7 @@ provide(fileLinks, { find: (text) => byPath.value.get(text), open });
       {{ f.path }}
     </button>
   </div>
+  <InlineArtifact v-for="target in inlineTargets" :key="target.path" :target="target" @expand="t=>emit('preview',t)" />
   <p v-if="error" role="status">{{ error }}</p>
 </template>
 <style scoped>

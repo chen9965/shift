@@ -40,6 +40,7 @@ const props = defineProps<{
   connections: Connection[];
   skills: Skill[];
   employees: TeamEmployee[];
+  preferredEmployees:string[];
   catalogs: Record<string, ConnectionCatalogState | undefined>;
   parentSessionId: string | null;
   readOnly: boolean;
@@ -65,6 +66,7 @@ const emit = defineEmits<{
   session: [id:string, view?:{runId:string;task:string|null;panel:'board'|'members'|'team'|'results'|'dependencies'}];
   preview: [target: PreviewTarget];
   employeesChanged: [];
+  prefer:[id:string];
   changes: [id: string];
   'update:selectedRunId': [id: string | null];
   toast: [message: string, tone: 'neutral' | 'done' | 'fail'];
@@ -128,13 +130,28 @@ async function changeEmployee(e: TeamEmployee, action: 'rename' | 'remove') {
   } catch (e) { error.value=e instanceof Error ? e.message : String(e); }
   finally {busy.value=false;}
 }
-function assignMember(e: TeamEmployee, event: MouseEvent) {
+const addWorkerButton = ref<HTMLButtonElement | null>(null);
+function assignMember(e: TeamEmployee, button: HTMLElement) {
   if (!e.skillId || workers.value.some(w => w.employeeId === e.id)) return;
-  custom.value=true;
-  if (autoChoice.value?.model) {
-    workers.value.push({ id:createUuid(),employeeId:e.id,name:e.name,skillId:e.skillId,connectionId:autoChoice.value.connectionId,model:autoChoice.value.model });
-    if (workers.value.length > 1 && autoChoice.value) {planner.value ??= autoChoice.value; planned.value=true;}
-  } else {openPicker('@add-worker',event); pendingEmployee.value=e;}
+  const selection = autoChoice.value?.model ? autoChoice.value : workers.value[0] ?? planner.value;
+  if (selection?.model) {
+    workers.value.push({id:createUuid(),employeeId:e.id,name:e.name,skillId:e.skillId,connectionId:selection.connectionId,model:selection.model});
+    if (workers.value.length === 2 && !singleSplitOptIn.value && !manual.value.length) {
+      planner.value ??= {connectionId:selection.connectionId,model:selection.model};
+      planned.value = true;
+    }
+  } else {
+    anchor.value=button;
+    picker.value='@add-worker';
+    pendingEmployee.value=e;
+  }
+}
+async function includeEmployee(e: TeamEmployee): Promise<boolean> {
+  if (!custom.value) return false;
+  emit('configure');
+  await nextTick();
+  if (addWorkerButton.value) assignMember(e, addWorkerButton.value);
+  return true;
 }
 const inspectedAttemptIdx = reactive<Record<string, number>>({});
 
@@ -542,7 +559,7 @@ async function create(): Promise<void> {
   const context = { ...(props.parentSessionId ? {parentSessionId:props.parentSessionId} : {}), ...(props.readOnly ? {readOnly:true} : {}) };
   const data = !custom.value ? {
     ...context,
-    goal: cleanGoal, automatic: true, selection: autoChoice.value, mode: mode.value, workspacePath: workspace.value,
+    goal: cleanGoal, automatic: true, ...(props.preferredEmployees.length ? {preferredEmployeeIds:props.preferredEmployees} : {}), selection: autoChoice.value, mode: mode.value, workspacePath: workspace.value,
   } : {
     goal: cleanGoal,
     ...context,
@@ -607,7 +624,7 @@ function start(): Promise<boolean> | undefined {
   });
 }
 
-defineExpose({create});
+defineExpose({create,includeEmployee});
 </script>
 
 <template>
@@ -623,23 +640,24 @@ defineExpose({create});
           <label><input type="radio" name="assignment-mode" :checked="!custom" @change="custom=false" />自动分工</label>
           <label><input type="radio" name="assignment-mode" :checked="custom" @change="custom=true" />自定义分工</label>
         </fieldset>
-        <div id="team-custom" v-if="custom" class="tw-custom">
-        <details v-if="employees.length" class="my-employees"><summary>从我的员工中选择</summary>
+        <details v-if="employees.length" class="my-employees"><summary>我的员工 · {{ employees.length }}</summary>
           <div v-for="e in employees" :key="e.id" class="staff-row"><EmployeePortrait :identity="e.id" />
             <template v-if="editingEmployee===e.id"><input v-model="employeeName" aria-label="员工名称" maxlength="100" @keydown.enter.prevent="changeEmployee(e,'rename')" />
               <button type="button" class="tw-link" :disabled="busy || !employeeName.trim()" @click="changeEmployee(e,'rename')">保存</button>
               <button type="button" class="tw-link" @click="editingEmployee=null">取消</button></template>
             <template v-else><span><b>{{ e.name }}</b><small>{{ e.skillName }} · {{ e.skillId ? '可派工' : '技能已停用或移除' }}</small></span>
-              <button type="button" class="tw-link" :disabled="!e.skillId || workers.some(w=>w.employeeId===e.id)" @click="assignMember(e,$event)">{{ workers.some(w=>w.employeeId===e.id) ? '已加入' : '加入本次工作' }}</button>
+              <button v-if="!custom" type="button" class="tw-link" :disabled="!e.skillId" :aria-pressed="preferredEmployees.includes(e.id)" @click="emit('prefer',e.id)">{{preferredEmployees.includes(e.id) ? '已优先选用' : '优先选用'}}</button>
+              <button v-else type="button" class="tw-link" :disabled="!e.skillId || workers.some(w=>w.employeeId===e.id)" @click="assignMember(e,$event.currentTarget as HTMLElement)">{{ workers.some(w=>w.employeeId===e.id) ? '已加入' : '加入本次工作' }}</button>
               <button type="button" class="tw-link" @click="editingEmployee=e.id;employeeName=e.name">改名</button>
               <button type="button" class="tw-link" :disabled="busy" @click="changeEmployee(e,'remove')">移出团队</button></template>
           </div></details>
+        <div id="team-custom" v-if="custom" class="tw-custom">
         <section class="tw-block">
           <header>
             <h3>执行模型</h3>
             <button
               type="button"
-              class="tw-link tw-add-worker"
+              ref="addWorkerButton" class="tw-link tw-add-worker"
               @click="openPicker('@add-worker', $event)"
             >
               <Plus :size="15" />添加执行模型

@@ -20,6 +20,10 @@ const specs = {
     description: 'Read this execution’s requested model identifier and the identifier reported by its service so far. Use when the user asks about the executing model. A gateway alias may be all the service discloses.',
     schema: z.object({}).strict(),
   },
+  list_employees: {
+    description:'List hired employees available for delegation, their skill and employeeId. Use when assigning work to a named employee or seeking someone with relevant expertise.',
+    schema:z.object({}).strict(),
+  },
   delegate_tasks: {
     description: 'Delegate a scoped assignment or run independent assignments in concurrent child sessions. Include their context, title, instruction, access and genuine dependencies. In ordinary conversations this returns their actual results for your next step. Use background:true only if you have independent work to do before calling collect_results. Simple requests need no delegation.',
     schema: delegation,
@@ -103,6 +107,7 @@ export interface Context {
   findSkills?: (query: string) => unknown;
   useSkill?: (id: string, path?: string) => Promise<string>;
   modelIdentity?: () => { requestedModel: string | null; reportedModel: string | null };
+  listEmployees?: () => {employeeId:string; name:string; skill:string}[];
   delegateTasks?: (work: z.infer<typeof delegation>, started: (runId: string) => void) => Promise<unknown>;
   collectResults?: (query: TeamResultQuery) => Promise<unknown>;
   fileDelivery?: () => { text:string; deliverySessionId:string } | undefined;
@@ -114,6 +119,7 @@ export interface Context {
 export function toolsFor(ctx: Context) {
   return toolSpecs.filter(
     (t) => t.function.name === 'model_info' ? !!ctx.modelIdentity :
+      t.function.name === 'list_employees' ? !!ctx.listEmployees :
       t.function.name === 'delegate_tasks' ? !!ctx.delegateTasks :
       t.function.name === 'collect_results' ? !!ctx.collectResults :
       t.function.name === 'read_task_input' ? !!ctx.readTaskInput :
@@ -332,6 +338,9 @@ export async function runTool(
     if (name === 'model_info' && ctx.modelIdentity) {
       specs.model_info.schema.parse(input);
       result=ctx.modelIdentity();
+    } else if (name === 'list_employees' && ctx.listEmployees) {
+      specs.list_employees.schema.parse(input);
+      result=ctx.listEmployees();
     } else if (name === 'delegate_tasks') {
       if (!ctx.delegateTasks) throw new Error('当前会话没有派工权限。');
       result = await ctx.delegateTasks(delegation.parse(input), runId => emit('team.started', { runId }));

@@ -144,6 +144,15 @@ export async function startShift(options: ServiceOptions) {
           origin.replace('http:', 'ws:') +
           "; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
       );
+      if (route === '/preview/frame' && req.method === 'GET') {
+        // This document has an opaque origin, including if its URL is opened directly.
+        res.setHeader('content-security-policy', "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'");
+        res.setHeader('permissions-policy', 'camera=(), microphone=(), geolocation=(), display-capture=(), payment=(), usb=(), serial=(), clipboard-read=(), clipboard-write=()');
+        res.setHeader('cache-control','no-store');
+        res.setHeader('content-type','text/html; charset=utf-8');
+        res.end('<!doctype html><meta charset="utf-8"><script>if(parent!==window){const host=new URL(location.href).origin;addEventListener("message",function receive(e){if(e.source!==parent||e.origin!==host||typeof e.data?.html!=="string")return;removeEventListener("message",receive);document.open();document.addEventListener("securitypolicyviolation",ev=>{if(["script-src-elem","style-src-elem","img-src","connect-src","font-src"].includes(ev.effectiveDirective))parent.postMessage("shift:preview-resource-blocked",host)},{once:true});document.write(e.data.html);document.close()});parent.postMessage("shift:preview-ready",host)}</script>');
+        return;
+      }
       if (route === '/api/bootstrap' && post) {
         const input = z.object({ token: z.string().max(160) }).parse(await body(req));
         const match = [...tickets].find((t) => safeEqual(t, input.token));
@@ -221,7 +230,7 @@ export async function startShift(options: ServiceOptions) {
           data = picked ? await market.pickLocal(picked) : null;
         }
         else if (!post && resource[1] === 'report') data = market.report(params.get('id') || '');
-        else if (post && resource[1] === 'install') data = await market.install(input);
+        else if (post && (resource[1] === 'install' || resource[1] === 'hire')) data = await market.install(input, resource[1] === 'hire');
         else if (post && resource[1] === 'state') data = market.setState(input);
         else fail(404, 'route', '找不到技能市场接口。');
       }
@@ -288,6 +297,12 @@ export async function startShift(options: ServiceOptions) {
           const assignment = s.teamId && events.find(event => event.kind === 'team.assigned');
           const teamMember = assignment && s.teamId ? teams.member(s.teamId, assignment.data.workerId) : undefined;
           data = { session: publicSession(s), events, teamMember };
+        }
+        else if (post && action === 'team-read') {
+          const {seq}=z.object({seq:z.number().int().positive()}).strict().parse(input);
+          if (!store.db.prepare("SELECT 1 FROM events WHERE seq=? AND sessionId=? AND kind='team.notice'").get(seq,id)) fail(404,'team_notice','找不到此会话的汇报。');
+          store.db.prepare("INSERT INTO view_state(key,value,revision) VALUES(?,?,1) ON CONFLICT(key) DO UPDATE SET value=excluded.value,revision=revision+1 WHERE CAST(excluded.value AS INTEGER)>CAST(view_state.value AS INTEGER)").run('team-read:'+id,String(seq));
+          data={seq};
         }
         else if (!post && action === 'files-directory') data = { path:await executionDirectory(store, s) };
         else if (post && action === 'file-references') data = await resolveFileReferences(store,s,input);
@@ -426,6 +441,8 @@ export async function startShift(options: ServiceOptions) {
   store.listeners.add((e) => {
     for (const [socket, id] of sessions) {
       if (e.sessionId === id) deliver(socket, e);
+      else if (id === '@activity' && e.kind === 'team.notice')
+        deliver(socket, {kind:'team.notice',seq:e.seq,sessionId:e.sessionId,data:e.data});
       else if (id === '@activity' && activityKinds.has(e.kind))
         deliver(socket, { kind: 'activity.changed', seq: e.seq, sessionId: e.sessionId });
     }

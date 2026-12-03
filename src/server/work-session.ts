@@ -6,6 +6,7 @@ import { fail, type Mode, type StoredSession } from './protocol.js';
 import type { Store } from './store.js';
 
 export interface SessionSpec {
+  teamId?: string;
   connectionId: string;
   model: string | null;
   workspacePath: string | null;

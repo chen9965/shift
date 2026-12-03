@@ -83,8 +83,8 @@ export const marketApi = {
   detail: (repository: string, name: string, revision?: string | null) =>
     get<Detail>('detail', { repository, name, ...(revision ? { revision } : {}) }),
   pick: () => post<Collection | null>('pick-local', {}),
-  install: (d: Detail, replacesId?: string) =>
-    post<Employee>('install', {
+  install: (d: Detail, replacesId?: string, hire = false) =>
+    post<Employee>(hire ? 'hire' : 'install', {
       repository: d.repository,
       name: d.name,
       revision: d.revision,

@@ -175,7 +175,7 @@ export class Store {
   create(s: StoredSession) {
     this.db
       .prepare(
-        'INSERT INTO sessions(id,title,connectionId,model,workspacePath,skillId,mode,status,updatedAt,executionPath,baseline,applied) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+        'INSERT INTO sessions(id,title,connectionId,model,workspacePath,skillId,mode,status,updatedAt,executionPath,baseline,applied,teamId) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
       )
       .run(
         s.id,
@@ -190,6 +190,7 @@ export class Store {
         s.executionPath,
         s.baseline,
         s.applied,
+        s.teamId ?? null,
       );
     return s;
   }

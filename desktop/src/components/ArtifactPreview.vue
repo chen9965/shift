@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { FileText, X } from '@lucide/vue';
-import createPurifier from 'dompurify';
+import ArtifactFrame from './ArtifactFrame.vue';
 import { requestApi } from '@/services/api';
-import { previewKind, type PreviewTarget } from '@/utils/preview';
+import { readPreview, previewKind, type PreviewTarget } from '@/utils/preview';
 import ResultDocument from './ResultDocument.vue';
 
 const props = defineProps<{ target: PreviewTarget }>();
@@ -19,14 +19,11 @@ watch(() => props.target, async (target, _, onCleanup) => {
   source.value = false;
   error.value = '';
   content.value = null;
-  if ('text' in target) { content.value = target; return; }
   try {
-    const action = 'seq' in target ? 'artifacts/' + target.seq + '/preview'
-      : 'turnId' in target ? 'file-references/open' : 'changes/preview?' + new URLSearchParams({path:target.path,baseline:target.baseline});
-    const file = await requestApi<{ path: string; text?: string; image?: string }>(
-      '/api/sessions/' + encodeURIComponent(target.sessionId) + '/' + action, { signal: abort.signal, ...('turnId' in target ? {method:'POST',body:JSON.stringify({path:target.path,turnId:target.turnId,seq:target.anchor})} : {}) });
-    if (!abort.signal.aborted && 'line' in target && target.line) source.value=true;
-    if (!abort.signal.aborted) content.value = { title:file.path,text:file.text ?? '',language:file.path,image:file.image };
+    const result = await readPreview(target, abort.signal);
+    if (abort.signal.aborted) return;
+    source.value = 'line' in target && !!target.line;
+    content.value = result;
   } catch (e) { if (!abort.signal.aborted) error.value = e instanceof Error ? e.message : String(e); }
 }, { immediate: true });
 const lineNode=ref<HTMLElement|null>(null);
@@ -38,17 +35,16 @@ const formatted = computed(() => {
   }
   return text;
 });
-const purifier = createPurifier(window);
-purifier.addHook('uponSanitizeAttribute', (_, attr) => {
-  if (attr.attrName === 'src' && !/^data:image\/(png|gif|webp|jpeg);base64,/i.test(attr.attrValue)) attr.keepAttr = false;
-});
-const documentHtml = computed(() => {
-  if (kind.value !== 'visual' || source.value || !content.value) return '';
-  const safe = purifier.sanitize(content.value.text, { WHOLE_DOCUMENT: true, USE_PROFILES: { html: true, svg: true, svgFilters: true },
-    FORBID_TAGS: ['meta','base','link','iframe','frame','object','embed','script','form','audio','video','foreignObject','animate','animateTransform','set'],
-    FORBID_ATTR: ['href','xlink:href','action','formaction','srcset','target','ping','background','poster'] });
-  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'">` + safe;
-});
+const nativeError=ref('');
+async function openInBrowser() {
+  const target=props.target;
+  if ('text' in target || !target.path || !/\.html?$/i.test(target.path)) return;
+  const base='/api/sessions/'+encodeURIComponent(target.sessionId);
+  try {
+    if ('seq' in target) await requestApi(base+'/artifacts/'+target.seq+'/open',{method:'POST',body:'{}'});
+    else if ('turnId' in target) await requestApi(base+'/file-references/open',{method:'POST',body:JSON.stringify({path:target.path,turnId:target.turnId,seq:target.anchor})});
+  } catch(e){nativeError.value=e instanceof Error?e.message:'无法打开文件';}
+}
 const closing = ref(false);
 async function dismiss() {
   if (closing.value || !dialog.value?.open) return;
@@ -65,12 +61,13 @@ onMounted(() => { void nextTick(() => dialog.value?.showModal()); });
     <div class="preview-shell"><header><FileText :size="16" aria-hidden="true" /><h2 id="artifact-preview-title">{{ content?.title || ('path' in target && target.path) || '预览' }}</h2>
       <div v-if="content && !content.image && kind !== 'source'" class="preview-tabs" aria-label="显示方式">
         <button type="button" :aria-pressed="!source" @click="source=false">预览</button><button type="button" :aria-pressed="source" @click="source=true">源码</button>
-      </div><button type="button" class="preview-close" aria-label="关闭预览" autofocus @click="dismiss"><X :size="18" /></button>
+      </div><button v-if="('seq' in target || 'anchor' in target) && target.path && /\.html?$/i.test(target.path)" type="button" @click="openInBrowser">在浏览器中打开</button><button type="button" class="preview-close" aria-label="关闭预览" autofocus @click="dismiss"><X :size="18" /></button>
     </header>
+    <p v-if="nativeError" class="preview-note" role="alert">{{nativeError}}</p>
     <p v-if="error" class="preview-note" role="alert">{{ error }}</p>
     <p v-else-if="!content" class="preview-note" role="status">正在读取交付物…</p>
     <div v-else-if="content.image" class="preview-image"><img :src="content.image" :alt="content.title" /></div>
-    <iframe v-else-if="!source && kind === 'visual'" title="交付物静态预览" sandbox="" referrerpolicy="no-referrer" :srcdoc="documentHtml" />
+    <ArtifactFrame v-else-if="!source && kind === 'visual'" :title="content.title" :html="content.text" />
     <div v-else-if="!source && kind === 'markdown'" class="preview-paper"><ResultDocument :text="content.text" @preview="target => emit('preview',target)" /></div>
     <pre v-else-if="'line' in target && target.line" class="preview-source" tabindex="0"><template v-for="(row,i) in formatted.split('\n')" :key="i"><mark v-if="i+1===target.line" :ref="el=>{lineNode=el as HTMLElement}">{{ row }}</mark><template v-else>{{ row }}</template>{{ '\n' }}</template></pre>
     <pre v-else class="preview-source" tabindex="0">{{ formatted }}</pre></div>
@@ -79,7 +76,7 @@ onMounted(() => { void nextTick(() => dialog.value?.showModal()); });
 
 <style scoped>
 .artifact-preview {width:min(960px,calc(100vw - 40px));height:min(760px,calc(100dvh - 70px));padding:0;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:16px;box-shadow:0 18px 75px #10182824}
-.artifact-preview::backdrop {background:#10182844}
+.artifact-preview::backdrop {background:var(--backdrop)}
 .preview-shell {display:flex;flex-direction:column;height:100%;min-height:0}
 header {display:flex;gap:10px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
 h2 {font:500 14px/1.3 var(--font-ui,inherit);margin:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

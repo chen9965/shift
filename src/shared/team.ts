@@ -59,6 +59,7 @@ export interface TeamTask extends Assignment {
 
 export interface TeamRun {
   automatic?: boolean;
+  preferredEmployeeIds?: string[];
   parentSessionId?: string;
   parentReceipt?: string;
   plannerDelivery?: string;
@@ -66,6 +67,7 @@ export interface TeamRun {
   singleTaskReason?: string;
   conversationModel?: { requestedModel: string | null; reportedModel: string | null };
   dispatched?: boolean;
+  dispatchBatches?: string[];
   executionPath?: string;
   worktreeEligible?: boolean;
   isolatedWrites?: boolean;
@@ -88,4 +90,19 @@ export type TeamSummary = Pick<TeamRun, 'id' | 'goal' | 'status' | 'revision' | 
   parentSessionId?: string | null;
   done: number;
   total: number;
+  unreadSeq?:number | null;
+  unreadPhase?:TeamNotice['phase'] | null;
 };
+
+export interface TeamNotice {
+  runId: string;
+  phase: 'approval' | 'review' | 'paused' | 'failed' | 'cancelled' | 'completed';
+  goal: string;
+  done: number;
+  total: number;
+  detail?: string;
+  childSessionId?: string;
+  approvalId?:string;
+  deliveries?: {title:string; text:string; sessionId:string}[];
+  files?: { sessionId:string; seq:number; path:string }[];
+}

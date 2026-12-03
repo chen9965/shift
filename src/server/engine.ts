@@ -29,7 +29,7 @@ interface Redirect {
 }
 export class Engine {
   readonly goals: Goals;
-  teamTools?: (session: Context['session'], turnId: string, signal: AbortSignal) => Pick<Context, 'delegateTasks' | 'collectResults' | 'fileDelivery'>;
+  teamTools?: (session: Context['session'], turnId: string, signal: AbortSignal) => Pick<Context, 'delegateTasks' | 'collectResults' | 'fileDelivery' | 'listEmployees'>;
   stopDelegated?: (sessionId: string, turnId: string) => void;
   private live = new Map<string, Live>();
   private redirects = new Map<string, Redirect>();

@@ -356,6 +356,7 @@ export class SkillMarket {
     directory: string,
     resources: string[],
     replacesId?: string,
+    hire = false,
   ) {
     this.store.atomic(() => {
       const state = this.replacementState(replacesId, item.repository, item.name);
@@ -380,10 +381,11 @@ export class SkillMarket {
           state,
           Date.now(),
         );
+      if (hire) this.employeeChange({action:'hire', skillId:item.id});
     });
     return summary(this.record(item.id)!);
   }
-  install(input: unknown) {
+  install(input: unknown, hire = false) {
     const { repository: raw, name, revision, replacesId } = select.parse(input);
     const isLocal = localId.test(raw);
     const isRegistry = registryHost.test(raw);
@@ -391,14 +393,18 @@ export class SkillMarket {
     if (!(isLocal || isRegistry ? localRevision : revisionPattern).test(revision))
       fail(400, 'skill_revision', '技能版本与来源不符。');
     const id = keyFor(repository, name, revision);
-    return this.run('install:' + id + ':' + (replacesId || ''), async (signal) => {
+    return this.run((hire ? 'hire:' : 'install:') + id + ':' + (replacesId || ''), async (signal) => {
       const current = this.record(id);
-      if (current && !replacesId && current.state !== 'removed') return this.setState({ id, state: 'enabled' });
+      if (current && !replacesId && current.state !== 'removed') return this.store.atomic(() => {
+        const skill = this.setState({ id, state:'enabled' });
+        if (hire) this.employeeChange({ action:'hire', skillId:id });
+        return skill;
+      });
       this.replacementState(replacesId, repository, name);
       const entry = await this.detail(repository, name, revision);
       if (isLocal || isRegistry) {
         const pinned = isLocal ? this.local.directory(revision) : path.join(this.root, 'registry-content', revision);
-        return this.remember(entry, pinned, await fileList(pinned), replacesId);
+        return this.remember(entry, pinned, await fileList(pinned), replacesId, hire);
       }
       const repo = await this.repos.get(repository, revision, signal);
       const parent = path.join(this.root, 'installed');
@@ -415,7 +421,7 @@ export class SkillMarket {
           if ((await textResource(saved, 'SKILL.md')) !== (await textResource(local, 'SKILL.md')))
             throw e;
         }
-        return this.remember(entry, saved, resources, replacesId);
+        return this.remember(entry, saved, resources, replacesId, hire);
       });
     });
   }

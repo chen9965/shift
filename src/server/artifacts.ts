@@ -26,6 +26,14 @@ function artifactReceipt(store: Store, session: StoredSession, sequence: string)
 
 export async function previewArtifact(store: Store, session: StoredSession, sequence: string) {
   const receipt = artifactReceipt(store, session, sequence);
+  const ext=path.extname(receipt.path).slice(1).toLowerCase();
+  if (['png','jpg','jpeg','gif','webp'].includes(ext)) {
+    const verified=await writtenArtifact(store,session,sequence);
+    if (!verified.matchesReceipt) fail(409,'artifact_changed','图片与交付时的版本不同。');
+    const bytes=await readFile(verified.path);
+    if (bytes.length!==receipt.bytes || createHash('sha256').update(bytes).digest('hex')!==receipt.sha256) fail(409,'artifact_changed','图片与交付时的版本不同。');
+    return {path:receipt.path,image:'data:image/'+(ext==='jpg'?'jpeg':ext)+';base64,'+bytes.toString('base64')};
+  }
   const file = { ...receipt, taskId: '', sessionId: session.id };
   const page = await readHandoff(store, file, 0, receipt.bytes);
   return { path: file.path, bytes: file.bytes, sha256: file.sha256, text: page.text };
@@ -163,11 +171,11 @@ export async function resolveFileReferences(store:Store,session:StoredSession,in
   return {sessionId:scope.session.id, turnId:scope.turnId, seq:scope.seq, files:results.filter(Boolean)};
 }
 export async function openFileReference(store:Store,session:StoredSession,input:unknown,openDocument?: (p:string)=>Promise<void>) {
-  const args=z.object({path:z.string().min(1).max(4096),turnId:z.string().min(1).max(128),seq:z.number().int().positive()}).parse(input);
+  const args=z.object({path:z.string().min(1).max(4096),turnId:z.string().min(1).max(128),seq:z.number().int().positive(),preview:z.boolean().optional()}).parse(input);
   const scope=referenceScope(store,session,args.turnId,args.seq);
   const file=await workspaceFile(artifactRoot(store,scope.session,scope.seq),args.path);
   const ext=path.extname(file.path).slice(1).toLowerCase();
-  if (['html','htm','pdf','docx','xlsx','pptx','odt','ods','odp','mp4','webm','mp3','wav'].includes(ext)) {
+  if (!args.preview && ['html','htm','pdf','docx','xlsx','pptx','odt','ods','odp','mp4','webm','mp3','wav'].includes(ext)) {
     if (!openDocument) fail(409,'desktop_required','请在 Shift 桌面版打开此类文件。');
     await openDocument(file.target);
     return {opened:true};

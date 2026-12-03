@@ -1,9 +1,9 @@
 import { ensureBootstrapped } from '@/services/api';
-import type { ShiftEvent } from '@/types/protocol';
+import type { ShiftEvent, TeamNotice } from '@/types/protocol';
 
 export type WsConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'closed';
 
-type ActivityNotice = { kind: 'activity.changed' | 'activity.snapshot' | 'team.changed'; teamId?: string };
+type ActivityNotice = { kind: 'activity.changed' | 'activity.snapshot' | 'team.changed'; teamId?: string } | { kind:'team.notice'; seq:number; sessionId:string; data:TeamNotice };
 export type SessionStreamOptions = ({ sessionId: string; onEvents: (events: ShiftEvent[]) => void }
   | { scope: 'activity'; onActivity: (notice: ActivityNotice) => void }) & {
   getLastSeq: () => number;
@@ -104,7 +104,9 @@ export class SessionEventStream {
       try {
         const decoded = JSON.parse(messageEvent.data);
         if (this.onActivity) {
-          if (decoded && ['activity.changed','activity.snapshot','team.changed'].includes(decoded.kind))
+          if (decoded?.kind === 'team.notice' && typeof decoded.sessionId === 'string' && decoded.data?.runId)
+            this.onActivity({kind:'team.notice', seq:decoded.seq, sessionId:decoded.sessionId, data:decoded.data});
+          else if (decoded && ['activity.changed','activity.snapshot','team.changed'].includes(decoded.kind))
             this.onActivity({ kind: decoded.kind, ...(typeof decoded.teamId === 'string' ? { teamId: decoded.teamId } : {}) });
           return;
         }

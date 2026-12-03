@@ -4,6 +4,7 @@ import type {
   JobStatus,
   TeamEmployee,
   TeamModel,
+  TeamNotice,
   TeamRun as BaseTeamRun,
   TeamStatus,
   TeamSummary,
@@ -11,7 +12,7 @@ import type {
   Worker,
 } from '../../../src/shared/team';
 
-export type { Assignment, JobStatus, TeamEmployee, TeamModel, TeamStatus, TeamSummary, Worker };
+export type { TeamNotice, Assignment, JobStatus, TeamEmployee, TeamModel, TeamStatus, TeamSummary, Worker };
 
 export interface TeamAttentionState {
   approval: boolean;
@@ -410,6 +411,8 @@ export type ShiftEvent =
   | ShiftEventBase<'model', ModelEventData>
   | ShiftEventBase<'tool.start', ToolStartEventData>
   | ShiftEventBase<'tool.result', ToolResultEventData>
+  | ShiftEventBase<'team.notice', TeamNotice>
+  | ShiftEventBase<'team.approval.resolved', {approvalId:string}>
   | ShiftEventBase<'team.started', { id:string; runId:string }>
   | ShiftEventBase<'approval.request', ApprovalRequestEventData>
   | ShiftEventBase<'approval.resolved', ApprovalResolvedEventData>
@@ -507,6 +510,7 @@ export interface RouteAttemptRecord {
 }
 
 export type TimelineEntry =
+  | { key:string;type:'team-notice';seq:number;turnId:string|null;at:number;notice:TeamNotice }
   | {
       key: string;
       type: 'user';

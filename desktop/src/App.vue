@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, Circle, CircleDot, FileDiff, FileInput, Folder, FolderOpen, Layers, ListChecks, MessageSquare, Moon, Network, PanelRightClose, PanelRightOpen, SlidersHorizontal, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Settings, Plus, Square, Store, Sun, X } from '@lucide/vue';
+import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpRight, Check, ChevronDown, Circle, CircleDot, FileDiff, FileInput, Folder, FolderOpen, Layers, ListChecks, MessageSquare, Moon, Network, PanelRightClose, PanelRightOpen, SlidersHorizontal, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Settings, Plus, Square, Store, Sun, X } from '@lucide/vue';
+import InlineArtifact from '@/components/InlineArtifact.vue';
 import AgentPortrait from '@/components/AgentPortrait.vue';
 import ProviderGlyph from '@/components/ProviderGlyph.vue';
 import shiftMark from '../build/icon.svg';
@@ -47,6 +48,7 @@ import type {
   ShiftEvent,
   Skill,
   TeamSummary,
+  TeamNotice,
   TeamEmployee,
   TimelineEntry,
 } from '@/types/protocol';
@@ -69,7 +71,7 @@ import {
   getSessionStatusMeta,
   isLiveActivityStatus,
 } from '@/utils/format';
-import { previewKind, type PreviewTarget } from '@/utils/preview';
+import { isVisualFile, previewKind, type PreviewTarget } from '@/utils/preview';
 import { parseMarkdownBlocks, type MarkdownNode } from '@/utils/markdown';
 
 const ArtifactPreview = defineAsyncComponent(() => import('@/components/ArtifactPreview.vue'));
@@ -117,6 +119,7 @@ interface ToastItem {
   id: string;
   message: string;
   tone: 'neutral' | 'done' | 'fail';
+  sessionId?: string;
 }
 
 type MainStageMode = 'conversation' | 'team';
@@ -181,8 +184,9 @@ const isCancelling = ref(false);
 const activePopup = ref<PopupMenuKind>(null);
 const defaultModel = ref<ModelSelection | null>(null);
 const parallelIntent=ref(false);
+const preferredEmployees=ref<string[]>([]);
 const activeMember = ref<SessionSnapshot['teamMember']>();
-const teamEditor=ref<{create:()=>Promise<void>}|null>(null);
+const teamEditor=ref<{create:()=>Promise<void>;includeEmployee:(employee:TeamEmployee)=>Promise<boolean>}|null>(null);
 
 // Inspector (Diff / Plan)
 const inspectorOpen = ref(false);
@@ -214,6 +218,18 @@ function saveExecutionMode(mode:'normal'|'plan') { executionMode.value=mode; vie
 const showConnectionsModal = ref(false);
 const showMarket=ref(false);
 function openMarket(){ activePopup.value=null;showMarket.value=true; }
+async function workWithEmployee(id:string) {
+  if (isExternalSession.value) startNewDraft();
+  showMarket.value=false;
+  await startParallelFromComposer();
+  if (!parallelIntent.value) return;
+  await loadTeamWorkbench();
+  await nextTick();
+  const employee=employees.value.find(e=>e.id===id);
+  if (!employee?.skillId) {pushToast('这项员工技能已停用或移除','fail');return;}
+  if (await teamEditor.value?.includeEmployee(employee)) return;
+  if (!preferredEmployees.value.includes(id)) preferredEmployees.value.push(id);
+}
 async function assignEmployee(id:string) {
   await refreshStateAndActivityQuietly();
   if(!skills.value.some(s=>s.id===id)){pushToast('这项技能已停用或移除','fail');return;}
@@ -742,13 +758,13 @@ function getNodeRateSource(node: ActivityNode): string | null {
     : null;
 }
 
-function pushToast(message: string, tone: ToastItem['tone'] = 'neutral'): void {
+function pushToast(message: string, tone: ToastItem['tone'] = 'neutral', sessionId?:string): void {
   const clean = message.replace(/。+$/, '').trim();
   if (!clean) {
     return;
   }
   const id = createUuid();
-  toasts.value.push({ id, message: clean, tone });
+  toasts.value.push({ id, message: clean, tone, sessionId });
   setTimeout(() => {
     toasts.value = toasts.value.filter((t) => t.id !== id);
   }, 3600);
@@ -939,6 +955,7 @@ function getRouteEntrySummary(entry: Extract<TimelineEntry, { type: 'route' }>):
 
 function resetTimelineAccumulator(): void {
   activeMember.value = undefined;
+  resolvedTeamApprovals.value.clear();
   seenSeqs = new Set<number>();
   highestSeq = 0;
   openDeltaEntryKey = null;
@@ -1075,6 +1092,14 @@ function reduceEventsIntoState(
         break;
       }
 
+      case 'team.approval.resolved': {
+        resolvedTeamApprovals.value.add(ev.data.approvalId);
+        break;
+      }
+      case 'team.notice': {
+        targetEntries.push({key:'team-notice-'+ev.seq,type:'team-notice',seq:ev.seq,turnId:ev.turnId,at:ev.at,notice:ev.data});
+        break;
+      }
       case 'team.started': {
         const idx = toolEntryIndexById.get(ev.data.id);
         if (idx !== undefined) {
@@ -1670,7 +1695,7 @@ async function adoptRun(run: {id:string;goal:string; parentSessionId?:string|nul
     viewStateSync.scheduleWrite('draft:'+(origin ?? 'new'),null,0);
   }
   parallelIntent.value=false;
-  stageMode.value='team';
+  stageMode.value='conversation';
   if (!origin) await selectSession(run.parentSessionId,{preserveStageMode:true});
   if (activeSessionId.value === run.parentSessionId) {
     selectRun(run.id);
@@ -1792,7 +1817,7 @@ async function selectSession(
   options?: { preserveStageMode?: boolean; fromRestore?: boolean },
 ): Promise<void> {
   activePopup.value = null;
-  if(sessionId!==activeSessionId.value) {parallelIntent.value=false;previewTarget.value=null; selectedActorNodeId.value=null; inspectorOpen.value=false;}
+  if(sessionId!==activeSessionId.value) {preferredEmployees.value=[];parallelIntent.value=false;previewTarget.value=null; selectedActorNodeId.value=null; inspectorOpen.value=false;}
 
   const targetMode: MainStageMode = options?.preserveStageMode
     ? stageMode.value
@@ -1936,6 +1961,7 @@ function startNewDraft(options?: { workspacePath?: string | null; skillId?: stri
   childOrigin.value = null;
   teamReturnView.value=null;
   blankGeneration.value++;
+  preferredEmployees.value=[];
   chosenRuns.delete(null);
   teamPane.value = 'tasks';
   previewTarget.value = null;
@@ -2308,16 +2334,39 @@ async function handleReviewDiffFile(filePath: string): Promise<void> {
   }
 }
 
+function noticeLabel(notice:Pick<TeamNotice,'phase'>) {
+  return {approval:'子任务等待批准',review:'分工等待确认',paused:'并行任务已暂停',completed:'并行任务已完成',failed:'并行任务需要处理',cancelled:'并行任务已停止'}[notice.phase];
+}
+const resolvedTeamApprovals = ref(new Set<string>());
+const readNotices = reactive<Record<string,number>>({});
+const readingNotices = new Set<string>();
+const lastReport = computed(() => timelineEntries.value.findLast(entry=>entry.type==='team-notice')?.seq ?? 0);
+const sidebarReports = computed(() => {
+  const badges = new Map<string,TeamSummary>();
+  for (const run of teams.value) {
+    const owner=run.parentSessionId;
+    if (owner && run.unreadPhase && run.unreadSeq && run.unreadSeq>(readNotices[owner] ?? 0) && run.unreadSeq>(badges.get(owner)?.unreadSeq ?? 0)) badges.set(owner,run);
+  }
+  return badges;
+});
+async function markReportsRead() {
+  const id=activeSessionId.value, seq=lastReport.value;
+  if (!id || seq <= (readNotices[id] ?? 0) || !stickToBottom.value || !document.hasFocus() || readingNotices.has(id)) return;
+  readingNotices.add(id);
+  let saved=false;
+  try {
+    await requestApi('/api/sessions/'+encodeURIComponent(id)+'/team-read',{method:'POST',body:JSON.stringify({seq})});
+    readNotices[id]=seq; saved=true;
+  } catch { /* The report remains unread until the view reconnects or regains focus. */ }
+  finally { readingNotices.delete(id); }
+  if(saved && activeSessionId.value===id && lastReport.value>seq) void markReportsRead();
+}
+watch([lastReport,stickToBottom,wsState],()=>void markReportsRead(),{flush:'post'});
+const reportedRuns = computed(() => new Set(timelineEntries.value.flatMap(entry=>entry.type==='team-notice' && ['completed','failed','cancelled'].includes(entry.notice.phase) ? [entry.notice.runId] : [])));
 function delegatedRun(output: string | null): string {
   try { const id=JSON.parse(output || '{}').runId; return typeof id==='string' ? id : ''; } catch { return ''; }
 }
-async function openDelivery(target:PreviewTarget) {
-  if ('seq' in target && target.path && /\.html?$/i.test(target.path) && window.shiftDesktop) {
-    try {
-      await requestApi('/api/sessions/'+encodeURIComponent(target.sessionId)+'/artifacts/'+target.seq+'/open',{method:'POST',body:'{}'});
-      return;
-    } catch (err) {pushToast(err instanceof Error?err.message:'无法打开交付文件。','fail');}
-  }
+function openDelivery(target:PreviewTarget) {
   previewTarget.value=target;
 }
 function receiptPath(output:string|null) {
@@ -2581,22 +2630,11 @@ watch(stageMode,mode=>{
 // ── Lifecycle ───────────────────────────────────────────────────────────────
 
 onMounted(() => {
-  let savedTheme: 'light' | 'dark' | null = null;
-  try {
-    const raw = localStorage.getItem('shift-desktop-theme');
-    if (raw === 'light' || raw === 'dark') {
-      savedTheme = raw;
-    }
-  } catch {
-    savedTheme = null;
-  }
-  const prefersDark =
-    typeof window !== 'undefined' &&
-    window.matchMedia?.('(prefers-color-scheme: dark)').matches;
-  applyTheme(savedTheme ?? (prefersDark ? 'dark' : 'light'), false);
+  applyTheme(document.documentElement.classList.contains('dark') ? 'dark' : 'light', false);
 
   window.addEventListener('keydown', handleGlobalKeydown);
   window.addEventListener('blur', flushAllPersistedStateNow);
+  window.addEventListener('focus', markReportsRead);
   window.addEventListener('pagehide', flushAllPersistedStateNow);
   document.addEventListener('visibilitychange', handleVisibilityChange);
 
@@ -2615,6 +2653,19 @@ onMounted(() => {
   overviewStream = new SessionEventStream({
     scope:'activity', getLastSeq:()=>activity.value.revision,
     onActivity:(event)=>{
+      if (event.kind==='team.notice') {
+        const info=event.data;
+        const summary=teams.value.find(run=>run.id===info.runId);
+        if (summary) {summary.unreadSeq=event.seq;summary.unreadPhase=info.phase;}
+        const destination=info.phase==='approval' && info.childSessionId ? info.childSessionId : event.sessionId;
+        if (activeSessionId.value!==destination || !stickToBottom.value) {
+          pushToast(noticeLabel(info)+' · '+info.goal,info.phase==='failed'?'fail':'neutral',destination);
+        }
+        if (!(info.phase==='approval' && activeSessionId.value===info.childSessionId)) {
+          void window.shiftDesktop?.notifyAttention({sessionId:destination,title:noticeLabel(info),body:info.goal});
+        }
+        return;
+      }
       const teamEvent=event.kind==='team.changed' || event.kind==='activity.snapshot';
       if(teamEvent) teamChanged.value++;
       if(event.kind==='activity.snapshot') teamReconnect.value++;
@@ -2644,6 +2695,7 @@ onBeforeUnmount(() => {
   }
   window.removeEventListener('keydown', handleGlobalKeydown);
   window.removeEventListener('blur', flushAllPersistedStateNow);
+  window.removeEventListener('focus',markReportsRead);
   window.removeEventListener('pagehide', flushAllPersistedStateNow);
   document.removeEventListener('visibilitychange', handleVisibilityChange);
 });
@@ -2722,7 +2774,8 @@ onBeforeUnmount(() => {
           <span class="session-row-body">
             <span class="session-row-title">{{ sess.title || '未命名任务' }}</span>
             <span class="session-row-meta">
-              <span v-if="sess.connectionId === 'external'" class="meta-tag">导入记录</span>
+              <span v-if="sidebarReports.get(sess.id)?.unreadPhase" class="session-unread">{{ noticeLabel({ phase:sidebarReports.get(sess.id)!.unreadPhase! }) }} · 未读</span>
+              <span v-else-if="sess.connectionId === 'external'" class="meta-tag">导入记录</span>
               <span v-else-if="sess.workspacePath" class="meta-folder">
                 {{ getPathBasename(sess.workspacePath) }}
               </span>
@@ -3016,7 +3069,7 @@ onBeforeUnmount(() => {
                   <!-- User Message -->
                   <template v-if="entry.type === 'user'">
                     <article class="msg-user"><div class="msg-user-bubble">{{ entry.text }}</div></article>
-                    <TeamThread v-if="entry.teamRunId" :id="entry.teamRunId" :revision="(teamRevisions[entry.teamRunId] || 0) + teamReconnect"
+                    <TeamThread v-if="entry.teamRunId" :id="entry.teamRunId" :reported="reportedRuns.has(entry.teamRunId)" :revision="(teamRevisions[entry.teamRunId] || 0) + teamReconnect"
                       @open="openTeamGoalFromSidebar" @session="id => visitChild(id,entry.teamRunId)" @preview="openDelivery" />
                   </template>
 
@@ -3040,6 +3093,7 @@ onBeforeUnmount(() => {
                           <InlineMarkdown :spans="block.spans" />
                         </p>
 
+                        <InlineArtifact v-else-if="block.type==='code' && block.closed && !entry.streaming && previewKind(block.language)==='visual'" :target="{title:block.language.toUpperCase(),text:block.code,language:block.language}" @expand="openDelivery" />
                         <div v-else-if="block.type === 'code'" class="md-code-card">
                           <div class="md-code-bar">
                             <span class="md-code-lang">{{ block.language || 'code' }}</span>
@@ -3105,9 +3159,22 @@ onBeforeUnmount(() => {
                     </div>
                   </article>
 
+                  <section v-else-if="entry.type==='team-notice'" class="team-report" aria-label="并行工作汇报">
+                    <header><b>{{ entry.notice.approvalId && resolvedTeamApprovals.has(entry.notice.approvalId) ? '子任务审批已处理' : noticeLabel(entry.notice) }}</b><small v-if="entry.notice.total">{{ entry.notice.done }}/{{ entry.notice.total }} 项已交付</small>
+                      <button v-if="entry.notice.childSessionId" type="button" class="notice-jump" @click="visitChild(entry.notice.childSessionId,entry.notice.runId)">{{ entry.notice.phase==='approval' && !resolvedTeamApprovals.has(entry.notice.approvalId || '') ? '处理审批' : '查看子会话' }}</button>
+                      <button v-if="entry.notice.phase==='review'||entry.notice.phase==='paused'||entry.notice.phase==='failed'" class="notice-jump" type="button" @click="openTeamGoalFromSidebar(entry.notice.runId)">查看分工</button>
+                    </header>
+                    <p v-if="entry.notice.detail">{{entry.notice.detail}}</p>
+                    <div v-for="out in entry.notice.deliveries" :key="out.sessionId" class="team-report-result"><button class="notice-jump" type="button" @click="visitChild(out.sessionId,entry.notice.runId)">{{out.title}} <ArrowUpRight :size="13"/></button><p>{{out.text}}</p></div>
+                    <template v-for="f in entry.notice.files" :key="f.sessionId+':'+f.seq">
+                      <InlineArtifact v-if="isVisualFile(f.path)" :target="f" @expand="openDelivery" />
+                      <button v-else type="button" class="notice-jump" @click="openDelivery(f)"><FileInput :size="14" /> {{f.path}}</button>
+                    </template>
+                  </section>
+
                   <!-- Tool Execution Row -->
                   <TeamThread v-else-if="entry.type==='tool' && entry.name==='delegate_tasks' && (entry.teamRunId || (entry.ok && delegatedRun(entry.output)))"
-                    :id="entry.teamRunId || delegatedRun(entry.output)" :revision="(teamRevisions[entry.teamRunId || delegatedRun(entry.output)] || 0) + teamReconnect" @open="openTeamGoalFromSidebar"
+                    :id="entry.teamRunId || delegatedRun(entry.output)" :reported="reportedRuns.has(entry.teamRunId || delegatedRun(entry.output))" :revision="(teamRevisions[entry.teamRunId || delegatedRun(entry.output)] || 0) + teamReconnect" @open="openTeamGoalFromSidebar"
                     @session="id=>visitChild(id)" @preview="openDelivery" />
                   <div v-else-if="entry.type === 'tool'" class="tool-trace-card">
                     <div class="tool-trace-row">
@@ -3148,9 +3215,10 @@ onBeforeUnmount(() => {
                         <ChevronDown class="tool-chevron" :class="{ 'tool-chevron--open': expandedTools[entry.key] }" :size="16" aria-hidden="true" />
                       </button>
 
-                      <button v-if="activeSession && !isExternalSession && entry.name==='write_file' && entry.ok && entry.resultSeq && receiptPath(entry.output)" type="button"
+                      <button v-if="activeSession && !isExternalSession && entry.name==='write_file' && entry.ok && entry.resultSeq && receiptPath(entry.output) && !isVisualFile(receiptPath(entry.output))" type="button"
                         class="receipt-link" @click="openDelivery({sessionId:activeSession.id,seq:entry.resultSeq,path:receiptPath(entry.output)})">{{ receiptPath(entry.output) }}</button>
                     </div>
+                      <InlineArtifact v-if="activeSession && !isExternalSession && entry.name==='write_file' && entry.ok && entry.resultSeq && isVisualFile(receiptPath(entry.output))" :target="{sessionId:activeSession.id,seq:entry.resultSeq,path:receiptPath(entry.output)}" @expand="openDelivery" />
                     <div v-if="expandedTools[entry.key]" class="tool-trace-body">
                       <div v-if="entry.detail" class="tool-kv">
                         <span class="tool-k">调用参数</span>
@@ -3322,7 +3390,7 @@ onBeforeUnmount(() => {
                 <label><input type="radio" name="work-mode" :checked="parallelIntent" @change="startParallelFromComposer(false)" /><Network :size="15" aria-hidden="true" />并行</label>
               </fieldset>
               <span v-else class="parallel-token"><Network :size="14" />并行<button type="button" aria-label="取消并行任务草稿" :disabled="isSending" @click="cancelParallel()"><X :size="12" /></button></span>
-              <Transition name="mode-action"><button v-if="parallelIntent" type="button" class="mode-config" aria-controls="swarm-pane" :aria-expanded="showTeamPane" @click="showTeamPane ? stageMode='conversation' : configureParallel()"><SlidersHorizontal :size="14" />配置分工</button></Transition>
+              <Transition name="mode-action"><button v-if="parallelIntent" type="button" class="mode-config" aria-controls="swarm-pane" :aria-expanded="showTeamPane" @click="showTeamPane ? stageMode='conversation' : configureParallel()"><SlidersHorizontal :size="14" />配置分工<span v-if="preferredEmployees.length"> · {{preferredEmployees.length}} 位员工</span></button></Transition>
             </div>
             <div v-if="!isExternalSession && (effectiveWorkspacePath || (!parallelIntent && (effectiveSkill || draftIntent !== 'normal')) || effectiveMode === 'isolated' || executionMode === 'plan')"
               class="composer-context-bar" aria-label="当前任务选项">
@@ -3528,7 +3596,7 @@ onBeforeUnmount(() => {
               :catalogs="catalogs"
               :selected-run-id="activeTeamRunId"
               :create-nonce="teamCreateNonce"
-              :employees="employees" @employees-changed="refreshStateAndActivityQuietly" @changes="async id => { await selectSession(id); if (activeSessionId===id) openInspector('diff'); }" @preview="openDelivery"
+              :employees="employees" :preferred-employees="preferredEmployees" @prefer="id=>{preferredEmployees=preferredEmployees.includes(id)?preferredEmployees.filter(e=>e!==id):[...preferredEmployees,id]}" @employees-changed="refreshStateAndActivityQuietly" @changes="async id => { await selectSession(id); if (activeSessionId===id) openInspector('diff'); }" @preview="openDelivery"
               :initial-mode="activeSession?.mode ?? draftMode"  :initial-workspace="effectiveWorkspacePath" :selection="selectedModel ?? defaultModel"
               @catalog="loadCatalog"
               @settings="settingsPage='connections';showConnectionsModal=true"
@@ -4224,7 +4292,7 @@ onBeforeUnmount(() => {
 
     <Teleport to="body">
       <ArtifactPreview v-if="previewTarget" :target="previewTarget" @close="previewTarget=null" @preview="openDelivery" />
-      <SkillMarket v-if="showMarket" :employees="employees" @close="showMarket=false" @assign="assignEmployee"
+      <SkillMarket v-if="showMarket" :employees="employees" @close="showMarket=false" @assign="assignEmployee" @staff="workWithEmployee"
         @session="id=>{showMarket=false;selectSession(id)}" @changed="refreshStateAndActivityQuietly" />
     </Teleport>
     <ConnectionsModal
@@ -4252,7 +4320,7 @@ onBeforeUnmount(() => {
             class="toast-item"
             :data-tone="t.tone"
           >
-            {{ t.message }}
+            {{ t.message }} <button v-if="t.sessionId" type="button" class="notice-jump" @click="selectSession(t.sessionId);toasts=toasts.filter(item=>item.id!==t.id)">查看</button>
           </div>
         </TransitionGroup>
       </div>

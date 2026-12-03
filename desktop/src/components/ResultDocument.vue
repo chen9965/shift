@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import InlineArtifact from './InlineArtifact.vue';
 import FileReferences from './FileReferences.vue';
 import InlineMarkdown from './InlineMarkdown.vue';
 import { parseMarkdownBlocks } from '@/utils/markdown';
@@ -21,6 +22,7 @@ const blocks = computed(() => parseMarkdownBlocks(props.text));
       <blockquote v-else-if="block.type === 'blockquote'"><p v-for="(line,i) in block.lines" :key="i"><InlineMarkdown :spans="line" /></p></blockquote>
       <div v-else-if="block.type === 'table'" class="result-table"><table><thead><tr><th v-for="(cell,i) in block.headers" :key="i"><InlineMarkdown :spans="cell" /></th></tr></thead>
         <tbody><tr v-for="(row,i) in block.rows" :key="i"><td v-for="(cell,j) in row" :key="j"><InlineMarkdown :spans="cell" /></td></tr></tbody></table></div>
+      <InlineArtifact v-else-if="block.type==='code' && block.closed && previewKind(block.language)==='visual'" :target="{title:block.language.toUpperCase(), text:block.code, language:block.language}" @expand="t=>emit('preview',t)" />
       <details v-else-if="block.type==='code' && block.closed && block.code.split('\n').length>14" class="result-code folded-code"><summary>{{ block.language || '代码' }} · {{ block.code.split('\n').length }} 行</summary>
         <button v-if="previewKind(block.language)!=='source'" type="button" class="snippet-link" @click="emit('preview',{title:block.language.toUpperCase(),text:block.code,language:block.language})">查看渲染结果</button><pre><code>{{ block.code }}</code></pre></details>
       <div v-else-if="block.type === 'code'" class="result-code"><div v-if="block.language" class="code-heading"><span>{{ block.language }}</span>

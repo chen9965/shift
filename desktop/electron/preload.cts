@@ -8,6 +8,7 @@ export interface ShiftNotificationPayload {
 
 export interface ShiftDesktopBridge {
   readonly platform: string;
+  readonly initialTheme: 'light' | 'dark';
   openExternal(address: string): Promise<boolean>;
   setTheme(theme: 'light' | 'dark'): Promise<void>;
   revealInFolder(targetPath: string): Promise<boolean>;
@@ -22,6 +23,7 @@ const platform = typeof process !== 'undefined' && typeof process.platform === '
 
 const bridge: ShiftDesktopBridge = {
   platform,
+  initialTheme: process.argv.includes('--shift-theme=dark') ? 'dark' : 'light',
   onConnectionsChanged(listener) {
     const handler = () => listener();
     ipcRenderer.on('shift:connection-changed', handler);

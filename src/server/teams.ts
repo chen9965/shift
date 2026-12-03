@@ -1,9 +1,10 @@
+import type { z } from 'zod';
 import { createHash, randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { EventEmitter, once } from 'node:events';
 import path from 'node:path';
-import type { TeamModel, TeamRun, TeamSummary, TeamTask, Attempt, JobStatus, Worker } from '../shared/team.js';
-import { fail, reason, type Event } from './protocol.js';
+import type { TeamNotice, TeamModel, TeamRun, TeamSummary, TeamTask, Attempt, JobStatus, Worker } from '../shared/team.js';
+import { ApiError, fail, reason, type Event } from './protocol.js';
 import type { Context, TeamResultQuery } from './tools.js';
 import type { Engine } from './engine.js';
 import { canIsolate } from './git.js';
@@ -16,6 +17,7 @@ import {
   automaticTeam,
   automaticProposal,
   plannerPrompt,
+  parallelWork,
   readProposal,
   readyByDependencyDepth,
   teamAction,
@@ -67,8 +69,10 @@ export class Teams {
       const job = this.jobs.get(session.id);
       const coordinator = job?.taskId === null && this.get(job.runId).automatic;
       const canCollect = coordinator || (!session.teamId && !job);
+      const delegateTasks = this.delegation(session, turnId, signal);
       return {
-        delegateTasks: this.delegation(session, turnId, signal),
+        delegateTasks,
+        listEmployees:delegateTasks ? () => this.engine.market.employees().filter(e=>e.skillId).map(e=>({employeeId:e.id,name:e.name,skill:e.skillName})) : undefined,
         collectResults: canCollect ? query => this.collect(session.id, query, signal) : undefined,
         fileDelivery: coordinator ? () => this.fileDelivery(job.runId) : undefined,
       };
@@ -174,18 +178,54 @@ export class Teams {
     const rows = this.store.db
       .prepare(
         `
-      SELECT id, json_extract(data,'$.goal') AS goal, json_extract(data,'$.status') AS status,
-        json_extract(data,'$.revision') AS revision,json_extract(data,'$.parentSessionId') AS parentSessionId,updatedAt,json_array_length(data,'$.tasks') AS total,
+      SELECT team_runs.id, json_extract(team_runs.data,'$.goal') AS goal, json_extract(team_runs.data,'$.status') AS status,
+        json_extract(team_runs.data,'$.revision') AS revision,json_extract(team_runs.data,'$.parentSessionId') AS parentSessionId,updatedAt,json_array_length(team_runs.data,'$.tasks') AS total,
+        notice.seq AS unreadSeq, json_extract(notice.data,'$.phase') AS unreadPhase,
         (SELECT COUNT(*) FROM json_each(team_runs.data,'$.tasks') t WHERE json_extract(t.value,'$.status')='completed') AS done
-      FROM team_runs ORDER BY updatedAt DESC,rowid DESC`,
+      FROM team_runs
+      LEFT JOIN view_state seen ON seen.key='team-read:' || json_extract(team_runs.data,'$.parentSessionId')
+      LEFT JOIN events notice ON notice.seq=(SELECT e.seq FROM events e WHERE e.sessionId=json_extract(team_runs.data,'$.parentSessionId')
+        AND e.turnId=team_runs.id AND e.kind='team.notice' AND (json_extract(e.data,'$.phase')<>'approval' OR NOT EXISTS (SELECT 1 FROM events r WHERE r.sessionId=e.sessionId AND r.turnId=e.turnId AND r.kind='team.approval.resolved' AND json_extract(r.data,'$.approvalId')=json_extract(e.data,'$.approvalId'))) AND e.seq>COALESCE(CAST(seen.value AS INTEGER),0) ORDER BY e.seq DESC LIMIT 1)
+      ORDER BY team_runs.updatedAt DESC,team_runs.rowid DESC`,
       )
       .all();
     return rows as unknown as TeamSummary[];
+  }
+  private report(run: TeamRun, phase:TeamNotice['phase'], detail?:string, childSessionId?:string, approvalId?:string) {
+    if (!run.parentSessionId) return;
+    const complete = run.tasks.filter(task => task.status === 'completed');
+    const files = new Map<string,{ sessionId:string; seq:number; path:string }>();
+    if (phase === 'completed' || phase === 'failed' || phase === 'cancelled') {
+      const finalId = run.finalArtifactTaskId;
+      for (const task of [...complete].sort((a,b) => Number(b.id===finalId)-Number(a.id===finalId))) {
+        const attempt = task.attempts.at(-1);
+        if (!attempt) continue;
+        for (const file of attempt.artifacts ?? []) files.set(attempt.sessionId+'@'+file.path, {sessionId:attempt.sessionId, seq:file.seq, path:file.path});
+      }
+    }
+    // Tool-dispatched background work can finish after the parent model has already replied.
+    const consumed = new Set(complete.flatMap(task=>task.dependsOn));
+    const leaves = complete.filter(task=>!consumed.has(task.id));
+    const maxChars = Math.min(700,Math.floor(2800 / Math.max(1,leaves.length)));
+    const deliveries = run.dispatched && !run.automatic && ['completed','failed','cancelled'].includes(phase)
+      ? leaves.flatMap(task=>{
+          const attempt=task.attempts.at(-1);
+          if (!attempt?.result) return [];
+          return [{title:task.title || task.instruction.slice(0,80), sessionId:attempt.sessionId,
+            text:attempt.result.length>maxChars ? attempt.result.slice(0,maxChars)+'…' : attempt.result}];
+        }) : [];
+    const notice:TeamNotice = { runId:run.id, phase, goal:run.goal.slice(0,100), done:complete.length, total:run.tasks.length,
+      ...(approvalId ? {approvalId} : {}), ...(deliveries.length ? {deliveries} : {}), ...(detail ? {detail:detail.slice(0,320)} : {}), ...(childSessionId ? {childSessionId} : {}), ...(files.size ? {files:[...files.values()]} : {}) };
+    this.store.event(run.parentSessionId, run.id, 'team.notice', {...notice});
   }
   private save(run: TeamRun) {
     run.revision++;
     run.updatedAt = Date.now();
     this.store.atomic(() => {
+      if (run.parentSessionId && (run.status === 'review' || run.status === 'paused')) {
+        const previous = this.store.db.prepare("SELECT json_extract(data,'$.status') AS status FROM team_runs WHERE id=?").get(run.id);
+        if (previous?.status !== run.status) this.report(run,run.status);
+      }
       if (run.parentSessionId && ['completed','failed','cancelled'].includes(run.status) && !this.hasLive(run.id)) {
         const planner = run.planning.at(-1);
         const receipt = signature([run.status, planner?.sessionId,
@@ -207,6 +247,9 @@ export class Teams {
             const state = (run.tasks.length === 1 ? '工作' : '并行工作') + (run.status === 'failed' ? '需要处理。' : run.status === 'cancelled' ? '已停止。' : '已完成。');
             this.store.event(run.parentSessionId, run.id, 'assistant.message', { text: [state, planner?.error, text].filter(Boolean).join('\n\n'), teamRunId: run.id });
           }
+          const failedTask = run.tasks.find(task => task.status==='failed' || task.status==='interrupted');
+          const problem = failedTask?.attempts.at(-1);
+          this.report(run, run.status as 'completed'|'failed'|'cancelled', run.status==='failed' ? problem?.error || planner?.error || undefined : undefined, run.status==='failed' ? problem?.sessionId : undefined);
           run.parentReceipt = receipt;
         }
       }
@@ -294,42 +337,75 @@ export class Teams {
     };
   }
 
+  private employeeRoster(connectionId:string, model:string): Worker[] {
+    return this.engine.market.employees().filter(employee=>employee.skillId).map(employee=>({
+      id:employee.id, employeeId:employee.id, name:employee.name, skillId:employee.skillId, connectionId, model,
+    }));
+  }
+  private appendDispatch(run:TeamRun, batch:z.infer<typeof parallelWork>, key:string, model:TeamModel) {
+    if (run.dispatchBatches?.includes(key)) return run;
+    if (['paused','review','cancelled','failed'].includes(run.status)) fail(409,'team_state','该并行工作已停止或需要处理。');
+    const plan = automaticProposal(JSON.stringify(batch),model.model,model.connectionId,
+      this.employeeRoster(model.connectionId,model.model),false,undefined,run);
+    run.tasks.push(...plan.tasks);
+    run.workers=plan.workers;
+    run.dispatchBatches=[...(run.dispatchBatches ?? []),key];
+    run.finalArtifactTaskId=plan.finalArtifactTaskId;
+    delete run.singleTaskReason;
+    run.status='running';
+    this.save(run);
+    return run;
+  }
   private delegation(session: Context['session'], turnId: string, signal: AbortSignal): Context['delegateTasks'] {
     const job = this.jobs.get(session.id);
-    if (job) {
-      if (job.taskId || !this.get(job.runId).automatic) return;
-      return async ({ tasks, finalArtifactTaskId, singleTaskReason }, started) => {
-        const run = this.get(job.runId);
-        if (run.dispatched) return this.collect(session.id, { runId:run.id }, signal);
-        if (job.stopped || this.closing || run.status !== 'planning' || !run.planner) fail(409,'team_state','派工已经结束。');
-        const model = this.engine.connections.chooseModel(run.planner.connectionId, true) || run.planner.model;
-        const plan = automaticProposal(JSON.stringify({ tasks, finalArtifactTaskId, singleTaskReason }), model, run.planner.connectionId, run.workers.filter(w => w.employeeId), true, run.planner.model);
-        run.conversationModel = { requestedModel:run.planner.model, reportedModel:this.reportedModel(session.id, turnId) };
-        Object.assign(run, plan, { dispatched:true, status:'running' });
-        this.useIndependentWorktrees(run);
-        this.save(run);
-        started(run.id);
-        return this.collect(session.id, { runId:run.id }, signal);
-      };
-    }
-    if (session.teamId || !session.model) return;
-    return async ({ background, tasks }, started) => {
-      if (this.closing) fail(409,'team_state','当前正在关闭工作区。');
-      const message = this.store.db.prepare('SELECT text FROM requests WHERE sessionId=? AND turnId=?').get(session.id,turnId);
-      if (typeof message?.text !== 'string') fail(409,'parent_context','找不到发起本次派工的消息。');
-      const model = this.engine.connections.chooseModel(session.connectionId, true) || session.model!;
-      const assignments = session.mode === 'plan' ? tasks.map(task => ({ ...task, access:'read' as const })) : tasks;
-      const plan = automaticProposal(JSON.stringify({ tasks:assignments }), model, session.connectionId, this.engine.market.employees()
-        .filter(e => e.skillId).map(e => ({ id:e.id,employeeId:e.id,name:e.name,skillId:e.skillId,model,connectionId:session.connectionId })), false);
-      const run = await this.create({ id:turnId,goal:message.text,planner:null,workers:plan.workers,
-        tasks:plan.tasks.map(({status,attempts,...task}) => task),workspacePath:session.workspacePath,mode:session.mode },
-        async () => { throw new Error('缺少父会话工作目录授权。'); }, session, signal);
+    if (job && (job.taskId || !this.get(job.runId).automatic)) return;
+    if (!job && (session.teamId || !session.model)) return;
+    return async ({background, ...input}, started) => {
+      signal.throwIfAborted();
+      if (this.closing || job?.stopped) fail(409,'team_state','已停止派工。');
+      // The coordinator reads its plan in a read-only child session. The owning run determines worker access.
+      const owner = job ? this.get(job.runId) : undefined;
+      const readOnly = (owner?.mode ?? session.mode)==='plan';
+      const batch = readOnly ? {...input,tasks:input.tasks.map(task=>({...task,access:'read' as const}))} : input;
+      const key=signature(batch);
+      const model={connectionId:session.connectionId,model:this.engine.connections.chooseModel(session.connectionId,true) || session.model!};
+      let run:TeamRun;
+      if (owner) {
+        run=owner;
+        if (run.dispatched) this.appendDispatch(run,batch,key,model);
+        else {
+          if (run.status!=='planning' || !run.planner) fail(409,'team_state','规划阶段已结束。');
+          const plan=automaticProposal(JSON.stringify(batch),model.model,model.connectionId,run.workers.filter(w=>w.employeeId),true,run.planner.model);
+          run.conversationModel={requestedModel:run.planner.model,reportedModel:this.reportedModel(session.id,turnId)};
+          Object.assign(run,plan,{dispatched:true,status:'running',dispatchBatches:[key]});
+          this.useIndependentWorktrees(run);
+          this.save(run);
+        }
+      } else {
+        const message=this.store.db.prepare('SELECT text FROM requests WHERE sessionId=? AND turnId=?').get(session.id,turnId);
+        if(typeof message?.text!=='string') fail(409,'parent_context','找不到发起本次派工的消息。');
+        const previous=()=>this.store.db.prepare('SELECT id FROM team_runs WHERE id=?').get(turnId);
+        if (!previous()) {
+          const plan=automaticProposal(JSON.stringify(batch),model.model,model.connectionId,this.employeeRoster(model.connectionId,model.model),false);
+          try {
+            await this.create({id:turnId,goal:message.text,planner:null,workers:plan.workers,
+              tasks:plan.tasks.map(({status,attempts,...task})=>task),workspacePath:session.workspacePath,mode:session.mode},
+              async()=>{throw new Error('缺少父会话工作目录授权。');},session,signal,key);
+          } catch(error) {
+            if (!(error instanceof ApiError && error.code==='team_conflict' && previous())) throw error;
+          }
+        }
+        signal.throwIfAborted();
+        run=this.get(turnId);
+        if (run.parentSessionId!==session.id || !run.dispatched || run.automatic) fail(409,'parent_context','分工与当前对话不匹配。');
+        this.appendDispatch(run,batch,key,model);
+      }
       started(run.id);
-      return background ? { runId:run.id, dispatched:run.tasks.length, status:run.status } : this.collect(session.id, { runId:run.id }, signal);
+      return background ? {runId:run.id,status:run.status,dispatched:run.tasks.length} : this.collect(session.id,{runId:run.id},signal);
     };
   }
 
-  async create(raw: unknown, grant: (p: string) => Promise<string>, caller?: Context['session'], signal?: AbortSignal) {
+  async create(raw: unknown, grant: (p: string) => Promise<string>, caller?: Context['session'], signal?: AbortSignal, dispatchKey?:string) {
     const intent = raw && typeof raw === 'object' && 'automatic' in raw ? automaticTeam.parse(raw) : createTeam.parse(raw);
     const fingerprint = signature(intent);
     const existing = () => {
@@ -349,11 +425,13 @@ export class Teams {
       id: e.id, employeeId: e.id, name: e.name, skillId: e.skillId, connectionId: planner.connectionId,
       model: workerModel!,
     })) : [];
+    if (automatic && intent.preferredEmployeeIds?.some(id=>!hired.some(worker=>worker.employeeId===id)))
+      fail(409,'unknown_employee','所选员工的技能已停用或移除，请重新选择。');
     const parent = caller ?? (intent.parentSessionId ? this.store.session(intent.parentSessionId) : null);
     if (parent && (parent.connectionId === 'external' || parent.workspacePath !== intent.workspacePath || parent.mode !== intent.mode))
       fail(409, 'parent_context', '父会话的工作目录或权限已改变，请重新打开会话。');
     const data = automatic
-      ? { id: intent.id, goal: intent.goal, automatic: true, planner, workers: hired, workspacePath: intent.workspacePath, mode: intent.mode, tasks: undefined }
+      ? { id: intent.id, goal: intent.goal, automatic: true, planner, workers: hired, preferredEmployeeIds:intent.preferredEmployeeIds, workspacePath: intent.workspacePath, mode: intent.mode, tasks: undefined }
       : intent;
     if (new Set(data.workers.map((w) => w.id)).size !== data.workers.length)
       fail(400, 'worker_duplicate', '执行席位编号重复。');
@@ -397,6 +475,7 @@ export class Teams {
         ...data,
         mode: intent.readOnly ? 'plan' : data.mode,
         parentSessionId: parentSession.id,
+        ...(dispatchKey ? {dispatchBatches:[dispatchKey]} : {}),
         ...(caller ? { dispatched:true, conversationModel:{ requestedModel:caller.model, reportedModel:this.reportedModel(caller.id, data.id) } } : {}),
         ...(worktreeEligible ? {worktreeEligible:true} : {}),
         workspacePath,
@@ -482,6 +561,11 @@ export class Teams {
         )
           fail(409, 'team_state', '当前不能重新规划。');
         run.tasks = [];
+        delete run.dispatched;
+        delete run.dispatchBatches;
+        delete run.plannerDelivery;
+        delete run.finalArtifactTaskId;
+        delete run.singleTaskReason;
         run.status = 'planning';
       } else if (cmd.action === 'resume') {
         if (run.status !== 'paused' || !run.tasks.length)
@@ -610,6 +694,7 @@ export class Teams {
         workspacePath: parentWorktree ? directory : run.workspacePath,
         mode: task && task.access !== 'read' ? writeMode : 'plan',
         skillId: worker?.skillId ?? null,
+        teamId:run.id,
       },
       job.sessionId,
       directory,
@@ -730,12 +815,11 @@ export class Teams {
             run.workers = plan.workers;
             run.finalArtifactTaskId = plan.finalArtifactTaskId;
             run.singleTaskReason = plan.singleTaskReason;
-            this.useIndependentWorktrees(run);
-            run.status = 'running';
           } else {
             run.tasks = readProposal(a.result, run.workers);
-            run.status = 'review';
           }
+          this.useIndependentWorktrees(run);
+          run.status = 'running';
         } catch (e) {
           a.status = 'failed';
           a.error = reason(e);
@@ -745,6 +829,16 @@ export class Teams {
     }
   }
   private onEvent = (event: Event) => {
+    const job = this.jobs.get(event.sessionId);
+    if (job && event.kind === 'approval.request') {
+      const run = this.get(job.runId);
+      const task = run.tasks.find(t => t.id === job.taskId);
+      this.report(run, 'approval', [task?.title, event.data.name].filter(Boolean).join(' · '), event.sessionId, String(event.data.id));
+    }
+    if (job && event.kind==='approval.resolved') {
+      const run=this.get(job.runId);
+      if (run.parentSessionId) this.store.event(run.parentSessionId,run.id,'team.approval.resolved',{approvalId:event.data.id});
+    }
     if (['status','approval.request','approval.resolved','tool.start','tool.result'].includes(event.kind) && this.jobs.has(event.sessionId))
       this.notify(this.jobs.get(event.sessionId)!.runId);
     if (event.kind === 'status' && event.turnId && terminal.has(event.data.status as JobStatus)) {

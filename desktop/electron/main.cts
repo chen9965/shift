@@ -5,6 +5,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  nativeTheme,
   net,
   Notification,
   safeStorage,
@@ -78,8 +79,8 @@ const TITLEBAR_THEMES = {
     height: 36,
   },
   dark: {
-    color: '#0A0F15',
-    symbolColor: '#EEF4F9',
+    color: '#070708',
+    symbolColor: '#FFFFFF',
     height: 36,
   },
 } as const;
@@ -182,7 +183,7 @@ function readWindowState(): WindowState {
   const fallback: WindowState = {
     width: Number(process.env.SHIFT_WINDOW_WIDTH) || 1240,
     height: Number(process.env.SHIFT_WINDOW_HEIGHT) || 820,
-    theme: 'dark',
+    theme: nativeTheme.shouldUseDarkColors ? 'dark' : 'light',
   };
   try {
     const raw = fs.readFileSync(getWindowStatePath(), 'utf8');
@@ -193,7 +194,7 @@ function readWindowState(): WindowState {
       width,
       height,
       isMaximized: Boolean(parsed.isMaximized),
-      theme: parsed.theme === 'light' ? 'light' : 'dark',
+      theme: parsed.theme ?? fallback.theme,
     };
     if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
       const visible = screen.getAllDisplays().some((display) => {
@@ -391,7 +392,7 @@ function createMainWindow(launchUrl: string): BrowserWindow {
     minHeight: 540,
     show: false,
     title: 'Shift',
-    backgroundColor: initialTheme === 'dark' ? '#0A0F15' : '#F8FAFD',
+    backgroundColor: initialTheme === 'dark' ? '#070708' : '#F8FAFD',
     ...(isWin
       ? {
           titleBarStyle: 'hidden',
@@ -399,6 +400,7 @@ function createMainWindow(launchUrl: string): BrowserWindow {
         }
       : {}),
     webPreferences: {
+      additionalArguments: [`--shift-theme=${initialTheme}`],
       preload: path.join(__dirname, 'preload.cjs'),
       sandbox: true,
       contextIsolation: true,
@@ -416,6 +418,10 @@ function createMainWindow(launchUrl: string): BrowserWindow {
 
   // Strictly scope all navigation, redirects, popups, and webviews to backendOrigin
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+
+  win.webContents.on('will-frame-navigate', (event) => {
+    if (!event.isMainFrame && event.url !== backendOrigin + '/preview/frame') event.preventDefault();
+  });
 
   win.webContents.on('will-navigate', (event, targetUrl) => {
     if (!isBackendOriginUrl(targetUrl)) {
