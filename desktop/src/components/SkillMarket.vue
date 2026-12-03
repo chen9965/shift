@@ -23,8 +23,21 @@ import {
   type UpdateCheck,
   type WorkRecord,
 } from '@/services/market';
+import type { TeamEmployee } from '@/types/protocol';
+import { requestApi } from '@/services/api';
 import { getSessionStatusMeta } from '@/utils/format';
 
+const props = defineProps<{ employees: TeamEmployee[] }>();
+const hiring = ref(false);
+function hired(detail: Detail) { return props.employees.some(e => e.repository === detail.repository && e.skillName === detail.name); }
+async function hire(detail: Detail) {
+  if (hiring.value || hired(detail)) return;
+  hiring.value=true;
+  mutationError.value='';
+  try { await requestApi('/api/employees',{method:'POST',body:JSON.stringify({action:'hire',skillId:detail.id})}); emit('changed'); }
+  catch(e) { mutationError.value=e instanceof Error ? e.message : String(e); }
+  finally { hiring.value=false; }
+}
 const emit = defineEmits<{ close: []; assign: [id: string]; session: [id: string]; changed: [] }>();
 
 type Tab = 'discover' | 'installed';
@@ -1339,6 +1352,7 @@ onBeforeUnmount(() => {
             >
               {{ mutatingId ? '处理中…' : '启用' }}
             </button>
+            <button v-if="page.detail.state==='enabled'" type="button" class="market-secondary" :disabled="hiring || hired(page.detail)" @click="hire(page.detail)">{{ hired(page.detail) ? '已聘用' : hiring ? '聘用中…' : '聘为员工' }}</button>
             <button
               v-if="page.detail.state === 'enabled'"
               type="button"

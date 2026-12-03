@@ -1,6 +1,6 @@
 # Shift
 
-Shift 是一个开源 Windows 桌面 Agent Harness。打开后可以先交代目标，继续对话，需要生成文件时再选择普通目录。已有 Git 项目可以使用独立工作区、差异审阅和显式应用。
+Shift 是一个开源 Windows 桌面 Agent Harness。你可以在同一段对话里让多个小模型并行完成一个目标，点开每名员工看它做了什么，再直接预览交付物。你选规划模型，也可以为不同员工指定模型和技能。普通对话无需工作目录，已有 Git 项目可以使用独立工作树和差异审阅。
 
 [让自己的 Agent 安装和配置 Shift（AGENTS.md）](AGENTS.md)
 
@@ -15,7 +15,7 @@ npm run build:desktop
 npm run desktop
 ```
 
-Windows x64 安装包由根目录的 `npm run package:win` 生成，安装包、发布正文、代理指南和校验清单位于 `desktop/release/<版本>`。开发时可用 `SHIFT_DATA_DIR` 指定 SQLite 和运行数据目录，`SHIFT_DESKTOP_USER_DATA` 指定 Electron 用户目录。命令行运行服务可用 `node dist/cli.js --help` 查看参数。
+Windows x64 安装包由根目录的 `npm run package:win` 生成，安装包、发布正文、代理指南和校验清单位于 `desktop/release/<版本>/publish`。开发时可用 `SHIFT_DATA_DIR` 指定 SQLite 和运行数据目录，`SHIFT_DESKTOP_USER_DATA` 指定 Electron 用户目录。命令行运行服务可用 `node dist/cli.js --help` 查看参数。
 
 ## 接入自己的模型
 

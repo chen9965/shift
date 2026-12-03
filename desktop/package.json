@@ -1,6 +1,6 @@
 {
   "name": "@shift-run/desktop",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "private": true,
   "description": "Shift Windows desktop client",
   "license": "MIT",
@@ -26,11 +26,14 @@
     "vue": "^3.5.13"
   },
   "devDependencies": {
+    "@dicebear/core": "9.4.2",
+    "@dicebear/pixel-art": "9.4.2",
     "@fontsource-variable/noto-sans-sc": "5.3.1",
     "@fontsource/ibm-plex-mono": "5.3.0",
     "@lucide/vue": "1.86.0",
     "@types/node": "^24.19.4",
     "@vitejs/plugin-vue": "^5.2.1",
+    "dompurify": "3.5.1",
     "electron": "42.2.0",
     "electron-builder": "^25.1.8",
     "typescript": "^5.5.3",

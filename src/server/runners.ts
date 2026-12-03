@@ -183,7 +183,7 @@ async function codexTurn(io: Lines, ctx: Context, p: Profile, cwd: string, promp
         ? 'Codex · 可见输出 token / 本机接收窗口（估算）'
         : 'Codex app-server · tokenUsage.last';
       if (isRoot)
-        ctx.emit('usage', { inputTokens: u.inputTokens, outputTokens: u.outputTokens, ...rate, source });
+        ctx.emit('usage', { inputTokens: a.tokenUsage.total?.inputTokens ?? u.inputTokens, outputTokens: a.tokenUsage.total?.outputTokens ?? u.outputTokens, ...rate, source: a.tokenUsage.total ? 'Codex app-server · tokenUsage.total' : source });
       else if (rate.tokensPerSecond)
         reportChild({ tokensPerSecond: rate.tokensPerSecond, speedSource: source });
       thread.sample = new StreamSample();
@@ -427,6 +427,7 @@ async function claudeTurn(io: Lines, ctx: Context, p: Profile, prompt: string) {
         ctx.emit('usage', {
           inputTokens: m.usage.input_tokens,
           outputTokens: m.usage.output_tokens,
+          ...(Number.isFinite(m.total_cost_usd) && m.total_cost_usd >= 0 ? { reportedUsd: m.total_cost_usd } : {}),
           source: 'Claude Code · result.usage',
         });
       if (m.is_error || m.subtype !== 'success')

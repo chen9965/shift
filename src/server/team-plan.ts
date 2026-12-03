@@ -10,6 +10,8 @@ const assignments = z
       .object({
         id: key,
         workerId: key,
+        title: z.string().trim().min(1).max(100).optional(),
+        access: z.enum(['read', 'write']).optional(),
         instruction: z.string().trim().min(1).max(12000),
         dependsOn: z.array(key).max(64),
       })
@@ -17,6 +19,9 @@ const assignments = z
   )
   .min(1)
   .max(64);
+export const parallelWork = z.object({ tasks: z.array(assignments.element.omit({ workerId: true }).extend({
+  employeeId: z.uuid().optional(),
+})).min(1).max(64) }).strict();
 export const createTeam = z
   .object({
     id: z.uuid(),
@@ -28,6 +33,7 @@ export const createTeam = z
           id: key,
           name: z.string().trim().max(100),
           skillId: z.string().max(1024).nullable(),
+          employeeId: z.uuid().optional(),
         }),
       )
       .min(1)
@@ -41,6 +47,7 @@ const command = z.object({ requestId: z.uuid() });
 export const automaticTeam = createTeam.pick({ id: true, goal: true }).extend({
   automatic: z.literal(true),
   selection: selected.optional(),
+  parentSessionId: z.uuid().optional(),
   mode: mode.default('ask'),
   workspacePath: z.string().max(4096).nullable().default(null),
 }).strict();
@@ -52,6 +59,7 @@ export const teamAction = z.discriminatedUnion('action', [
   command.extend({ action: z.literal('stop'), taskId: key.optional() }).strict(),
   command.extend({ action: z.literal('resume') }).strict(),
   command.extend({ action: z.literal('replan') }).strict(),
+  command.extend({ action: z.literal('direct') }).strict(),
 ]);
 
 export function validatePlan(tasks: Assignment[], workers: Worker[]): TeamTask[] {
@@ -94,36 +102,34 @@ export function readProposal(text: string, workers: Worker[]) {
   return validatePlan(parsed.data.tasks, workers);
 }
 
-export function automaticProposal(text: string, selection: Worker['model'], connectionId: string) {
-  const parsed = z.object({ tasks: z.array(assignments.element.omit({ workerId: true })).min(1).max(64) }).safeParse(proposal(text));
-  if (!parsed.success) fail(422, 'plan_format', '规划结果缺少有效的任务编号、交付指令或前置任务。');
-  const worker = (index: number): Worker => ({ id: 'worker-' + (index + 1), name: '', skillId: null, model: selection, connectionId });
-  const tasks = validatePlan(parsed.data.tasks.map(t => ({ ...t, workerId: 'worker-1' })), [worker(0)]);
-  const byId = new Map(tasks.map(t => [t.id, t]));
-  const depth = new Map<string, number>();
-  function level(id: string): number {
-    if (!depth.has(id)) depth.set(id, Math.max(-1, ...byId.get(id)!.dependsOn.map(level)) + 1);
-    return depth.get(id)!;
-  }
-  const lanes = new Map<number, number>();
-  let count = 1;
-  for (const task of tasks) {
-    const tier = level(task.id), index = lanes.get(tier) ?? 0;
-    lanes.set(tier, index + 1);
-    const slot = index % 4;
-    count = Math.max(count, slot + 1);
-    task.workerId = worker(slot).id;
-  }
-  return { tasks, workers: Array.from({ length: count }, (_, i) => worker(i)) };
+export function automaticProposal(text: string, model: string, connectionId: string, employees: Worker[] = []) {
+  const parsed = parallelWork.safeParse(proposal(text));
+  if (!parsed.success) fail(422, 'plan_format', '无法读取分工。打开规划会话可查看原文。');
+  const workers = new Map<string, Worker>();
+  const items = parsed.data.tasks.map(({ employeeId, ...task }, index) => {
+    const employee = employeeId ? employees.find(w => w.employeeId === employeeId) : undefined;
+    if (employeeId && !employee) fail(422, 'unknown_employee', '分工引用了当前团队中不可用的员工。');
+    const worker = employee ?? { id: task.id, name: task.title ?? '', skillId: null, model, connectionId };
+    const workerId = employee ? 'e-' + employee.employeeId : 't-' + (index + 1);
+    workers.set(workerId, { ...worker, id: workerId });
+    return { ...task, workerId };
+  });
+  const roster = [...workers.values()];
+  const tasks = validatePlan(items, roster);
+  if (new Set(tasks.filter(t => !t.dependsOn.length).map(t => t.workerId)).size < 2)
+    fail(422, 'serial_plan', '规划只给出一条执行路径。可重新规划，或回到对话直接执行。');
+  return { tasks, workers: roster };
 }
 
 export function plannerPrompt(
   run: TeamRun,
   skills: { id: string; name: string; description: string }[],
+  employees: Worker[] = [],
 ) {
   if (run.automatic) return [
-    '把用户目标拆为最少的可交付任务。若一个任务即可完成，只派一个。独立工作可以并行；只有需要消费上游产物时才声明依赖。需要综合上游结果时，把最终交付列为依赖它们的任务。',
-    '仅返回 JSON 对象，tasks 为数组。每项包含 id（唯一字母、数字或下划线编号）、instruction（具体工作与交付要求）、dependsOn（直接依赖的任务编号数组）。',
+    '用户明确选择并行。找出至少两项可以从现在开始、能各自产出有用结果的独立工作，交给不同员工。只在确实要消费另一项产物时才声明依赖。控制总体工作量；避免重复解答和例行的总结调用。需要共同交付一个文件时明确唯一写入者。任务说明应给子代理足够上下文。',
+    '可以调用 delegate_tasks 时直接一次派出整批任务，收到派工回执后结束本轮。没有此工具时返回 JSON 对象。tasks 为数组。每项包含 id（唯一的字母数字编号）、title（工作简称）、instruction（职责与交付）、access（只读分析为 read，需要修改文件为 write）、dependsOn（直接依赖编号）。按目标语言命名。没有合适的已聘员工时由新的子代理承担。',
+    ...(employees.length ? ['可用员工，可用 employeeId 指派。其余任务省略 employeeId。\n' + JSON.stringify(employees.map(w => ({ employeeId: w.employeeId, name: w.name, skill: skills.find(s => s.id === w.skillId)?.description.slice(0, 400) })))] : []),
     run.goal,
   ].join('\n\n');
   const available = run.workers.map(({ id, name, model, skillId }) => {
@@ -173,7 +179,7 @@ export function captureReceipt(attempt: Attempt, events: Event[]) {
       /* Native runners can report plain text. The session keeps the original event. */
     }
   }
-  attempt.result = [result, ...outputs].filter(Boolean).join('\n');
+  attempt.result = result || [...new Set(outputs)].join('\n');
   const data = events
     .filter(
       (e) =>
@@ -181,6 +187,7 @@ export function captureReceipt(attempt: Attempt, events: Event[]) {
         (typeof e.data.inputTokens === 'number' || typeof e.data.outputTokens === 'number'),
     )
     .at(-1)?.data;
+  if (typeof data?.reportedUsd === 'number' && Number.isFinite(data.reportedUsd) && data.reportedUsd >= 0) attempt.reportedUsd=data.reportedUsd;
   if (data)
     attempt.usage = {
       inputTokens: typeof data.inputTokens === 'number' ? data.inputTokens : null,

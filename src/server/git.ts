@@ -1,9 +1,9 @@
 import os from 'node:os';
 import path from 'node:path';
-import { open, stat } from 'node:fs/promises';
+import { open, realpath, stat } from 'node:fs/promises';
 import { addWorktree, headCommit } from '../core/worktree.js';
 import { execOk } from '../core/shell.js';
-import { git, gitExclusions, withGitSnapshot } from '../core/git-index.js';
+import { git, gitBlob, gitExclusions, withGitSnapshot } from '../core/git-index.js';
 import { fail, type StoredSession } from './protocol.js';
 async function rootOf(dir: string) {
   try {
@@ -39,6 +39,20 @@ async function clean(dir: string) {
     ...gitExclusions,
   ]);
   if (result) fail(409, 'dirty_workspace', '原工作区已有改动，请先处理。隔离区中的改动会保留。');
+}
+export async function canIsolate(dir: string) {
+  try {
+    const root = await rootOf(dir);
+    if (!root || path.relative(root,dir) !== '') return false;
+    await git(dir,['symbolic-ref','--quiet','HEAD']);
+    await git(dir,['rev-parse','--verify','--quiet','HEAD']);
+    await clean(dir);
+    return true;
+  } catch (error) {
+    const code=(error as {code?:string|number}).code;
+    if (code === 1 || code === 'ENOENT' || code === 'dirty_workspace') return false;
+    throw error;
+  }
 }
 export async function isolate(dir: string, id: string) {
   const top = await rootOf(dir);
@@ -112,6 +126,38 @@ export async function diff(s: StoredSession, tmp = os.tmpdir()): Promise<Diff> {
     };
   });
 }
+export async function previewChange(s: StoredSession, file: string, expected: string, tmp: string) {
+  const dir = s.executionPath;
+  if (!dir || !file || file.length > 4096 || /[\\:\x00-\x1f]/.test(file) || file.split('/').some(p => !p || p === '.' || p === '..'))
+    fail(400, 'change_file', '请选择改动中的文件。');
+  if (!expected || !(await rootOf(dir))) fail(409, 'git_required', '这份改动需要 Git 工作目录。');
+  if (path.relative(dir, await realpath(dir)) !== '') fail(409, 'workspace_changed', '工作目录的位置已经改变。');
+  const base = s.baseline || await baseOf(dir);
+  return withGitSnapshot(dir, base, tmp, async (tree, _, env) => {
+    if (base + ':' + tree !== expected) fail(409, 'stale_patch', '改动已经更新，请刷新后再预览。');
+    const literal = ':(literal)' + file;
+    const changed = await git(dir, [...diffArgs, '--name-only', '--relative', '-z', '--diff-filter=ACMRT', base, tree, '--', literal], env);
+    if (!changed.split('\0').includes(file)) fail(404, 'change_file', '此文件不在本次改动中。');
+    const index = await git(dir, ['ls-files','--stage','-z','--',literal], env);
+    const blob = /^100(?:644|755) ([0-9a-f]{40,64}) 0\t/.exec(index)?.[1];
+    if (!blob) fail(415, 'preview_type', '此项改动没有可预览的普通文件。');
+    const size = Number(await git(dir, ['cat-file','-s',blob], env));
+    const limit = 2 * 1024 * 1024;
+    if (!Number.isSafeInteger(size) || size < 0 || size > limit) fail(413, 'preview_size', '当前支持预览 2 MiB 以内的文件。');
+    const bytes = await gitBlob(dir, blob, env, limit);
+    const header = bytes.subarray(0,12);
+    const image = header.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')) ? 'png'
+      : header.subarray(0,3).equals(Buffer.from([255,216,255])) ? 'jpeg'
+      : ['GIF87a','GIF89a'].includes(header.toString('ascii',0,6)) ? 'gif'
+      : header.toString('ascii',0,4) === 'RIFF' && header.toString('ascii',8,12) === 'WEBP' ? 'webp' : null;
+    if (image) return { path:file, bytes:size, image:'data:image/' + image + ';base64,' + bytes.toString('base64') };
+    if (!bytes.includes(0)) {
+      try { return { path:file, bytes:size, text:new TextDecoder('utf-8',{fatal:true}).decode(bytes) }; } catch { /* Unsupported text encoding. */ }
+    }
+    fail(415, 'preview_type', '这个二进制格式暂时没有预览器。');
+  });
+}
+
 export async function apply(
   s: StoredSession,
   expected: string,

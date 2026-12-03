@@ -670,3 +670,18 @@
 }
 
 .tw-custom { display: grid; gap: 16px; }
+
+.run-tabs {display:flex;gap:18px;margin:20px 0 12px;border-bottom:1px solid var(--line)}
+.run-tabs button {background:none;border:0;border-bottom:2px solid transparent;margin-bottom:-1px;padding:8px 2px;color:var(--muted);font:inherit;font-size:13px;cursor:pointer}
+.run-tabs button[aria-pressed=true] {color:var(--ink);border-color:var(--ink)}
+.team-delivery {padding:12px 0 20px;border-bottom:1px solid var(--line)}
+.team-delivery header,.staff-row {display:flex;gap:10px;align-items:center}
+.team-delivery h4 {margin:0;flex:1;font-size:14px}
+.team-delivery header {margin-bottom:8px}
+.output-file {display:inline-flex;align-items:center;gap:8px;max-width:100%;margin:8px 6px 0 0;border:1px solid var(--line);background:var(--surface);border-radius:9px;color:var(--ink);padding:8px 12px;cursor:pointer;overflow-wrap:anywhere}
+.output-file small,.staff-row small {color:var(--muted)}
+.my-employees summary,.team-dependencies summary {font-size:12px;color:var(--muted);cursor:pointer;padding:7px 0}
+.my-employees {margin-bottom:9px}.staff-row {padding:5px 0;flex-wrap:wrap}.staff-row>span:nth-child(2) {display:grid;flex:1;gap:3px}.staff-row b {font-size:13px}
+.team-dependencies:not([open]) {margin-bottom:8px}
+
+.execution-receipt {font-size:12px;color:var(--muted);margin:8px 0}.execution-receipt summary{cursor:pointer}.execution-receipt p{margin:5px 0}

@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { TeamEmployee } from '../shared/team.js';
 import { readdir, realpath, rename } from 'node:fs/promises';
 import { z } from 'zod';
 import { Store } from './store.js';
@@ -298,6 +300,30 @@ export class SkillMarket {
     if (!prior || prior.repository !== repository || prior.name !== name || prior.state === 'removed')
       fail(409, 'skill_changed', '已安装的技能发生变化，请重新查看后更新。');
     return prior.state;
+  }
+  employees(): TeamEmployee[] {
+    return this.store.db.prepare(`SELECT e.*, (SELECT m.id FROM market_skills m
+      WHERE m.repository=e.repository AND m.name=e.skillName AND m.state='enabled'
+      ORDER BY m.installedAt DESC, m.rowid DESC LIMIT 1) AS skillId
+      FROM employees e ORDER BY e.name COLLATE NOCASE, e.id`).all() as unknown as TeamEmployee[];
+  }
+  employeeChange(input: unknown) {
+    const command = z.discriminatedUnion('action', [
+      z.object({ action: z.literal('hire'), skillId: z.string().min(1), name: z.string().trim().min(1).max(100).optional() }).strict(),
+      z.object({ action: z.literal('remove'), employeeId: z.uuid() }).strict(),
+      z.object({ action: z.literal('rename'), employeeId: z.uuid(), name: z.string().trim().min(1).max(100) }).strict(),
+    ]).parse(input);
+    return this.store.atomic(() => {
+      if (command.action === 'hire') {
+        const skill = this.record(command.skillId);
+        if (!skill || skill.state !== 'enabled') fail(409, 'employee_skill', '请先安装并启用这项技能。');
+        this.store.db.prepare('INSERT INTO employees VALUES(?,?,?,?) ON CONFLICT(repository,skillName) DO NOTHING')
+          .run(randomUUID(), skill.repository, skill.name, command.name ?? skill.name.slice(0,100));
+      } else if (command.action === 'rename') {
+        this.store.db.prepare('UPDATE employees SET name=? WHERE id=?').run(command.name, command.employeeId);
+      } else this.store.db.prepare('DELETE FROM employees WHERE id=?').run(command.employeeId);
+      return this.employees();
+    });
   }
   available() {
     return this.installed().filter((s) => s.state === 'enabled');

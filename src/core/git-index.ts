@@ -19,6 +19,12 @@ export async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv) 
   );
   return result.stdout;
 }
+export async function gitBlob(cwd: string, id: string, env: NodeJS.ProcessEnv, limit: number) {
+  const { stdout } = await execFileAsync('git', ['cat-file', 'blob', id], {
+    cwd, env, windowsHide: true, encoding: 'buffer', maxBuffer: limit + 1, timeout: 30000,
+  });
+  return stdout;
+}
 // A private index and object directory capture tracked, untracked and binary files.
 // Git can compare the snapshot with real history without populating the user's index or object store.
 export async function withGitSnapshot<T>(

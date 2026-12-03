@@ -21,6 +21,10 @@ import {
 import ModelPickerMenu from './ModelPickerMenu.vue';
 import TeamAssignments from './TeamAssignments.vue';
 import TeamTaskGraph from './TeamTaskGraph.vue';
+import TeamRoster from './TeamRoster.vue';
+import EmployeePortrait from './EmployeePortrait.vue';
+import ResultDocument from './ResultDocument.vue';
+import type { PreviewTarget } from '@/utils/preview';
 import ProviderGlyph from './ProviderGlyph.vue';
 import { requestApi, shiftApi } from '@/services/api';
 import type {
@@ -34,6 +38,7 @@ import type {
   TeamAttempt,
   TeamAttemptArtifact,
   TeamRun,
+  TeamEmployee,
   TeamStatus,
   TeamSummary,
   TeamTask,
@@ -44,6 +49,7 @@ import { createUuid, formatByteSize, getPathBasename } from '@/utils/format';
 const props = defineProps<{
   connections: Connection[];
   skills: Skill[];
+  employees: TeamEmployee[];
   catalogs: Record<string, ConnectionCatalogState | undefined>;
   active: boolean;
   changed: number;
@@ -59,6 +65,9 @@ const emit = defineEmits<{
   catalog: [id: string, refresh?: boolean];
   settings: [];
   session: [id: string];
+  preview: [target: PreviewTarget];
+  employeesChanged: [];
+  changes: [id: string];
   'update:selectedRunId': [id: string | null];
   'teams-loaded': [summaries: TeamSummary[]];
   toast: [message: string, tone: 'neutral' | 'done' | 'fail'];
@@ -99,6 +108,42 @@ const directTaskId = ref(createUuid());
 
 // Run inspection state
 const selectedTaskId = ref<string | null>(null);
+const panelChoice = ref<'team' | 'results' | null>(null);
+const panel = computed(() => panelChoice.value ?? (run.value?.status === 'completed' ? 'results' : 'team'));
+const latestOutputs = computed(() => {
+  const delivered = (run.value?.tasks ?? []).filter(t => t.attempts.some(a => a.status === 'completed'));
+  const consumed = new Set(delivered.flatMap(t => t.dependsOn));
+  return delivered.map(t => ({ task: t, attempt: t.attempts.findLast(a => a.status === 'completed')!, final: !consumed.has(t.id) }));
+});
+const pendingEmployee = ref<TeamEmployee | null>(null);
+const editingEmployee = ref<string | null>(null);
+const employeeName = ref('');
+async function changeEmployee(e: TeamEmployee, action: 'rename' | 'remove') {
+  if (busy.value) return;
+  busy.value=true;
+  try {
+    await requestApi('/api/employees',{method:'POST',body:JSON.stringify({action,employeeId:e.id,...(action === 'rename' ? {name:employeeName.value.trim()} : {})})});
+    if (action === 'remove') {
+      const seat=workers.value.find(w => w.employeeId===e.id);
+      if (seat) removeSeat(seat.id);
+    } else for (const w of workers.value) if (w.employeeId === e.id) w.name=employeeName.value.trim();
+    editingEmployee.value=null;
+    emit('employeesChanged');
+  } catch (e) { error.value=e instanceof Error ? e.message : String(e); }
+  finally {busy.value=false;}
+}
+function assignMember(e: TeamEmployee, event: MouseEvent) {
+  if (!e.skillId || workers.value.some(w => w.employeeId === e.id)) return;
+  custom.value=true;
+  if (autoChoice.value?.model) {
+    workers.value.push({ id:createUuid(),employeeId:e.id,name:e.name,skillId:e.skillId,connectionId:autoChoice.value.connectionId,model:autoChoice.value.model });
+    if (workers.value.length > 1 && autoChoice.value) {planner.value ??= autoChoice.value; planned.value=true;}
+  } else {openPicker('@add-worker',event); pendingEmployee.value=e;}
+}
+function showOutput(sessionId: string, file: TeamAttemptArtifact) {
+  emit('preview',{sessionId,seq:file.seq,path:file.path});
+}
+
 const inspectedAttemptIdx = reactive<Record<string, number>>({});
 const revealingArtifactKey = ref<string | null>(null);
 
@@ -273,6 +318,7 @@ function pickDefaultTaskId(targetRun: TeamRun | null): string | null {
 }
 
 function syncSelectedTask(nextRun: TeamRun | null, isRunChanged: boolean): void {
+  if (isRunChanged) panelChoice.value=null;
   if (!nextRun || nextRun.tasks.length === 0) {
     selectedTaskId.value = null;
     return;
@@ -300,6 +346,7 @@ function removeSeat(id: string): void {
 }
 
 function openPicker(id: string, e: MouseEvent): void {
+  pendingEmployee.value=null;
   anchor.value = e.currentTarget as HTMLElement;
   picker.value = id;
 }
@@ -320,12 +367,15 @@ function choose(s: ModelSelection): void {
   } else if (picker.value === '@planner') {
     planner.value = s;
   } else if (picker.value === '@add-worker') {
+    const employee = pendingEmployee.value;
+    pendingEmployee.value=null;
     workers.value.push({
       id: createUuid(),
-      name: '',
+      name: employee?.name ?? '',
       connectionId: s.connectionId,
       model: s.model,
-      skillId: null,
+      skillId: employee?.skillId ?? null,
+      ...(employee ? { employeeId:employee.id } : {}),
     });
   } else {
     const w = workers.value.find((item) => item.id === picker.value);
@@ -655,7 +705,7 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
           >
             <ArrowLeft :size="18" />
           </button>
-          <h2>{{ screen === 'new' ? '新建目标' : screen === 'list' ? '团队目标' : '任务依赖与详情' }}</h2>
+          <h2>{{ screen === 'new' ? '新建目标' : screen === 'list' ? '团队目标' : '并行工作' }}</h2>
         </div>
         <button
           v-if="screen === 'new' && summaries.length"
@@ -674,6 +724,16 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
 
       <!-- ── 1. Compact First-Use Goal Editor ──────────────────────────── -->
       <form v-if="screen === 'new'" class="tw-editor" @submit.prevent="create">
+        <details v-if="employees.length" class="my-employees"><summary>我的员工 · {{ employees.length }}</summary>
+          <div v-for="e in employees" :key="e.id" class="staff-row"><EmployeePortrait :identity="e.id" />
+            <template v-if="editingEmployee===e.id"><input v-model="employeeName" aria-label="员工名称" maxlength="100" @keydown.enter.prevent="changeEmployee(e,'rename')" />
+              <button type="button" class="tw-link" :disabled="busy || !employeeName.trim()" @click="changeEmployee(e,'rename')">保存</button>
+              <button type="button" class="tw-link" @click="editingEmployee=null">取消</button></template>
+            <template v-else><span><b>{{ e.name }}</b><small>{{ e.skillName }} · {{ e.skillId ? '可派工' : '技能已停用或移除' }}</small></span>
+              <button type="button" class="tw-link" :disabled="!e.skillId || workers.some(w=>w.employeeId===e.id)" @click="assignMember(e,$event)">{{ workers.some(w=>w.employeeId===e.id) ? '已加入' : '加入本次工作' }}</button>
+              <button type="button" class="tw-link" @click="editingEmployee=e.id;employeeName=e.name">改名</button>
+              <button type="button" class="tw-link" :disabled="busy" @click="changeEmployee(e,'remove')">移出团队</button></template>
+          </div></details>
         <div class="tw-goal-box">
           <label class="tw-label" for="team-goal">目标</label>
           <textarea
@@ -761,7 +821,7 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
               </label>
               <label v-if="skills.length" class="tw-adv-field">
                 <span>技能</span>
-                <select v-model="w.skillId" :aria-label="'席位 ' + (i + 1) + ' 技能'">
+                <select v-model="w.skillId" :disabled="!!w.employeeId" :aria-label="'席位 ' + (i + 1) + ' 技能'">
                   <option :value="null">无</option>
                   <option v-for="s in skills" :key="s.id" :value="s.id">{{ s.name }}</option>
                 </select>
@@ -872,7 +932,7 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
         <small v-if="custom && workspace && workers.length > 1" class="tw-note">
           {{
             mode === 'ask'
-              ? '同一目录中的写入任务依次执行。'
+              ? '原生客户端共用目录写入时会排队；独立工作树可同时写入。'
               : mode === 'isolated'
                 ? '每项工作使用独立工作树，变更可在各自的会话里审阅和应用。'
                 : '各席位可以同时读取工作目录。'
@@ -892,6 +952,7 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
 
       <!-- ── 3. Per-Run Interactive DAG + Task Detail View ─────────────── -->
       <div v-else-if="run" class="tw-run-view">
+        <button v-if="run.parentSessionId" type="button" class="tw-link" @click="emit('session', run.parentSessionId)"><ArrowLeft :size="14" />返回主对话</button>
         <h3 class="tw-run-goal">{{ run.goal }}</h3>
 
         <div class="tw-progress" role="status">
@@ -912,6 +973,7 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
           </button>
         </div>
 
+        <p v-if="run.isolatedWrites" class="tw-note">写入任务各自在独立工作树执行。可在员工会话中预览并应用改动。</p>
         <div v-if="run.planner" class="tw-plan-line">
           <GitBranch :size="15" />
           <span>
@@ -938,6 +1000,28 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
 
         <!-- Interactive Task Dependency Graph + Selected Task Inspector -->
         <template v-else-if="run.tasks.length > 0">
+          <nav class="run-tabs" aria-label="并行工作视图">
+            <button type="button" :aria-pressed="panel==='team'" @click="panelChoice='team'">员工</button>
+            <button type="button" :aria-pressed="panel==='results'" @click="panelChoice='results'">交付物</button>
+          </nav>
+          <template v-if="panel==='results'">
+            <details v-if="run.execution?.total" class="execution-receipt"><summary>执行记录</summary>
+              <p>同时处于执行状态的子代理最多 {{ run.execution.peak }} 个</p>
+              <p v-if="run.execution.reported">已上报用量 · 输入 {{ run.execution.input?.toLocaleString() ?? '—' }} / 输出 {{ run.execution.output?.toLocaleString() ?? '—' }} token · {{ run.execution.reported }}/{{ run.execution.total }} 次执行有记录</p>
+              <p v-if="run.execution.priced">服务方报告费用 · USD {{ run.execution.usd.toLocaleString(undefined,{maximumFractionDigits:6}) }} · {{ run.execution.priced }}/{{ run.execution.total }} 次执行有记录</p>
+            </details>
+            <p v-if="!latestOutputs.length" class="tw-note">员工交付后，结果会出现在这里。</p>
+            <section v-for="out in latestOutputs.filter(o => o.final || o.attempt.artifacts?.length)" :key="out.task.id" class="team-delivery">
+              <header><h4>{{ out.task.title || owner(out.task.workerId) || out.task.instruction }}</h4>
+                <button v-if="run.workspacePath" type="button" class="tw-link" @click="emit('changes',out.attempt.sessionId)">工作区改动</button>
+                <button type="button" class="tw-link" @click="emit('session',out.attempt.sessionId)">查看过程<ArrowUpRight :size="13" /></button></header>
+              <ResultDocument v-if="out.final && out.attempt.result" :text="out.attempt.result" @preview="target=>emit('preview',target)" />
+              <button v-for="f in out.attempt.artifacts" :key="f.seq" type="button" class="output-file" @click="showOutput(out.attempt.sessionId,f)"><FileText :size="16" /><span>{{ f.path }}</span><small>预览</small></button>
+            </section>
+          </template>
+          <template v-else>
+          <TeamRoster :run="run" :selected="selectedTask?.id" @select="id => selectedTaskId=id" />
+          <details class="team-dependencies"><summary>依赖关系</summary>
           <TeamTaskGraph
             :run-id="run.id"
             :tasks="run.tasks"
@@ -946,7 +1030,7 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
             :attention="run.attention"
             :selected-task-id="selectedTask?.id ?? null"
             @select="(id) => (selectedTaskId = id)"
-          />
+          /></details>
 
           <article
             v-if="selectedTask"
@@ -1121,7 +1205,7 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
                   {{ selectedTaskAttempt.error }}
                 </p>
 
-                <pre v-if="selectedTaskAttempt.result" class="tw-attempt-log">{{ selectedTaskAttempt.result }}</pre>
+                <ResultDocument v-if="selectedTaskAttempt.result" :text="selectedTaskAttempt.result" @preview="target => emit('preview',target)" />
 
                 <div
                   v-if="selectedTaskAttempt.artifacts && selectedTaskAttempt.artifacts.length > 0"
@@ -1136,7 +1220,7 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
                     class="tw-artifact-row"
                   >
                     <FileText :size="14" aria-hidden="true" />
-                    <span class="tw-artifact-path mono" :title="art.path">{{ art.path }}</span>
+                    <button type="button" class="tw-link tw-artifact-path" :title="art.path" @click="showOutput(selectedTaskAttempt.sessionId,art)"><b>{{ art.path }}</b> · 预览</button>
                     <span class="tw-artifact-meta mono">
                       {{ formatByteSize(art.bytes) }}
                       <template v-if="art.sha256"> · {{ art.sha256.slice(0, 8) }}</template>
@@ -1158,18 +1242,20 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
               </div>
             </div>
           </article>
+          </template>
         </template>
 
         <p v-else class="tw-note">
-          {{ run.status === 'planning' ? '正在由规划模型拆解子任务…' : '当前尚无任务节点。' }}
+          {{ run.status === 'planning' ? '正在由规划模型拆解子任务…' : '尚未派出工作。' }}
         </p>
 
         <!-- Preserved Review / Edit / Replan / Start / Resume Actions -->
         <div v-if="canEdit" class="tw-actions">
-          <button v-if="!editing" type="button" class="tw-link" :disabled="busy" @click="edit">
+          <button v-if="run.automatic && run.status==='failed' && !run.tasks.length" type="button" class="tw-link" :disabled="busy" @click="act('direct')">直接执行这个目标</button>
+          <button v-if="!editing && run.workers.length && !run.automatic" type="button" class="tw-link" :disabled="busy" @click="edit">
             编辑分工
           </button>
-          <button v-else type="button" class="tw-link" @click="editing = null">取消编辑</button>
+          <button v-if="editing" type="button" class="tw-link" @click="editing = null">取消编辑</button>
           <button type="button" class="tw-link" :disabled="busy" @click="act('replan')">
             <RotateCcw :size="14" />重新规划
           </button>

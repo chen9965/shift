@@ -2,6 +2,7 @@ import type {
   Assignment,
   Attempt as BaseTeamAttempt,
   JobStatus,
+  TeamEmployee,
   TeamModel,
   TeamRun as BaseTeamRun,
   TeamStatus,
@@ -10,7 +11,7 @@ import type {
   Worker,
 } from '../../../src/shared/team';
 
-export type { Assignment, JobStatus, TeamModel, TeamStatus, TeamSummary, Worker };
+export type { Assignment, JobStatus, TeamEmployee, TeamModel, TeamStatus, TeamSummary, Worker };
 
 export interface TeamAttentionState {
   approval: boolean;
@@ -241,6 +242,7 @@ export interface AppStateSnapshot {
   sessions: Session[];
   connections: Connection[];
   skills: Skill[];
+  employees?: TeamEmployee[];
   teams?: TeamSummary[];
   selection?: ConcreteModelSelection | null;
 }
@@ -303,6 +305,7 @@ export interface PlanItem {
 }
 
 export interface TextEventData {
+  teamRunId?: string;
   text: string;
 }
 
@@ -504,6 +507,7 @@ export type TimelineEntry =
   | {
       key: string;
       type: 'user';
+      teamRunId?: string;
       seq: number;
       turnId: string | null;
       at: number;

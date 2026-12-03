@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { fail, type Data, type Event, type ModelSelection, type Status, type StoredSession } from './protocol.js';
 
 type EventRow = Omit<Event, 'data'> & { data: string };
-const currentSchema = 9;
+const currentSchema = 10;
 
 function backupBeforeMigration(db: DatabaseSync, dir: string, version: number) {
   const backups = path.join(dir, 'backups');
@@ -135,6 +135,14 @@ export class Store {
         'PRAGMA user_version=9',
         'COMMIT',
       ].join(';'));
+    if (version < 10)
+      this.db.exec([
+        'BEGIN IMMEDIATE',
+        'CREATE TABLE employees(id TEXT PRIMARY KEY, repository TEXT NOT NULL, skillName TEXT NOT NULL, name TEXT NOT NULL, UNIQUE(repository, skillName))',
+        "CREATE INDEX team_parent ON team_runs(json_extract(data,'$.parentSessionId'))",
+        'PRAGMA user_version=10',
+        'COMMIT',
+      ].join(';'));
   }
   atomic<T>(work: () => T): T {
     if (this.transactionEvents) return work();
@@ -216,10 +224,10 @@ export class Store {
       .all(id, turnId) as unknown as EventRow[];
     return rows.map((r) => ({ ...r, data: JSON.parse(r.data) }));
   }
-  modelContext(id: string): Event[] {
+  modelContext(id: string, before = Number.MAX_SAFE_INTEGER): Event[] {
     const rows = this.db.prepare(
-      "SELECT * FROM events WHERE sessionId=? AND kind IN ('user.message','assistant.message','goal.continuation','tool.result') ORDER BY seq DESC",
-    ).iterate(id);
+      "SELECT * FROM events WHERE sessionId=? AND kind IN ('user.message','assistant.message','goal.continuation','tool.result') AND seq < ? ORDER BY seq DESC",
+    ).iterate(id, before);
     const result: Event[] = [];
     let remaining = 48000;
     for (const raw of rows) {

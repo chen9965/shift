@@ -152,7 +152,11 @@ export class Connections {
     const models: CatalogModel[] = row ? JSON.parse(String(row.details)) : [];
     const priced = models.filter(m => m.toolCall === true && m.multiplier !== undefined).sort((a,b) => a.multiplier! - b.multiplier!);
     if (priced.length) return priced[0]!.id;
-    if (workers) return null;
+    if (workers) {
+      const published = p.baseUrl ? publicProfile(p.kind, p.baseUrl) : null;
+      const active = new Set(models.map(m => m.id));
+      return published?.workerOrder.find(model => active.has(model)) ?? null;
+    }
     const supportsTools = models.find(m => m.toolCall === true);
     if (supportsTools) return supportsTools.id;
     const ids: string[] = row ? JSON.parse(String(row.models)) : [];

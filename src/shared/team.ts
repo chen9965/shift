@@ -1,3 +1,11 @@
+export interface TeamEmployee {
+  id: string;
+  name: string;
+  repository: string;
+  skillName: string;
+  skillId: string | null;
+}
+
 export interface TeamModel {
   connectionId: string;
   model: string;
@@ -7,11 +15,14 @@ export interface Worker extends TeamModel {
   id: string;
   name: string;
   skillId: string | null;
+  employeeId?: string;
 }
 
 export interface Assignment {
   id: string;
   workerId: string;
+  title?: string;
+  access?: 'read' | 'write';
   instruction: string;
   dependsOn: string[];
 }
@@ -35,6 +46,7 @@ export interface Attempt extends TeamModel {
   status: JobStatus;
   error: string | null;
   result: string;
+  reportedUsd?: number;
   usage: { inputTokens: number | null; outputTokens: number | null; source: string } | null;
 }
 
@@ -45,6 +57,12 @@ export interface TeamTask extends Assignment {
 
 export interface TeamRun {
   automatic?: boolean;
+  parentSessionId?: string;
+  parentReceipt?: string;
+  dispatched?: boolean;
+  worktreeEligible?: boolean;
+  isolatedWrites?: boolean;
+  execution?: { peak: number; total: number; reported: number; input: number | null; output: number | null; usd: number; priced: number };
   attention?: Record<string, { approval: boolean; tool: string | null }>;
   id: string;
   goal: string;
@@ -60,6 +78,7 @@ export interface TeamRun {
 }
 
 export type TeamSummary = Pick<TeamRun, 'id' | 'goal' | 'status' | 'revision' | 'updatedAt'> & {
+  parentSessionId?: string | null;
   done: number;
   total: number;
 };

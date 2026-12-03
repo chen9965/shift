@@ -18,7 +18,7 @@ import ComposerPlusMenu from '@/components/ComposerPlusMenu.vue';
 import ModelPickerMenu from '@/components/ModelPickerMenu.vue';
 import SessionGoalBar from '@/components/SessionGoalBar.vue';
 import '@/styles/team.css';
-import { ensureBootstrapped, ShiftApiError, shiftApi } from '@/services/api';
+import { ensureBootstrapped, requestApi, ShiftApiError, shiftApi } from '@/services/api';
 import { viewStateSync } from '@/services/viewState';
 import { SessionEventStream, type WsConnectionState } from '@/services/ws';
 import type {
@@ -44,6 +44,8 @@ import type {
   ShiftEvent,
   Skill,
   TeamSummary,
+  TeamEmployee,
+  TeamRun,
   TimelineEntry,
 } from '@/types/protocol';
 import { getDiffStatusBadge, parseUnifiedPatch, type ParsedDiffRow } from '@/utils/diff';
@@ -66,8 +68,14 @@ import {
   getTeamStatusMeta,
   isLiveActivityStatus,
 } from '@/utils/format';
+import { previewKind, type PreviewTarget } from '@/utils/preview';
 import { parseMarkdownBlocks, type MarkdownNode } from '@/utils/markdown';
 
+const ArtifactPreview = defineAsyncComponent(() => import('@/components/ArtifactPreview.vue'));
+const TeamThread = defineAsyncComponent(() => import('@/components/TeamThread.vue'));
+const previewTarget = ref<PreviewTarget | null>(null);
+const teamRevisions = reactive<Record<string, number>>({});
+const teamReconnect = ref(0);
 const TeamWorkbench = defineAsyncComponent(() => import('@/components/TeamWorkbench.vue'));
 const SkillMarket = defineAsyncComponent(() => import('@/components/SkillMarket.vue'));
 
@@ -129,6 +137,8 @@ const loadError = ref<string | null>(null);
 const sessions = ref<Session[]>([]);
 const connections = ref<Connection[]>([]);
 const skills = ref<Skill[]>([]);
+const employees = ref<TeamEmployee[]>([]);
+const parallelDraft = ref(false);
 const teams = ref<TeamSummary[]>([]);
 
 const activeSessionId = ref<string | null>(null);
@@ -162,7 +172,7 @@ const initialBrowseId = ref('');
 const draftMode = ref<SessionMode>('ask');
 const draftSkillId = ref<string | null>(null);
 const draftWorkspacePath = ref<string | null>(null);
-const pendingSubmission = ref<(SendMessageInput & ModelSelection) | null>(null);
+const pendingSubmission = ref<(SendMessageInput & ModelSelection & { parallel?: true }) | null>(null);
 const sendError = ref<string | null>(null);
 const isSending = ref(false);
 const isCancelling = ref(false);
@@ -963,10 +973,11 @@ function reduceEventsIntoState(
 
     switch (ev.kind) {
       case 'user.message': {
-        openDeltaEntryKey = null;
+        if (!ev.data?.teamRunId) openDeltaEntryKey = null;
         targetEntries.push({
           key: `ev-${ev.seq}`,
           type: 'user',
+          teamRunId: typeof ev.data?.teamRunId === 'string' ? ev.data.teamRunId : undefined,
           seq: ev.seq,
           turnId: ev.turnId,
           at: ev.at,
@@ -1009,7 +1020,7 @@ function reduceEventsIntoState(
 
       case 'assistant.message': {
         const canonicalText = ev.data?.text ?? '';
-        if (openDeltaEntryKey) {
+        if (openDeltaEntryKey && !ev.data?.teamRunId) {
           const existingIdx = targetEntries.findIndex((item) => item.key === openDeltaEntryKey);
           openDeltaEntryKey = null;
           if (existingIdx !== -1) {
@@ -1434,6 +1445,7 @@ function reducePeekSnapshot(events: ShiftEvent[]): TimelineEntry[] {
       out.push({
         key: `p-${ev.seq}`,
         type: 'user',
+        teamRunId: typeof ev.data?.teamRunId === 'string' ? ev.data.teamRunId : undefined,
         seq: ev.seq,
         turnId: ev.turnId,
         at: ev.at,
@@ -1607,17 +1619,16 @@ function closePlus(restoreFocus: boolean) {
   if (restoreFocus) nextTick(() => plusTriggerRef.value?.focus());
 }
 function setIntent(intent: Exclude<MessageIntent, 'normal'>) {
+  parallelDraft.value = false;
   draftIntent.value = draftIntent.value === intent ? 'normal' : intent;
   closePlus(false);
   nextTick(() => composerTextareaRef.value?.focus());
 }
 function startParallelFromComposer() {
-  teamInitialMode.value = effectiveMode.value;
-  teamInitialGoal.value = draftText.value;
-  teamInitialWorkspace.value = effectiveWorkspacePath.value;
-  teamInitialSelection.value = selectedModel.value;
+  parallelDraft.value = !parallelDraft.value;
+  draftIntent.value = 'normal';
   closePlus(false);
-  showNewTeam();
+  nextTick(() => composerTextareaRef.value?.focus());
 }
 function startNewTeamGoal() {
   teamInitialMode.value = 'ask';
@@ -1639,6 +1650,7 @@ async function refreshStateAndActivityQuietly(): Promise<void> {
     sessions.value = stateSnap.sessions ?? [];
     connections.value = stateSnap.connections ?? [];
     skills.value = stateSnap.skills ?? [];
+    employees.value = stateSnap.employees ?? [];
     defaultModel.value = stateSnap.selection ?? null;
     if (Array.isArray(stateSnap.teams)) {
       teams.value = stateSnap.teams;
@@ -1665,6 +1677,7 @@ async function initializeWorkbench(): Promise<void> {
     sessions.value = stateSnap.sessions ?? [];
     connections.value = stateSnap.connections ?? [];
     skills.value = stateSnap.skills ?? [];
+    employees.value = stateSnap.employees ?? [];
     defaultModel.value = stateSnap.selection ?? null;
     if (Array.isArray(stateSnap.teams)) {
       teams.value = stateSnap.teams;
@@ -1741,6 +1754,7 @@ async function selectSession(
   pendingSubmission.value = null;
 
   const prevSessionId = activeSessionId.value;
+  if (prevSessionId !== sessionId) parallelDraft.value = false;
   if (prevSessionId && prevSessionId !== sessionId && stageMode.value === 'conversation') {
     captureAndFlushScrollPosition(prevSessionId);
   }
@@ -1864,6 +1878,7 @@ async function selectSession(
 }
 
 function startNewDraft(options?: { workspacePath?: string | null; skillId?: string | null }): void {
+  parallelDraft.value = false;
   if (activeSessionId.value && stageMode.value === 'conversation') {
     captureAndFlushScrollPosition(activeSessionId.value);
   }
@@ -1944,7 +1959,7 @@ async function submitMessage(isRetry = false, forceInterrupt = false): Promise<v
     openModelPicker();
     return;
   }
-  const submission: SendMessageInput & ModelSelection =
+  const submission: SendMessageInput & ModelSelection & { parallel?: true } =
     isRetry && pendingSubmission.value
       ? pendingSubmission.value
       : {
@@ -1952,7 +1967,8 @@ async function submitMessage(isRetry = false, forceInterrupt = false): Promise<v
           requestId: createUuid(),
           connectionId: choice.connectionId,
           model: choice.model,
-          ...(shouldInterrupt ? { interrupt: true } : {}),
+          ...(parallelDraft.value ? { parallel: true } : {}),
+          ...(shouldInterrupt && !parallelDraft.value ? { interrupt: true } : {}),
           ...(draftIntent.value !== 'normal' ? { intent: draftIntent.value } : {}),
         };
 
@@ -2007,7 +2023,14 @@ async function submitMessage(isRetry = false, forceInterrupt = false): Promise<v
       });
     }
 
-    await shiftApi.sendMessage(targetSession.id,submission);
+    if (submission.parallel) {
+      await requestApi<TeamRun>('/api/teams', { method: 'POST', body: JSON.stringify({
+        id: submission.requestId, automatic: true, parentSessionId: targetSession.id, goal: submission.text,
+        selection: { connectionId: submission.connectionId, model: submission.model },
+        workspacePath: targetSession.workspacePath, mode: targetSession.mode,
+      }) });
+      void refreshStateAndActivityQuietly();
+    } else await shiftApi.sendMessage(targetSession.id,submission);
     upsertSessionLocal({...targetSession,connectionId:submission.connectionId,model:submission.model});
 
     // Clear draft only after server accepted the message, and clear persisted draft keys
@@ -2035,7 +2058,8 @@ async function submitMessage(isRetry = false, forceInterrupt = false): Promise<v
       draftIntent.value = 'normal';
       void fetchSessionGoal(targetSession.id);
     }
-    updateSessionStatusLocal(targetSession.id, 'running', Date.now());
+    if (submission.parallel) parallelDraft.value = false;
+    else updateSessionStatusLocal(targetSession.id, 'running', Date.now());
     stickToBottom.value = true;
 
     void nextTick(() => {
@@ -2204,6 +2228,9 @@ async function handleReviewDiffFile(filePath: string): Promise<void> {
   }
 }
 
+function delegatedRun(output: string | null): string {
+  try { const id=JSON.parse(output || '{}').runId; return typeof id==='string' ? id : ''; } catch { return ''; }
+}
 async function handleRevealArtifact(resultSeq: number): Promise<void> {
   if (!activeSession.value || isExternalSession.value || revealingArtifactSeq.value !== null) {
     return;
@@ -2547,9 +2574,11 @@ onMounted(() => {
 
   overviewStream = new SessionEventStream({
     scope:'activity', getLastSeq:()=>activity.value.revision,
-    onEvents:(events)=>{
-      const teamEvent=events.some(e=>['team.changed','activity.snapshot'].includes(e.kind));
+    onActivity:(event)=>{
+      const teamEvent=event.kind==='team.changed' || event.kind==='activity.snapshot';
       if(teamEvent) teamChanged.value++;
+      if(event.kind==='activity.snapshot') teamReconnect.value++;
+      if(event.kind==='team.changed' && event.teamId) teamRevisions[event.teamId]=(teamRevisions[event.teamId] ?? 0)+1;
       if(overviewTimer) return;
       overviewTimer=setTimeout(()=>{
         overviewTimer=null;
@@ -2995,6 +3024,7 @@ onBeforeUnmount(() => {
               :catalogs="catalogs"
               :selected-run-id="activeTeamRunId"
               :create-nonce="teamCreateNonce"
+              :employees="employees" @employees-changed="refreshStateAndActivityQuietly" @changes="async id => { await selectSession(id); if (activeSessionId===id) openInspector('diff'); }" @preview="target => previewTarget=target"
               :initial-mode="teamInitialMode" :initial-goal="teamInitialGoal" :initial-workspace="teamInitialWorkspace" :selection="teamInitialSelection ?? defaultModel"
               @catalog="loadCatalog"
               @settings="showConnectionsModal = true"
@@ -3392,9 +3422,11 @@ onBeforeUnmount(() => {
               <div v-if="activeSession" class="timeline-list">
                 <template v-for="entry in timelineEntries" :key="entry.key">
                   <!-- User Message -->
-                  <article v-if="entry.type === 'user'" class="msg-user">
-                    <div class="msg-user-bubble">{{ entry.text }}</div>
-                  </article>
+                  <template v-if="entry.type === 'user'">
+                    <article class="msg-user"><div class="msg-user-bubble">{{ entry.text }}</div></article>
+                    <TeamThread v-if="entry.teamRunId" :id="entry.teamRunId" :revision="(teamRevisions[entry.teamRunId] || 0) + teamReconnect"
+                      @open="openTeamGoalFromSidebar" @session="id => selectSession(id)" @preview="target => previewTarget=target" />
+                  </template>
 
                   <!-- Assistant Message (Structured Safe Markdown) -->
                   <article v-else-if="entry.type === 'assistant'" class="msg-assistant">
@@ -3419,6 +3451,8 @@ onBeforeUnmount(() => {
                         <div v-else-if="block.type === 'code'" class="md-code-card">
                           <div class="md-code-bar">
                             <span class="md-code-lang">{{ block.language || 'code' }}</span>
+                            <button v-if="block.closed && previewKind(block.language) !== 'source'" type="button" class="md-copy-btn interactive"
+                              @click="previewTarget={ title:block.language.toUpperCase(), language:block.language, text:block.code }">预览</button>
                             <button
                               type="button"
                               class="md-copy-btn interactive"
@@ -3480,6 +3514,9 @@ onBeforeUnmount(() => {
                   </article>
 
                   <!-- Tool Execution Row -->
+                  <TeamThread v-else-if="entry.type==='tool' && entry.name==='delegate_tasks' && entry.ok && delegatedRun(entry.output)"
+                    :id="delegatedRun(entry.output)" :revision="(teamRevisions[delegatedRun(entry.output)] || 0) + teamReconnect" @open="openTeamGoalFromSidebar"
+                    @session="id=>selectSession(id)" @preview="target=>previewTarget=target" />
                   <div v-else-if="entry.type === 'tool'" class="tool-trace-card">
                     <div class="tool-trace-row">
                       <button
@@ -3519,6 +3556,8 @@ onBeforeUnmount(() => {
                         <ChevronDown class="tool-chevron" :class="{ 'tool-chevron--open': expandedTools[entry.key] }" :size="16" aria-hidden="true" />
                       </button>
 
+                      <button v-if="activeSession && !isExternalSession && entry.name === 'write_file' && entry.ok && entry.resultSeq !== null" type="button"
+                        class="tool-reveal-btn interactive" @click="previewTarget={sessionId:activeSession.id,seq:entry.resultSeq}">预览</button>
                       <button
                         v-if="
                           !isExternalSession &&
@@ -3699,8 +3738,9 @@ onBeforeUnmount(() => {
         <!-- ── Persistent Composer Stack (Centered on New Session, Bottom-Docked After) ── -->
         <footer v-if="stageMode==='conversation'" key="persistent-composer-dock" class="composer-dock" aria-label="输入区">
           <div class="composer-frame">
-            <div v-if="!isExternalSession && (effectiveWorkspacePath || effectiveSkill || effectiveMode === 'isolated' || draftIntent !== 'normal')"
+            <div v-if="!isExternalSession && (effectiveWorkspacePath || effectiveSkill || effectiveMode === 'isolated' || draftIntent !== 'normal' || parallelDraft)"
               class="composer-context-bar" aria-label="当前任务选项">
+              <button v-if="parallelDraft" type="button" class="context-trigger interactive" @click="parallelDraft=false">并行工作 <X :size="13" aria-label="移除" /></button>
               <button v-if="draftIntent !== 'normal'" type="button" class="context-trigger interactive" @click="draftIntent='normal'">
                 {{ getIntentMeta(draftIntent).label }} <X :size="13" aria-label="移除" />
               </button>
@@ -4054,6 +4094,8 @@ onBeforeUnmount(() => {
                     </span>
                   </button>
 
+                  <button v-if="activeSession && diffData.baseline && !file.status.startsWith('D')" type="button" class="diff-review-btn interactive"
+                    :aria-label="'预览 ' + file.path" @click="previewTarget={sessionId:activeSession.id, path:file.path, baseline:diffData.baseline}">预览</button>
                   <button
                     v-if="diffData.isGit && diffData.baseline"
                     type="button"
@@ -4253,7 +4295,8 @@ onBeforeUnmount(() => {
     </div>
 
     <Teleport to="body">
-      <SkillMarket v-if="showMarket" @close="showMarket=false" @assign="assignEmployee"
+      <ArtifactPreview v-if="previewTarget" :target="previewTarget" @close="previewTarget=null" @preview="target => previewTarget=target" />
+      <SkillMarket v-if="showMarket" :employees="employees" @close="showMarket=false" @assign="assignEmployee"
         @session="id=>{showMarket=false;selectSession(id)}" @changed="refreshStateAndActivityQuietly" />
     </Teleport>
     <ConnectionsModal

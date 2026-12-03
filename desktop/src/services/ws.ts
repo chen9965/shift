@@ -3,16 +3,18 @@ import type { ShiftEvent } from '@/types/protocol';
 
 export type WsConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'closed';
 
-export type SessionStreamOptions = ({ sessionId: string } | { scope: 'activity' }) & {
+type ActivityNotice = { kind: 'activity.changed' | 'activity.snapshot' | 'team.changed'; teamId?: string };
+export type SessionStreamOptions = ({ sessionId: string; onEvents: (events: ShiftEvent[]) => void }
+  | { scope: 'activity'; onActivity: (notice: ActivityNotice) => void }) & {
   getLastSeq: () => number;
-  onEvents: (events: ShiftEvent[]) => void;
   onStateChange?: (state: WsConnectionState) => void;
 }
 
 export class SessionEventStream {
   private readonly scope: { sessionId: string } | { scope: 'activity' };
   private readonly getLastSeq: () => number;
-  private readonly onEvents: (events: ShiftEvent[]) => void;
+  private readonly onEvents?: (events: ShiftEvent[]) => void;
+  private readonly onActivity?: (notice: ActivityNotice) => void;
   private readonly onStateChange?: (state: WsConnectionState) => void;
 
   private socket: WebSocket | null = null;
@@ -35,7 +37,8 @@ export class SessionEventStream {
   constructor(options: SessionStreamOptions) {
     this.scope = 'sessionId' in options ? { sessionId: options.sessionId } : { scope: options.scope };
     this.getLastSeq = options.getLastSeq;
-    this.onEvents = options.onEvents;
+    if ('sessionId' in options) this.onEvents = options.onEvents;
+    else this.onActivity = options.onActivity;
     this.onStateChange = options.onStateChange;
 
     if (typeof window !== 'undefined') {
@@ -99,7 +102,13 @@ export class SessionEventStream {
         return;
       }
       try {
-        const parsed = JSON.parse(messageEvent.data) as ShiftEvent;
+        const decoded = JSON.parse(messageEvent.data);
+        if (this.onActivity) {
+          if (decoded && ['activity.changed','activity.snapshot','team.changed'].includes(decoded.kind))
+            this.onActivity({ kind: decoded.kind, ...(typeof decoded.teamId === 'string' ? { teamId: decoded.teamId } : {}) });
+          return;
+        }
+        const parsed = decoded as ShiftEvent;
         if (parsed && typeof parsed.kind === 'string') {
           if (typeof parsed.seq === 'number') {
             this.enqueueEvent(parsed);
@@ -175,7 +184,7 @@ export class SessionEventStream {
     }
     const batch = this.queue;
     this.queue = [];
-    this.onEvents(batch);
+    this.onEvents?.(batch);
   }
 
   private scheduleReconnect(): void {

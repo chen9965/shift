@@ -98,3 +98,14 @@ Shift 的源码和 Git 仓库位于 `F:\aes\repos\shift`，依赖缓存和交付
 | 订阅与发布 | 每个对外宣称可用的连接留下真实授权和任务证据。安装包、源码版本、示例、操作记录相互对应，已验证能力及待验证项可区分。 |
 
 **评审后第一项交付**是可启动的 Windows 桌面，能直接接受目标、调用真实模型并继续对话。普通目录交付文件与已有 Git 项目审阅各有独立验收用例。本轮供用户评审计划。
+
+## 子代理与派工提示词
+
+| 产品 | 维护方公开的行为 | Shift 的实现取向 |
+| --- | --- | --- |
+| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/subagent.md) | 激活子代理返回独立身份；可继续的员工接受后续消息；团队任务另行记录。 | 将长期聘用的员工、一次任务和一次执行分别保存，重试保留原会话。 |
+| [OpenCode](https://github.com/anomalyco/opencode/blob/c8bf9d5823563f798d2db51ad2a909084a698559/packages/core/src/tool/plugin/subagent.ts) 与 [Claude Code](https://code.claude.com/docs/en/sub-agents) | 子会话可在后台工作，结果交回父会话，过程按需查看。 | 主对话可继续输入；在原消息下进入员工，最终交付回到发起处。 |
+| [Codex](https://github.com/openai/codex/blob/ec746e0366ab26dae37f3a24d46fc081238e4c05/codex-rs/core/templates/agents/orchestrator.md) | 编排提示词区分简单任务与可以独立处理的分支，工具层负责真正派工。 | 普通对话直接处理。显式并行要求独立起点，各分支取得足够的任务上下文，只有使用上游产物才等待。 |
+| [Pixel Agents](https://github.com/pixel-agents-hq/pixel-agents/blob/4dd14d612fd37d89ffbbc977959f572395c4eec8/server/src/transcriptParser.ts) 与 [Antigravity Artifacts](https://antigravity.google/docs/artifacts) | 人物根据实际事件活动，交付物有独立的查看入口。 | 头像绑定员工，执行、等待批准和交付使用真实记录；文件预览读取对应版本的写入回执。 |
+
+社区整理的[系统提示词索引](https://github.com/x1xhlol/system-prompts-and-models-of-ai-tools)和[版本归档](https://github.com/Piebald-AI/claude-code-system-prompts)用来查找设计线索。运行机制与版本以维护方源码和文档核对。Shift 的派工指令由本项目编写。对外演示沿用[首发计划](04-LAUNCH-COPY.md)，主打低成本团队的实际作品、成绩和用量。

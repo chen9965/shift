@@ -11,7 +11,7 @@ const fileReceipt = z.object({
   bytes: z.number().int().nonnegative().max(2 * 1024 * 1024),
 });
 
-export async function writtenArtifact(store: Store, session: StoredSession, sequence: string) {
+function artifactReceipt(store: Store, session: StoredSession, sequence: string) {
   if (session.connectionId === 'external') fail(409, 'external_artifact', '这是来自原工具的记录。');
   const seq = z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER).parse(sequence);
   const row = store.db.prepare(
@@ -19,6 +19,19 @@ export async function writtenArtifact(store: Store, session: StoredSession, sequ
   ).get(session.id, seq);
   if (typeof row?.output !== 'string') fail(404, 'artifact_record', '此记录没有成功写入的文件。');
   const receipt = fileReceipt.parse(JSON.parse(row.output));
+  return { ...receipt, seq };
+}
+
+export async function previewArtifact(store: Store, session: StoredSession, sequence: string) {
+  const receipt = artifactReceipt(store, session, sequence);
+  const file = { ...receipt, taskId: '', sessionId: session.id };
+  const page = await readHandoff(store, file, 0, receipt.bytes);
+  return { path: file.path, bytes: file.bytes, sha256: file.sha256, text: page.text };
+}
+
+export async function writtenArtifact(store: Store, session: StoredSession, sequence: string) {
+  const receipt = artifactReceipt(store, session, sequence);
+  const seq = receipt.seq;
   let root = session.executionPath;
   if (session.mode !== 'isolated') {
     const directory = store.db.prepare(

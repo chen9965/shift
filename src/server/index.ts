@@ -19,10 +19,10 @@ import { inspectConnection } from './account.js';
 import { ModelCatalogs } from './models.js';
 import { Connect } from './connect.js';
 import { SkillMarket } from './market.js';
-import { diff, apply, resolveReviewBase } from './git.js';
+import { diff, apply, previewChange, resolveReviewBase } from './git.js';
 import { Transcripts } from './transcript-library.js';
 import { viewState } from './view-state.js';
-import { writtenArtifact } from './artifacts.js';
+import { writtenArtifact, previewArtifact } from './artifacts.js';
 import {
   ApiError,
   approval,
@@ -195,9 +195,10 @@ export async function startShift(options: ServiceOptions) {
       const resource = route.split('/').slice(2);
       let data: unknown;
       if (route === '/api/state' && !post)
-        data = { sessions: store.list().map(publicSession), selection: connections.defaultSelection(), connections: connections.list(), skills: market.available(), teams: teams.list() };
+        data = { sessions: store.list().map(publicSession), selection: connections.defaultSelection(), connections: connections.list(), skills: market.available(), employees: market.employees(), teams: teams.list() };
       else if (!post && route === '/api/connect/catalog') data = connect.catalog();
       else if (post && route === '/api/connect') data = await connect.configure(input);
+      else if (route === '/api/employees') data = post ? market.employeeChange(input) : market.employees();
       else if (route === '/api/teams')
         data = post ? await teams.create(input, workspace) : teams.list();
       else if (resource[0] === 'teams' && resource[1] && resource.length === 2)
@@ -295,8 +296,12 @@ export async function startShift(options: ServiceOptions) {
         else if (post && action === 'cancel') data = engine.cancel(id);
         else if (post && resource.length === 4 && resource[2] === 'approvals')
           data = engine.decide(id, resource[3]!, approval.parse(input).allow);
+        else if (!post && resource.length === 5 && resource[2] === 'artifacts' && resource[4] === 'preview')
+          data = await previewArtifact(store, s, resource[3]!);
         else if (!post && resource.length === 4 && resource[2] === 'artifacts')
           data = await writtenArtifact(store, s, resource[3]!);
+        else if (!post && action === 'changes/preview')
+          data = await previewChange(s, u.searchParams.get('path') ?? '', u.searchParams.get('baseline') ?? '', dir);
         else if (!post && action === 'diff') data = await diff(s, dir);
         else if (!post && action === 'legacy') data = await legacySessions(s.workspacePath);
         else if (post && ['workspace', 'apply', 'review', 'review-base'].includes(action)) {

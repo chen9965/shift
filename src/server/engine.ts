@@ -30,6 +30,7 @@ interface Redirect {
 }
 export class Engine {
   readonly goals: Goals;
+  delegation?: (session: Context['session'], turnId: string, signal: AbortSignal) => Context['delegateTasks'];
   private live = new Map<string, Live>();
   private redirects = new Map<string, Redirect>();
   private closing = false;
@@ -136,6 +137,7 @@ export class Engine {
       turnId,
       signal,
       pendingTools: new Set(),
+      delegateTasks: this.delegation?.(session, turnId, signal),
       emit: (kind, data) => {
         signal.throwIfAborted();
         if (output && typeof data.text === 'string' && (kind === 'assistant.delta' || kind === 'assistant.message')) {
