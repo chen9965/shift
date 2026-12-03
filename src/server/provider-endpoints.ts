@@ -1,0 +1,182 @@
+import { isIP } from 'node:net';
+import { fail, type Kind } from './protocol.js';
+
+// These entries document supported transports. A connection exists only after the user adds one.
+export const providerGuides = [
+  { id: 'codex', label: 'Codex', kind: 'codex', docs: 'https://developers.openai.com/codex/auth/' },
+  {
+    id: 'claude',
+    label: 'Claude Code',
+    kind: 'claude',
+    docs: 'https://code.claude.com/docs/en/authentication',
+  },
+  {
+    id: 'antigravity',
+    label: 'Google Antigravity',
+    kind: 'antigravity',
+    docs: 'https://antigravity.google/docs/cli/headless/',
+  },
+  { id: 'magpie', label: 'Magpie', kind: 'openai-compatible', docs: 'https://usemagpie.ai/docs/integrate' },
+  { id: 'opencode', label: 'OpenCode', kind: 'opencode', docs: 'https://opencode.ai/docs/cli/acp/' },
+  {
+    id: 'copilot',
+    label: 'GitHub Copilot · OpenCode',
+    kind: 'opencode',
+    docs: 'https://opencode.ai/docs/providers/#copilot',
+  },
+  {
+    id: 'deepseek',
+    label: 'DeepSeek API',
+    kind: 'openai-compatible',
+    docs: 'https://api-docs.deepseek.com/',
+  },
+  {
+    id: 'kimi',
+    label: 'Kimi Code · Claude Code',
+    kind: 'claude',
+    docs: 'https://www.kimi.com/code/docs/en/third-party-tools/claude-code.html',
+  },
+  {
+    id: 'zai',
+    label: 'Z.AI Coding Plan · OpenCode',
+    kind: 'opencode',
+    docs: 'https://docs.z.ai/devpack/tool/others',
+  },
+  {
+    id: 'minimax',
+    label: 'MiniMax',
+    kind: 'anthropic-messages',
+    docs: 'https://platform.minimax.io/docs/api-reference/text-anthropic-api',
+  },
+  {
+    id: 'gemini',
+    label: 'Gemini API',
+    kind: 'google-generative',
+    docs: 'https://ai.google.dev/gemini-api/docs',
+  },
+  {
+    id: 'anthropic',
+    label: 'Claude API',
+    kind: 'anthropic-messages',
+    docs: 'https://platform.claude.com/docs/en/api/overview',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI API',
+    kind: 'openai-responses',
+    docs: 'https://platform.openai.com/docs/api-reference/responses',
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    kind: 'openai-compatible',
+    docs: 'https://openrouter.ai/docs/quickstart',
+  },
+  {
+    id: 'ollama',
+    label: 'Ollama',
+    kind: 'openai-compatible',
+    docs: 'https://docs.ollama.com/api/openai-compatibility',
+  },
+  {
+    id: 'lmstudio',
+    label: 'LM Studio',
+    kind: 'openai-compatible',
+    docs: 'https://lmstudio.ai/docs/developer/openai-compat',
+  },
+];
+function privateHost(host: string) {
+  const name = host.replace(/^\[|\]$/g, '');
+  if (name === 'localhost' || name === '::1') return true;
+  if (isIP(name) === 6) return /^f[cd][0-9a-f]{2}:/i.test(name);
+  if (isIP(name) !== 4) return false;
+  const [a, b] = name.split('.').map(Number);
+  return a === 127 || a === 10 || (a === 172 && b! >= 16 && b! <= 31) || (a === 192 && b === 168);
+}
+export function apiRoot(raw: string, kind: Kind) {
+  const url = new URL(raw);
+  if (
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    !(url.protocol === 'https:' || (url.protocol === 'http:' && privateHost(url.hostname)))
+  )
+    fail(
+      400,
+      'invalid_endpoint',
+      '请填写 HTTPS API 地址，或使用本机、私有局域网 IP 的 HTTP 地址。凭据请单独填写。',
+    );
+  let pathname = url.pathname.replace(/\/+$/, '');
+  const fullEndpoint = /\/(?:models|messages)$/.test(pathname);
+  if (kind === 'openai-compatible') pathname = pathname.replace(/\/chat\/completions$/, '');
+  if (kind === 'openai-responses') pathname = pathname.replace(/\/responses$/, '');
+  if (kind === 'anthropic-messages') pathname = pathname.replace(/\/messages$/, '');
+  pathname = pathname.replace(/\/models$/, '');
+  if (kind === 'anthropic-messages' && pathname && !fullEndpoint && !/\/v\d+(?:[a-z]+\d*)?$/.test(pathname))
+    pathname += '/v1';
+  return url.origin + (pathname || (kind === 'google-generative' ? '/v1beta' : '/v1'));
+}
+export function endpointHeaders(kind: Kind, key?: string): Record<string, string> {
+  const client = { 'User-Agent': 'Shift' };
+  if (kind === 'anthropic-messages')
+    return { ...client, 'anthropic-version': '2023-06-01', ...(key ? { 'x-api-key': key } : {}) };
+  if (kind === 'google-generative') return { ...client, ...(key ? { 'x-goog-api-key': key } : {}) };
+  return { ...client, ...(key ? { Authorization: 'Bearer ' + key } : {}) };
+}
+export class EndpointFailure extends Error {
+  constructor(
+    readonly status: number,
+    providerMessage?: string,
+    key?: string,
+  ) {
+    const detail =
+      status === 401 || status === 403
+        ? '请检查此连接的凭据和访问权限。'
+        : status === 429
+          ? '已触及此账户的限流或额度。'
+          : status === 404
+            ? '请检查 API 根地址、协议和模型 ID。'
+            : '请检查端点状态。';
+    const message = (
+      key && providerMessage ? providerMessage.split(key).join('[redacted]') : providerMessage || ''
+    )
+      .replace(/[\x00-\x1f\x7f]/g, ' ')
+      .trim()
+      .slice(0, 420);
+    super('模型端点返回 HTTP ' + status + '。' + detail + (message ? ' ' + message : ''));
+  }
+}
+export async function httpFailure(response: Response, key?: string) {
+  const status = response.status,
+    reader = response.body?.getReader();
+  if (!reader) return new EndpointFailure(status);
+  const timer = setTimeout(() => {
+    void reader.cancel().catch(() => {});
+  }, 2000);
+  let detail: string | undefined;
+  try {
+    if (![401, 403, 429].includes(status)) {
+      const chunks: Buffer[] = [];
+      let bytes = 0;
+      while (bytes < 8192) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes <= 8192) chunks.push(Buffer.from(value));
+      }
+      if (bytes < 8192) {
+        const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        const msg = data?.error?.message ?? data?.message;
+        if (typeof msg === 'string') detail = msg;
+      }
+    }
+  } catch {
+    /* Some gateways return an empty body or an HTML error page. */
+  } finally {
+    clearTimeout(timer);
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  return new EndpointFailure(status, detail, key);
+}

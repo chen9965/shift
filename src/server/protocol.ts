@@ -21,6 +21,7 @@ export const modelSelection = z.object({
 export type ModelSelection = z.infer<typeof modelSelection>;
 export interface Session {
   id: string;
+  teamId?: string | null;
   title: string;
   connectionId: string;
   model: string | null;
@@ -43,7 +44,8 @@ export interface Event {
   at: number;
   data: Data;
 }
-export const runnerKind = z.enum(['codex', 'claude', 'antigravity']);
+export const runnerKind = z.enum(['codex', 'claude', 'antigravity', 'opencode']);
+export const endpointKind = z.enum(['openai-compatible', 'openai-responses', 'anthropic-messages', 'google-generative']);
 export const connectionInput = z.discriminatedUnion('kind', [
   z
     .object({
@@ -55,10 +57,10 @@ export const connectionInput = z.discriminatedUnion('kind', [
     .strict(),
   z
     .object({
-      kind: z.enum(['openai-compatible', 'openai-responses']),
+      kind: endpointKind,
       label: z.string().trim().min(1).max(100),
       baseUrl: z.url().max(2048),
-      model: modelId,
+      model: modelId.optional(),
       apiKey: z.string().min(1).max(8192).optional(),
       envName: z
         .string()
@@ -67,7 +69,20 @@ export const connectionInput = z.discriminatedUnion('kind', [
     })
     .strict(),
 ]);
-export type Kind = z.infer<typeof connectionInput>['kind'];
+export type Kind = z.infer<typeof connectionInput>['kind'] | 'routing-group';
+export const groupInput = z.object({
+  label: z.string().trim().min(1).max(100),
+  model: modelId,
+  connectionIds: z.array(z.string().min(1).max(160)).min(2).max(32),
+}).strict();
+export interface ConnectionGroup extends z.infer<typeof groupInput> { id: string }
+export interface Readiness {
+  setup: 'client_detected' | 'client_missing' | 'configured' | 'missing_credential';
+  catalog: 'unknown' | 'discovered' | 'manual' | 'failed';
+  lastSuccessAt: number | null;
+  lastSuccessModel: string | null;
+  lastError: string | null;
+}
 export interface Connection {
   id: string;
   label: string;
@@ -76,6 +91,7 @@ export interface Connection {
   billing: string;
   available: boolean;
   detail: string;
+  readiness: Readiness;
 }
 export const createSession = z
   .object({
@@ -91,6 +107,9 @@ export const message = z
     text: z.string().trim().min(1).max(120000),
     requestId: z.string().min(1).max(160),
     interrupt: z.boolean().optional(),
+    intent: z.enum(['normal', 'plan', 'goal']).optional(),
+    completion: z.string().trim().max(12000).optional(),
+    maxTurns: z.number().int().min(1).max(100).optional(),
     connectionId: modelSelection.shape.connectionId.optional(),
     model: modelId.nullable().optional(),
   })

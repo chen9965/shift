@@ -1,9 +1,12 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
 import { Connections, executable, runnerEnv, type Profile, type Runner } from './connections.js';
 import { ApiError, fail, modelId } from './protocol.js';
 import { clientInfo, Lines, Rpc, type Wire } from './runner-transport.js';
+import { httpFailure, endpointHeaders } from './provider-endpoints.js';
 
 interface Model {
   id: string;
@@ -15,6 +18,7 @@ interface Catalog {
   defaultModel: string | null;
   allowCustomModel: boolean;
   source: string;
+  detail?: string;
 }
 
 function rows(value: unknown): Wire[] {
@@ -99,15 +103,27 @@ export class ModelCatalogs {
     const p = this.connections.get(id);
     const current = this.pending.get(id);
     if (current) return current;
-    const work = this.read(p).finally(() => this.pending.delete(id));
+    const work = this.read(p).then((result) => {
+      if (this.pending.get(id) !== work) fail(409, 'connection_changed', '连接配置已改变，请重新读取目录。');
+      this.connections.recordCatalog(id, ['连接配置', '账户组配置'].includes(result.source) ? 'manual' : 'discovered', result.detail ?? null, result.models.map((m) => m.id));
+      return result;
+    }).catch((e) => {
+      if (!this.shutdown.signal.aborted && this.pending.get(id) === work) this.connections.recordCatalog(id, 'failed', e instanceof Error ? e.message : '无法读取目录。');
+      throw e;
+    }).finally(() => { if (this.pending.get(id) === work) this.pending.delete(id); });
     this.pending.set(id, work);
     return work;
   }
+  invalidate(id: string) { this.pending.delete(id); }
   async close() {
     this.shutdown.abort();
     await Promise.allSettled(this.pending.values());
   }
   private async read(p: Profile): Promise<Catalog> {
+    if (p.kind === 'routing-group') return {
+      connectionId: p.id, models: [{ id: p.model, label: p.model }], defaultModel: p.model,
+      allowCustomModel: false, source: '账户组配置',
+    };
     const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(45000)]);
     try {
       const result = p.baseUrl ? await this.endpoint(p, signal) : await this.client(p, signal);
@@ -115,8 +131,9 @@ export class ModelCatalogs {
         connectionId: p.id,
         models: distinct(result.models),
         defaultModel: p.model || result.defaultModel || null,
-        allowCustomModel: p.kind !== 'antigravity',
+        allowCustomModel: p.kind !== 'antigravity' && p.kind !== 'opencode',
         source: result.source,
+        ...('detail' in result && typeof result.detail === 'string' ? { detail: result.detail } : {}),
       };
     } catch (e) {
       if (e instanceof ApiError) throw e;
@@ -131,28 +148,55 @@ export class ModelCatalogs {
   }
   private async endpoint(p: Profile, signal: AbortSignal) {
     const key = this.connections.key(p);
-    const res = await fetch(p.baseUrl + '/models', {
-      signal,
-      redirect: 'error',
-      headers: { Accept: 'application/json', ...(key ? { Authorization: 'Bearer ' + key } : {}) },
-    });
-    if (!res.ok) {
-      await res.body?.cancel();
-      if ([404, 405, 501].includes(res.status) && p.model)
-        return { models: [{ id: p.model, label: p.model }], defaultModel: p.model, source: '连接配置' };
-      fail(502, 'endpoint_model_catalog', '模型端点返回 HTTP ' + res.status + '，无法读取目录。');
-    }
-    const json = (await res.json()) as Wire;
-    return {
-      models: rows(json.data).map((m) => ({ id: m.id, label: m.display_name || m.name || m.id })),
-      defaultModel: null,
-      source: 'API · /models',
-    };
+    const google = p.kind === 'google-generative';
+    const anthropic = p.kind === 'anthropic-messages';
+    const url = new URL(p.baseUrl + '/models');
+    const headers = { Accept: 'application/json', ...endpointHeaders(p.kind, key) };
+    const models: Model[] = [];
+    const seen = new Set<string>();
+    do {
+      const res = await fetch(url, { signal, redirect: 'error', headers });
+      if (!res.ok) {
+        const failure = await httpFailure(res, key);
+        if (!seen.size && [404, 405, 501].includes(res.status))
+          return { models: p.model ? [{ id: p.model, label: p.model }] : [], defaultModel: p.model || null, source: '连接配置',
+            detail: '模型目录返回 HTTP ' + res.status + '。可核对 API 根地址，或手动填写模型 ID。' };
+        fail(502, 'endpoint_model_catalog', failure.message);
+      }
+      const data = await res.json() as Wire;
+      for (const m of rows(google ? data.models ?? [] : data.data)) {
+        if (google && Array.isArray(m.supportedGenerationMethods) && !m.supportedGenerationMethods.includes('generateContent')) continue;
+        const id = google ? String(m.name || '').replace(/^models\//, '') : m.id;
+        models.push({ id, label: m.displayName || m.display_name || id });
+      }
+      const cursor = google ? data.nextPageToken : anthropic && data.has_more ? data.last_id : null;
+      if (!cursor) break;
+      if (typeof cursor !== 'string' || seen.has(cursor) || seen.size >= 100)
+        fail(502, 'catalog_pagination', '模型目录分页异常，请检查服务端。');
+      seen.add(cursor);
+      url.searchParams.set(google ? 'pageToken' : 'after_id', cursor);
+    } while (true);
+    return { models, defaultModel: null, source: google ? 'Gemini · models.list' : anthropic ? 'Anthropic · /models' : 'API · /models' };
   }
   private async client(p: Profile, signal: AbortSignal) {
     const bin = executable(p.kind as Runner);
     if (!bin) fail(409, 'missing_client', '未找到“' + p.label + '”的官方客户端。');
     const env = runnerEnv(p);
+    if (p.kind === 'opencode') {
+      const cwd = path.join(this.cwd, 'scratch', 'opencode-catalog');
+      await mkdir(cwd, { recursive: true });
+      const io = new Lines(bin, ['acp'], cwd, signal, env);
+      try {
+        const rpc = new Rpc(io, true);
+        await rpc.call('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo });
+        const session = await rpc.call('session/new', { cwd, mcpServers: [] });
+        const option = session.configOptions?.find((v: Wire) => v.category === 'model' || v.id === 'model');
+        const models = rows(session.models?.availableModels || []).map((m) => ({ id: m.modelId, label: m.name }));
+        for (const group of rows(option?.options ?? []))
+          for (const m of rows(group.options ?? [group])) models.push({ id: m.value, label: m.name || m.label });
+        return { models, defaultModel: session.models?.currentModelId || option?.currentValue || null, source: 'OpenCode ACP' };
+      } finally { await io.close(); }
+    }
     if (p.kind === 'antigravity') {
       const { stdout } = await promisify(execFile)(bin, ['--output-format', 'json', 'models'], {
         cwd: this.cwd,

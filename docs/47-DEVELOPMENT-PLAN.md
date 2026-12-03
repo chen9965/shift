@@ -16,15 +16,15 @@ Shift 是一个开源桌面 Agent Harness。用户直接向 AI 交代目标，�
 
 ## 工程起点与分工
 
-仓库已有 9 个 TypeScript 源文件和若干独立原型。Git 工作区的归属、重新打开以及变更文件识别已有源码修正，上次交付通过类型检查。当前包声明的 `dist/cli.js` 缺少源码入口，桌面启动链路也尚待建立。旧代理适配层主要拼装 CLI 命令，自有模型循环需要单独实现。现有差异统计仍可能把 Git 读取失败显示为零，需在接入界面前修正。
+0.1.3 已有 Windows 桌面预览、本地服务、SQLite 会话恢复、独立 API 模型循环、官方客户端连接、Git 隔离工作区与并行派工。0.1.4 在这些入口上增加协议适配、目标续行、账户组和带版本的文件交接。账户授权、真实推理以及安装后的操作体验由用户在自己的配置下验收。
 
 | 负责人 | 具体交付 |
 | --- | --- |
-| Codex | 负责总规划和全部后端。根据用户要求、v6 和成熟产品的实物决定优先级、依赖及验收。技术交付包括本地服务、SQLite、模型循环、订阅连接、工具授权、Git、事件和恢复。维护渲染层契约，负责前后端联调与打包，按当前分工共同实现前端。 |
-| Gemini Carbon High | 负责桌面视觉设计及独立前端任务，Codex 可按用户要求接手界面实现和联调，包括 Electron 窗口、Vue 组件、桌面调用桥的客户端、键盘交互和动效。沿用 DSH 的交互、Google Antigravity 与 AX Studio 的工作台参考，以及 v6 中的 Emil、LobeHub 等 skills。市场调研和主要文案由 Gemini 承担。推广文案在已有可用产品后启动。 |
+| Codex | 负责总规划、全部后端、桌面主进程与系统接口、协议契约、集成和打包。 |
+| Gemini 4 Neon High | 负责 Vue 前端、键盘交互与动效。沿用 DSH 的交互、Google Antigravity 与 AX Studio 工作台参考，以及 v6 中的 Emil、LobeHub 等 skills。Gemini 负责市场调研和主要文案，推广从实际可展示的产品交付开始。 |
 | 用户或指定验收者 | 在真实 Windows 环境走完整流程，核对界面动作、Git 状态、工具输出、退出恢复及安装包表现。源码审查、构建、真实运行和发布验收分别留证。 |
 
-Shift 自身的源码、规划和版本使用 `F:\aes\repos\shift` 已有的 Git 仓库管理。依赖缓存、构建和交付都在 F 盘。Git 版本、构建产物和操作记录相互对应。当前规划直接复用 Gemini 已交付的调研。开发期的 Gemini 额度优先用于前端，每次围绕可验收的一项交互或一个改动，提供本次所需的资料与接口。沿用已经验证的 Carbon High。超时先凭会话 ID、已有文件和写入记录找回原请求，再决定是否需要继续调用。[Gemini 任务书](../GEMINI-BRIEF.md) · [Google CLI 官方调用说明](https://antigravity.google/docs/cli/headless/)
+Shift 的源码和 Git 仓库位于 `F:\aes\repos\shift`，依赖缓存和交付物也在 F 盘。沿用已完成的市场调研，开发额度优先给 Gemini 前端。通过 Google 官方 CLI 调用 `gemini-4-neon-high`。调用中断时，按原会话 ID 和文件写入记录接续。[Gemini 任务书](../GEMINI-BRIEF.md) · [Google CLI 官方调用说明](https://antigravity.google/docs/cli/headless/)
 
 ## 里程碑与先后关系
 

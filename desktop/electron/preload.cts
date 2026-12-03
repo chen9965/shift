@@ -8,6 +8,7 @@ export interface ShiftNotificationPayload {
 
 export interface ShiftDesktopBridge {
   readonly platform: string;
+  openExternal(address: string): Promise<boolean>;
   setTheme(theme: 'light' | 'dark'): Promise<void>;
   revealInFolder(targetPath: string): Promise<boolean>;
   notifyAttention(payload: ShiftNotificationPayload): Promise<boolean>;
@@ -20,6 +21,7 @@ const platform = typeof process !== 'undefined' && typeof process.platform === '
 
 const bridge: ShiftDesktopBridge = {
   platform,
+  openExternal: (address) => ipcRenderer.invoke('shift:open-provider-guide', address),
 
   setTheme(theme: 'light' | 'dark'): Promise<void> {
     const normalized = theme === 'dark' ? 'dark' : 'light';

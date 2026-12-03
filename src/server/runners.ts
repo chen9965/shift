@@ -256,7 +256,7 @@ async function acpTurn(io: Lines, ctx: Context, p: Profile, cwd: string, prompt:
       ctx.session.mode !== 'plan' &&
       !!ctx.session.executionPath &&
       !!option &&
-      (await ctx.approve(a.toolCall?.title || 'Antigravity', summary(a.toolCall)));
+      (await ctx.approve(a.toolCall?.title || p.label, summary(a.toolCall)));
     return {
       outcome: allowed ? { outcome: 'selected', optionId: option!.optionId } : { outcome: 'cancelled' },
     };
@@ -280,7 +280,7 @@ async function acpTurn(io: Lines, ctx: Context, p: Profile, cwd: string, prompt:
     if (u.sessionUpdate === 'tool_call_update' && ['completed', 'failed'].includes(u.status))
       ctx.emit('tool.result', {
         id: u.toolCallId,
-        name: u.title || 'Antigravity',
+        name: u.title || p.label,
         ok: u.status === 'completed',
         output: summary(u.rawOutput ?? u.content ?? u.status),
       });
@@ -307,27 +307,33 @@ async function acpTurn(io: Lines, ctx: Context, p: Profile, cwd: string, prompt:
         sessionId: session.sessionId, configId: modelOption.id, value: p.model,
       }, 90000);
       effective = update.configOptions?.find((v: Wire) => v.id === modelOption.id)?.currentValue;
-      if (effective !== p.model) throw new Error('Antigravity 未确认所选模型 ' + p.model + '。');
-    } else throw new Error('此 Antigravity 会话未提供模型 ' + p.model + '。');
+      if (effective !== p.model) throw new Error(p.label + ' 未确认所选模型 ' + p.model + '。');
+    } else throw new Error(p.label + ' 未向此会话提供模型 ' + p.model + '。');
   }
   if (effective) ctx.emit('model', { provider: p.label, model: effective, requestedModel: p.model || null });
   if (ctx.session.mode === 'plan' || !ctx.session.executionPath) {
     const planning = session.modes?.availableModes?.find((m: Wire) => /plan|read.only/i.test(m.id));
+    const option = session.configOptions?.find((v: Wire) => v.category === 'mode' || v.id === 'mode');
+    const choices: Wire[] = (option?.options ?? []).flatMap((v: Wire) => v.options ?? [v]);
+    const plan = choices.find((v: Wire) => /^(plan|read.only)$/i.test(v.value));
     if (planning)
       await rpc.call('session/set_mode', { sessionId: session.sessionId, modeId: planning.id }, 90000);
-    else if (ctx.session.mode === 'plan') throw new Error('该 Antigravity 客户端未提供只读模式。');
+    else if (plan && option) {
+      if (option.currentValue !== plan.value)
+        await rpc.call('session/set_config_option', { sessionId: session.sessionId, configId: option.id, value: plan.value }, 90000);
+    } else if (ctx.session.mode === 'plan' || p.kind === 'opencode') throw new Error(p.label + ' 未提供只读模式。');
   }
   const r = await rpc.call('session/prompt', {
     sessionId: session.sessionId,
     prompt: [{ type: 'text', text: prompt }],
   });
   flush();
-  if (r.stopReason !== 'end_turn') throw new Error('Antigravity ' + r.stopReason);
+  if (r.stopReason !== 'end_turn') throw new Error(p.label + ' · ' + r.stopReason);
   if (r.usage)
     ctx.emit('usage', {
       inputTokens: r.usage.inputTokens,
       outputTokens: r.usage.outputTokens,
-      source: 'Antigravity ACP · prompt.usage',
+      source: p.label + ' ACP · prompt.usage',
     });
 }
 async function claudeTurn(io: Lines, ctx: Context, p: Profile, prompt: string) {
@@ -455,6 +461,7 @@ export async function runnerTurn(
   const args =
     kind === 'codex'
       ? ['app-server']
+      : kind === 'opencode' ? ['acp']
       : kind === 'antigravity'
         ? ['acp', '--sandbox', '--log-file', path.join(dataDir, 'acp-' + ctx.session.id + '.log')]
         : [
@@ -481,7 +488,7 @@ export async function runnerTurn(
   const io = new Lines(bin, args, cwd, ctx.signal, runnerEnv(p));
   try {
     if (kind === 'codex') await codexTurn(io, ctx, p, cwd, prompt);
-    else if (kind === 'antigravity') await acpTurn(io, ctx, p, cwd, prompt);
+    else if (kind === 'antigravity' || kind === 'opencode') await acpTurn(io, ctx, p, cwd, prompt);
     else await claudeTurn(io, ctx, p, prompt);
   } finally {
     await io.close();

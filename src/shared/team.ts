@@ -27,6 +27,7 @@ export type TeamStatus =
   | 'cancelled';
 
 export interface Attempt extends TeamModel {
+  artifacts?: { seq: number; path: string; sha256: string; bytes: number }[];
   sessionId: string;
   turnId: string | null;
   startedAt: number;
@@ -43,6 +44,7 @@ export interface TeamTask extends Assignment {
 }
 
 export interface TeamRun {
+  attention?: Record<string, { approval: boolean; tool: string | null }>;
   id: string;
   goal: string;
   workspacePath: string | null;

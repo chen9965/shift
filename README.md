@@ -15,7 +15,14 @@ npm run desktop
 
 Windows x64 安装包由根目录的 `npm run package:win` 生成，输出位于 `desktop/release`。开发时可用 `SHIFT_DATA_DIR` 指定 SQLite 和运行数据目录，`SHIFT_DESKTOP_USER_DATA` 指定 Electron 用户目录。命令行运行服务可用 `node dist/cli.js --help` 查看参数。
 
-在连接列表中选择自己已登录的官方 Codex、Claude Code 或 Google Antigravity 客户端。应用通过各自的官方协议调用本机客户端。独立 API 连接需要用户设置端点、模型及凭据。桌面可以将 API key 保存到系统加密存储，也可以按指定环境变量取值。各连接的实际授权、模型和额度由对应服务商报告。
+## 接入自己的模型
+
+- **使用已有客户端。** 在原客户端完成登录，再在 Shift 的连接设置中选择 Codex、Claude Code、Google Antigravity 或 OpenCode。OpenCode 通过标准 ACP 启动，沿用它已配置的提供方。例如，Copilot 账户可以在 OpenCode 的连接菜单中完成设备授权。[OpenCode ACP](https://opencode.ai/docs/cli/acp/) · [OpenCode 提供方](https://opencode.ai/docs/providers/)
+- **使用 API 或网关。** 选择 Chat Completions、OpenAI Responses、Anthropic Messages 或 Gemini，填写自己的 API 根地址。端点可以是 HTTPS、本机或私有网络 IP 的 HTTP 地址。凭据可存入系统加密存储，也可引用自己指定的环境变量。保存后从端点读取模型。缺少目录的服务支持手填模型 ID。
+- **使用 Magpie。** 在 Magpie 中配置订阅、API 或本地模型，Shift 通过其 OpenAI 兼容网关读取目录，按网关返回的模型 ID 发送请求。[Magpie 接入说明](https://usemagpie.ai/docs/integrate)
+- **选择账户组。** 可以指定同一模型的多个 API 连接及顺序。只有首次请求在生成开始前返回 HTTP 429 时，Shift 才会尝试下一账户。每次尝试的连接和模型都会记入会话。
+
+发现客户端、读取模型目录和完成推理有各自的状态。最近成功执行的模型、时间和当前错误都可以在连接设置里查看。服务商是否开放具体模型或套餐，取决于你自己的授权。
 
 ## 试用场景
 

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { fail, type Data, type Event, type ModelSelection, type Status, type StoredSession } from './protocol.js';
 
 type EventRow = Omit<Event, 'data'> & { data: string };
-const currentSchema = 7;
+const currentSchema = 8;
 
 function backupBeforeMigration(db: DatabaseSync, dir: string, version: number) {
   const backups = path.join(dir, 'backups');
@@ -112,6 +112,20 @@ export class Store {
         'PRAGMA user_version=7',
         'COMMIT',
       ].join(';'));
+    if (version < 8)
+      this.db.exec([
+        'BEGIN IMMEDIATE',
+        'CREATE TABLE connection_health(id TEXT PRIMARY KEY,catalog TEXT,lastSuccessAt INTEGER,lastSuccessModel TEXT,catalogError TEXT,runError TEXT)',
+        'CREATE TABLE connection_models(id TEXT PRIMARY KEY,models TEXT NOT NULL,observedAt INTEGER NOT NULL)',
+        'CREATE TABLE connection_groups(id TEXT PRIMARY KEY,label TEXT NOT NULL,model TEXT NOT NULL,members TEXT NOT NULL)',
+        'CREATE TABLE goals(sessionId TEXT PRIMARY KEY REFERENCES sessions(id),data TEXT NOT NULL)',
+        'CREATE TABLE goal_commands(sessionId TEXT NOT NULL REFERENCES sessions(id),requestId TEXT NOT NULL,action TEXT NOT NULL,PRIMARY KEY(sessionId,requestId))',
+        'ALTER TABLE sessions ADD COLUMN teamId TEXT',
+        "UPDATE sessions SET teamId=(SELECT json_extract(data,'$.runId') FROM events WHERE events.sessionId=sessions.id AND kind='team.assigned' LIMIT 1)",
+        "CREATE INDEX event_turn ON events(sessionId,turnId,seq)",
+        'PRAGMA user_version=8',
+        'COMMIT',
+      ].join(';'));
   }
   atomic<T>(work: () => T): T {
     if (this.transactionEvents) return work();
@@ -176,6 +190,8 @@ export class Store {
         .run(sessionId, turnId, kind, at, JSON.stringify(data));
       this.db.prepare('UPDATE sessions SET updatedAt=MAX(updatedAt,?) WHERE id=?').run(at, sessionId);
       const event = { seq: Number(saved.lastInsertRowid), sessionId, turnId, kind, at, data };
+      if (kind === 'team.assigned' && typeof data.runId === 'string')
+        this.db.prepare('UPDATE sessions SET teamId=? WHERE id=?').run(data.runId, sessionId);
       this.transactionEvents!.push(event);
       return event;
     });
@@ -185,6 +201,28 @@ export class Store {
       this.db.prepare('UPDATE sessions SET status=? WHERE id=?').run(status, id);
       return this.event(id, turnId, 'status', { status, ...(message ? { message } : {}) });
     });
+  }
+  turnEvents(id: string, turnId: string): Event[] {
+    const rows = this.db.prepare('SELECT * FROM events WHERE sessionId=? AND turnId=? ORDER BY seq')
+      .all(id, turnId) as unknown as EventRow[];
+    return rows.map((r) => ({ ...r, data: JSON.parse(r.data) }));
+  }
+  modelContext(id: string): Event[] {
+    const rows = this.db.prepare(
+      "SELECT * FROM events WHERE sessionId=? AND kind IN ('user.message','assistant.message','goal.continuation','tool.result') ORDER BY seq DESC",
+    ).iterate(id);
+    const result: Event[] = [];
+    let remaining = 48000;
+    for (const raw of rows) {
+      const row = raw as unknown as EventRow, data = JSON.parse(row.data);
+      if (row.kind === 'tool.result') data.output = String(data.output).slice(0, 10000);
+      const size = String(row.kind === 'tool.result' ? data.output : data.text).length + 32;
+      if (result.length && size > remaining) break;
+      result.push({ ...row, data });
+      remaining -= size;
+    }
+    while (result.length > 1 && !['user.message','goal.continuation'].includes(result.at(-1)!.kind)) result.pop();
+    return result.reverse();
   }
   recover() {
     this.atomic(() => {
@@ -224,7 +262,7 @@ export class Store {
       fail(409, 'request_conflict', '这次提交的内容或模型已更改。');
     return { turnId: String(row.turnId) };
   }
-  begin(id: string, requestId: string, text: string, choice: ModelSelection, selection: string | null) {
+  begin(id: string, requestId: string, text: string, choice: ModelSelection, selection: string | null, intent?: string, continuation = false) {
     return this.atomic(() => {
       const s = this.session(id);
       if (s.connectionId === 'external') fail(409, 'read_only', '此会话来自外部工具。');
@@ -245,7 +283,7 @@ export class Store {
         this.db
           .prepare('UPDATE sessions SET title=? WHERE id=?')
           .run(Array.from(text).slice(0, 55).join(''), id);
-      this.event(id, turnId, 'user.message', { text, ...choice });
+      this.event(id, turnId, continuation ? 'goal.continuation' : 'user.message', { text, ...choice, ...(intent ? { intent } : {}) });
       this.setStatus(id, turnId, 'running');
       return { turnId };
     });

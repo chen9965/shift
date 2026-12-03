@@ -42,6 +42,7 @@ export async function inspectConnection(p: Profile, cwd: string) {
       durationMinutes: number | null;
     }[],
   };
+  if (p.kind === 'routing-group') return { ...base, source: '用户配置的账户组', detail: '各次尝试的实际连接记录在会话中。' };
   if (p.baseUrl) return { ...base, source: '配置的 API 端点', detail: '模型目录和推理请求均使用此连接的端点与凭据。' };
   const bin = executable(p.kind as Runner);
   if (!bin) fail(409, 'client_missing', '未找到官方客户端。');
@@ -65,16 +66,17 @@ export async function inspectConnection(p: Profile, cwd: string) {
     };
   }
   const google = p.kind === 'antigravity';
+  const acp = google || p.kind === 'opencode';
   const io = new Lines(
     bin,
-    google ? ['acp', '--sandbox', '--log-file', path.join(cwd, 'acp-connection.log')] : ['app-server'],
+    google ? ['acp', '--sandbox', '--log-file', path.join(cwd, 'acp-connection.log')] : acp ? ['acp'] : ['app-server'],
     cwd,
     new AbortController().signal,
     runnerEnv(p),
   );
   try {
-    const rpc = new Rpc(io, google);
-    if (google) {
+    const rpc = new Rpc(io, acp);
+    if (acp) {
       const info = await rpc.call(
         'initialize',
         { protocolVersion: 1, clientCapabilities: {}, clientInfo },
@@ -82,12 +84,13 @@ export async function inspectConnection(p: Profile, cwd: string) {
       );
       const data = {
         ...base,
-        source: 'Antigravity ACP · initialize',
+        source: p.label + ' ACP · initialize',
         client: info.agentInfo?.name ?? null,
         authMethods: (info.authMethods || []).map((m: Wire) => ({ id: m.id, name: m.name })),
         detail: 'ACP 已连接。登录状态在首次任务时由客户端验证。',
         quotaError: null as string | null,
       };
+      if (!google) return data;
       try {
         const { stdout } = await promisify(execFile)(bin, ['usage', '--json'], {
           cwd, env: runnerEnv(p), windowsHide: true, timeout: 25000, maxBuffer: 256000,

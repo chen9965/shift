@@ -225,7 +225,7 @@ export class SkillMarket {
     return rows.map(summary);
   }
   available() {
-    return [...bundled, ...this.installed().filter((s) => s.state === 'enabled')];
+    return this.installed().filter((s) => s.state === 'enabled');
   }
   private remember(
     item: {

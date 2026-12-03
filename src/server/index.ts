@@ -8,6 +8,8 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { z } from 'zod';
 import { Store } from './store.js';
 import { Connections } from './connections.js';
+import { providerGuides } from './provider-endpoints.js';
+import { discoverMagpie } from './magpie.js';
 import { Engine } from './engine.js';
 import { Teams } from './teams.js';
 import { openWorkSession } from './work-session.js';
@@ -191,11 +193,11 @@ export async function startShift(options: ServiceOptions) {
       const resource = route.split('/').slice(2);
       let data: unknown;
       if (route === '/api/state' && !post)
-        data = { sessions: store.list().map(publicSession), connections: connections.list(), skills: market.available() };
+        data = { sessions: store.list().map(publicSession), connections: connections.list(), skills: market.available(), teams: teams.list() };
       else if (route === '/api/teams')
         data = post ? await teams.create(input, workspace) : teams.list();
       else if (resource[0] === 'teams' && resource[1] && resource.length === 2)
-        data = post ? teams.act(resource[1], input) : teams.get(resource[1]);
+        data = post ? teams.act(resource[1], input) : teams.details(resource[1]);
       else if (resource[0] === 'market' && resource.length === 2) {
         const params = u.searchParams, refresh = params.get('refresh') === '1';
         const repo = params.get('repository') || '', name = params.get('name') || '', revision = params.get('revision');
@@ -220,6 +222,22 @@ export async function startShift(options: ServiceOptions) {
       else if (route === '/api/activity' && !post) data = activity(store, connections);
       else if (route === '/api/connections')
         data = post ? connections.add(input, (p) => workspaceGrants.has(p)) : connections.list();
+      else if (route === '/api/connections/providers' && !post) data = providerGuides;
+      else if (route === '/api/connections/magpie/discover' && post) data = await discoverMagpie();
+      else if (route === '/api/connection-groups') data = post ? connections.addGroup(input) : connections.groups();
+      else if (resource[0] === 'connection-groups' && resource.length === 2 && post) {
+        data = connections.addGroup(input, resource[1]!);
+        catalogs.invalidate(resource[1]!);
+      }
+      else if (resource[0] === 'connections' && resource[2] === 'config' && resource.length === 3) {
+        const id = resource[1]!;
+        if (!post) data = connections.config(id);
+        else {
+          const { clearCredential, ...config } = z.object({ clearCredential: z.boolean().optional() }).passthrough().parse(input);
+          data = connections.add(config, (p) => workspaceGrants.has(p), id, clearCredential);
+          catalogs.invalidate(id);
+        }
+      }
       else if (
         !post && resource.length === 3 && resource[0] === 'connections' && resource[1] && resource[2] === 'models'
       )
@@ -244,7 +262,7 @@ export async function startShift(options: ServiceOptions) {
         data = file ? publicSession(await transcripts.import(file)) : null;
       } else if (route === '/api/sessions' && post) {
         const a = createSession.parse(input);
-        const profile = connections.get(a.connectionId);
+        const profile = connections.selection(a.connectionId, a.model ?? null);
         if (a.skillId && !market.available().some((s) => s.id === a.skillId))
           fail(400, 'invalid_skill', '未知专家技能。');
         const p = a.workspacePath ? await workspace(a.workspacePath) : null;
@@ -258,13 +276,14 @@ export async function startShift(options: ServiceOptions) {
           s = store.session(id),
           action = resource.slice(2).join('/');
         if (!post && action === '') data = { session: publicSession(s), events: store.events(id) };
+        else if (action === 'goal') data = post ? engine.goalCommand(id, input) : engine.goals.public(id);
         else if (post && action === 'messages') {
           if (busy.has(id)) fail(409, 'session_busy', '此会话正在更新。');
           const a = message.parse(input);
           data = await engine.send(id, a.text, a.requestId, a.interrupt, {
             connectionId: a.connectionId,
             model: a.model,
-          });
+          }, { intent: a.intent, maxTurns: a.maxTurns, completion: a.completion });
         } else if (post && action === 'refresh') data = publicSession(await transcripts.refresh(id));
         else if (post && action === 'cancel') data = engine.cancel(id);
         else if (post && resource.length === 4 && resource[2] === 'approvals')
@@ -453,5 +472,6 @@ export async function startShift(options: ServiceOptions) {
       lock.close();
     })());
   }
-  return { origin, launchUrl: newLaunchUrl(), newLaunchUrl, close };
+  return { origin, launchUrl: newLaunchUrl(), newLaunchUrl, close,
+    isProviderGuide: (address: string) => providerGuides.some((provider) => provider.docs === address) };
 }

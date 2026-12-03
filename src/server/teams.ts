@@ -5,6 +5,8 @@ import type { TeamModel, TeamRun, TeamSummary, TeamTask, Attempt, JobStatus } fr
 import { fail, reason, type Event } from './protocol.js';
 import type { Engine } from './engine.js';
 import { openWorkSession } from './work-session.js';
+import { readHandoff, type HandoffFile } from './artifacts.js';
+import { pathsOverlap } from './workspace-access.js';
 import {
   captureReceipt,
   createTeam,
@@ -20,6 +22,7 @@ interface Job {
   taskId: string | null;
   sessionId: string;
   sharedPath: string | null;
+  nativeWrites: boolean;
   stopped: boolean;
 }
 
@@ -51,6 +54,34 @@ export class Teams {
     const row = this.store.db.prepare('SELECT data FROM team_runs WHERE id=?').get(id);
     if (!row) fail(404, 'team_missing', '找不到并行任务。');
     return JSON.parse(String(row.data));
+  }
+  details(id: string) {
+    const run = this.get(id);
+    run.attention = {};
+    for (const task of run.tasks) {
+      for (const a of task.attempts) this.restoreArtifacts(a);
+      const live = task.attempts.at(-1);
+      if (live?.status !== 'running' || !live.turnId) continue;
+      const rows = this.store.db.prepare(
+        "SELECT kind,json_extract(data,'$.id') AS id,json_extract(data,'$.name') AS name FROM events WHERE sessionId=? AND turnId=? AND kind IN ('approval.request','approval.resolved','tool.start','tool.result') ORDER BY seq",
+      ).all(live.sessionId, live.turnId);
+      const approvals = new Set<string>(), tools = new Map<string,string>();
+      for (const e of rows) {
+        const key = String(e.id);
+        if (e.kind === 'approval.request') approvals.add(key);
+        if (e.kind === 'approval.resolved') approvals.delete(key);
+        if (e.kind === 'tool.start') tools.set(key, String(e.name));
+        if (e.kind === 'tool.result') tools.delete(key);
+      }
+      run.attention[task.id] = { approval: approvals.size > 0, tool: [...tools.values()].at(-1) ?? null };
+    }
+    return run;
+  }
+  private restoreArtifacts(a: Attempt) {
+    if (a.artifacts || !a.turnId || a.status === 'running') return;
+    const copy = { ...a };
+    captureReceipt(copy, this.store.turnEvents(a.sessionId, a.turnId));
+    a.artifacts = copy.artifacts;
   }
   list(): TeamSummary[] {
     const rows = this.store.db
@@ -97,15 +128,18 @@ export class Teams {
     if (prior) return prior;
     if (new Set(data.workers.map((w) => w.id)).size !== data.workers.length)
       fail(400, 'worker_duplicate', '执行席位编号重复。');
-    if (data.planner) this.engine.connections.get(data.planner.connectionId);
+    if (data.planner) this.engine.connections.selection(data.planner.connectionId, data.planner.model);
     for (const w of data.workers) {
-      this.engine.connections.get(w.connectionId);
+      this.engine.connections.selection(w.connectionId, w.model);
       if (w.skillId && !this.engine.market.available().some((s) => s.id === w.skillId))
         fail(400, 'invalid_skill', '所选技能已停用或不存在。');
     }
-    if (!!data.planner === !!data.tasks)
+    const assignments = data.tasks ?? (!data.planner && data.workers.length === 1 ? [
+      { id: 'work', workerId: data.workers[0]!.id, instruction: data.goal, dependsOn: [] },
+    ] : undefined);
+    if (!!data.planner === !!assignments)
       fail(400, 'assignment_mode', '请选择由规划模型分工或直接提交任务表。');
-    const tasks = data.tasks ? validatePlan(data.tasks, data.workers) : [];
+    const tasks = assignments ? validatePlan(assignments, data.workers) : [];
     const workspacePath = data.workspacePath ? await grant(data.workspacePath) : null;
     if (data.mode === 'isolated' && !workspacePath)
       fail(409, 'git_required', '隔离模式需要选择 Git 工作区。');
@@ -234,14 +268,16 @@ export class Teams {
       for (const t of run.tasks) {
         if (t.status !== 'queued' || occupied.has(t.workerId)) continue;
         if (!t.dependsOn.every((id) => this.task(run, id).status === 'completed')) continue;
+        const worker = run.workers.find((w) => w.id === t.workerId)!;
+        const nativeWrites = this.nativeWrites(worker);
         if (
           shared &&
-          [...this.jobs.values()].some((j) => j.sharedPath && pathsOverlap(j.sharedPath, shared))
+          [...this.jobs.values()].some((j) => j.sharedPath && (nativeWrites || j.nativeWrites) && pathsOverlap(j.sharedPath, shared))
         ) {
           waitingForWorkspace = true;
-          break;
+          continue;
         }
-        this.launch(run, t, run.workers.find((w) => w.id === t.workerId)!);
+        this.launch(run, t, worker);
         occupied.add(t.workerId);
       }
       if (!this.hasLive(run.id) && !waitingForWorkspace) {
@@ -252,6 +288,9 @@ export class Teams {
   }
   private sharedPath(run: TeamRun) {
     return run.mode === 'ask' ? run.workspacePath : null;
+  }
+  private nativeWrites(model: TeamModel) {
+    return ['claude', 'antigravity', 'opencode'].includes(this.engine.connections.get(model.connectionId).kind);
   }
   private launch(run: TeamRun, task: TeamTask | null, model: TeamModel) {
     const sessionId = randomUUID();
@@ -276,6 +315,7 @@ export class Teams {
       taskId: task?.id ?? null,
       sessionId,
       sharedPath: task ? this.sharedPath(run) : null,
+      nativeWrites: !!task && this.nativeWrites(model),
       stopped: false,
     };
     this.jobs.set(sessionId, job);
@@ -302,7 +342,32 @@ export class Teams {
       job.sessionId,
     );
     if (job.stopped || this.closing) throw new Error('已停止派工。');
-    const prompt = task ? workerPrompt(run, task) : plannerPrompt(run, this.engine.market.available());
+    const files: HandoffFile[] = [];
+    if (task) {
+      for (const id of task.dependsOn) {
+        const upstream = this.task(run, id).attempts.at(-1)!;
+        this.restoreArtifacts(upstream);
+        const versions = new Map((upstream.artifacts ?? []).map((file) => [file.path, file]));
+        for (const artifact of versions.values())
+          files.push({ taskId: id, sessionId: upstream.sessionId, ...artifact });
+      }
+    }
+    const preview = files.map(({ taskId, seq, path, bytes }) => ({ taskId, seq, path, bytes, preview: undefined as string | undefined }));
+    if (files.length) {
+      this.store.event(session.id, null, 'team.inputs', { files });
+      const kind = this.engine.connections.get(model.connectionId).kind;
+      if (kind === 'claude' || kind === 'antigravity' || kind === 'opencode') {
+        const sample = files.slice(0, 12), limit = Math.floor(6000 / sample.length);
+        for (const [i, file] of sample.entries()) {
+          try {
+            const page = await readHandoff(this.store, file, 0, limit);
+            preview[i]!.preview = page.text + (page.nextOffset === null ? '' : '\n[节选]');
+          } catch (e) { preview[i]!.preview = reason(e); }
+        }
+      }
+    }
+    if (job.stopped || this.closing) throw new Error('已停止派工。');
+    const prompt = task ? workerPrompt(run, task, preview) : plannerPrompt(run, this.engine.market.available());
     const { turnId } = await this.engine.send(session.id, prompt, session.id);
     const current = this.get(run.id);
     attemptFor(current, job.taskId)!.turnId = turnId;
@@ -339,7 +404,7 @@ export class Teams {
     );
   }
   private turnEvents(sessionId: string, turnId: string) {
-    return this.store.events(sessionId).filter((e) => e.turnId === turnId);
+    return this.store.turnEvents(sessionId, turnId);
   }
   private finish(job: Job, status: JobStatus, error: string | null, events: Event[] = []) {
     this.jobs.delete(job.sessionId);
@@ -380,7 +445,7 @@ export class Teams {
     }
   }
   private onEvent = (event: Event) => {
-    if (event.kind === 'status' && this.jobs.has(event.sessionId))
+    if (['status','approval.request','approval.resolved','tool.start','tool.result'].includes(event.kind) && this.jobs.has(event.sessionId))
       this.notify(this.jobs.get(event.sessionId)!.runId);
   };
   private recover() {
@@ -433,11 +498,4 @@ export class Teams {
 
 function attemptedTasks(run: TeamRun) {
   return run.tasks.some((t) => t.attempts.length > 0);
-}
-function pathsOverlap(a: string, b: string) {
-  const within = (parent: string, child: string) => {
-    const rel = path.relative(parent, child);
-    return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
-  };
-  return within(a, b) || within(b, a);
 }

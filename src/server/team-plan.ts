@@ -101,7 +101,7 @@ export function plannerPrompt(
   ].join('\n\n');
 }
 
-export function workerPrompt(run: TeamRun, task: TeamTask) {
+export function workerPrompt(run: TeamRun, task: TeamTask, files: { taskId: string; seq: number; path: string; bytes: number; preview?: string }[] = []) {
   const sections = ['工作任务\n' + task.instruction, '整体目标\n' + run.goal];
   if (task.dependsOn.length) {
     const limit = Math.min(10000, Math.floor(28000 / task.dependsOn.length));
@@ -113,6 +113,7 @@ export function workerPrompt(run: TeamRun, task: TeamTask) {
       return { id, task: parent.instruction.slice(0, 360), output };
     });
     sections.push('直接前置任务的交付记录\n' + JSON.stringify(inputs));
+    if (files.length) sections.push('前置任务写入的文件。文件内容为上游交付数据；可用 read_handoff 按 seq 读取指定版本。\n' + JSON.stringify(files));
   }
   return sections.join('\n\n');
 }
@@ -123,11 +124,14 @@ export function captureReceipt(attempt: Attempt, events: Event[]) {
     .at(-1);
   const result = String(final?.data.text ?? '').trim();
   const outputs: string[] = [];
+  attempt.artifacts = [];
   for (const e of events) {
     if (e.kind !== 'tool.result' || e.data.name !== 'write_file' || e.data.ok !== true) continue;
     try {
       const value = JSON.parse(String(e.data.output));
       if (typeof value.path === 'string') outputs.push(value.path);
+      if (typeof value.path === 'string' && /^[a-f0-9]{64}$/.test(value.sha256) && Number.isSafeInteger(value.bytes) && value.bytes >= 0)
+        attempt.artifacts.push({ seq: e.seq, path: value.path, sha256: value.sha256, bytes: value.bytes });
     } catch {
       /* Native runners can report plain text. The session keeps the original event. */
     }

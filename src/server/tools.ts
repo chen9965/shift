@@ -4,9 +4,14 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { z } from 'zod';
 import { fail, planItems, reason, type Data, type StoredSession } from './protocol.js';
+import { withMutation } from './workspace-access.js';
 
 const shortPath = z.string().min(1).max(2048);
 const specs = {
+  read_handoff: {
+    description: 'Read a verified file written by a direct dependency in this team run. Use the receipt seq from the assignment and nextOffset to read further.',
+    schema: z.object({ seq: z.number().int().positive(), offset: z.number().int().nonnegative().default(0) }),
+  },
   read_skill_resource: {
     description: 'Read a bundled UTF-8 reference from the skill assigned to this session. Use its relative resource path.',
     schema: z.object({path: shortPath}),
@@ -61,13 +66,16 @@ export interface Context {
   turnId: string;
   signal: AbortSignal;
   pendingTools: Set<Promise<string>>;
+  responseStarted?: () => void;
   readSkillResource?: (path: string) => Promise<string>;
+  readHandoff?: (seq: number, offset: number) => Promise<unknown>;
   emit(kind: string, data: Data): void;
   approve(name: string, detail: string): Promise<boolean>;
 }
 export function toolsFor(ctx: Context) {
   return toolSpecs.filter(
-    (t) => t.function.name === 'read_skill_resource' ? !!ctx.readSkillResource :
+    (t) => t.function.name === 'read_handoff' ? !!ctx.readHandoff :
+      t.function.name === 'read_skill_resource' ? !!ctx.readSkillResource :
       t.function.name === 'set_plan' ||
       (ctx.session.executionPath &&
         (ctx.session.mode !== 'plan' || !['run_command', 'write_file'].includes(t.function.name))),
@@ -75,23 +83,6 @@ export function toolsFor(ctx: Context) {
 }
 const hidden = new Set(['.git', '.shift', '.shift-worktrees', 'node_modules']);
 const digest = (s: Buffer) => createHash('sha256').update(s).digest('hex');
-const writing = new Map<string, Promise<void>>();
-async function serializeWrite<T>(target: string, work: () => Promise<T>) {
-  const key = process.platform === 'win32' ? target.toLowerCase() : target;
-  const previous = writing.get(key) ?? Promise.resolve();
-  let release!: () => void;
-  const own = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  writing.set(key, own);
-  await previous;
-  try {
-    return await work();
-  } finally {
-    release();
-    if (writing.get(key) === own) writing.delete(key);
-  }
-}
 function protectedPart(part: string) {
   return hidden.has(part.toLowerCase());
 }
@@ -249,7 +240,11 @@ export async function runTool(
   try {
     let result: unknown;
     const root = ctx.session.executionPath;
-    if (name === 'read_skill_resource') {
+    if (name === 'read_handoff') {
+      if (!ctx.readHandoff) throw new Error('此任务没有已授权的上游文件。');
+      const { seq, offset } = specs.read_handoff.schema.parse(input);
+      result = await ctx.readHandoff(seq, offset);
+    } else if (name === 'read_skill_resource') {
       if (!ctx.readSkillResource) throw new Error('此会话未绑定技能资源。');
       const {path} = specs.read_skill_resource.schema.parse(input);
       result = { path, text: await ctx.readSkillResource(path) };
@@ -297,7 +292,7 @@ export async function runTool(
           if (!(await ctx.approve(name, JSON.stringify({ path: p, expectedHash, content }))))
             throw new Error('用户拒绝写入。');
           ctx.signal.throwIfAborted();
-          await serializeWrite(target, async () => {
+          await withMutation(target, ctx.signal, async () => {
             await checked(root, parts, true);
             await mkdir(path.dirname(target), { recursive: true });
             const parent = await checked(root, parts.slice(0, -1));
@@ -328,7 +323,7 @@ export async function runTool(
           const { program, args } = specs.run_command.schema.parse(input);
           if (!(await ctx.approve(name, JSON.stringify({ cwd: root, program, args }))))
             throw new Error('用户拒绝执行命令。');
-          result = await command(root, program, args, ctx.signal);
+          result = await withMutation(root, ctx.signal, () => command(root, program, args, ctx.signal));
           break;
         }
         default:

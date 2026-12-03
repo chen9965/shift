@@ -53,6 +53,7 @@ interface StartShiftOptions {
 
 interface StartedShiftService {
   origin: string;
+  isProviderGuide(address: string): boolean;
   launchUrl: string;
   close(): Promise<void> | void;
 }
@@ -268,6 +269,11 @@ function registerIpcHandlers(): void {
     }
   });
 
+  ipcMain.handle('shift:open-provider-guide', async (event, address: unknown): Promise<boolean> => {
+    if (!isBackendOriginUrl(event.senderFrame?.url) || typeof address !== 'string' || !activeService?.isProviderGuide(address)) return false;
+    await shell.openExternal(address);
+    return true;
+  });
   ipcMain.handle('shift:reveal-in-folder', async (event, targetPath: unknown): Promise<boolean> => {
     if (!isBackendOriginUrl(event.senderFrame?.url) || typeof targetPath !== 'string') {
       return false;
