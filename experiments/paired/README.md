@@ -21,3 +21,5 @@ Freeze the protocol before making any inference. Study code, tasks and holdout i
 To study token budgets, provide the model arrays under `arms`, the three shared per-phase output-token ceilings under `limits`, and a shared `timeoutSecondsPerCall` in the design file. Each run freezes those values. Repeating a task at another budget is a sensitivity check on the same sample.
 
 Charges are recorded only when the provider explicitly reports USD. Costs of all calls, including planning, reviewing and failed calls, enter the denominator-based comparison. A missing charge or zero accepted tasks leaves cost per accepted delivery unknown. The scope of provider-reported charges should be checked against the project invoice before publishing a monetary claim.
+
+The [parallel architecture evaluation plan](../../docs/parallel-evaluation.md) describes the separate end-to-end study of dependency scheduling, workspace writes, task handoffs and cost per accepted delivery.
