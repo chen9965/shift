@@ -9,7 +9,10 @@ import {
   watch,
 } from 'vue';
 import InlineMarkdown from '@/components/InlineMarkdown.vue';
-import { ensureBootstrapped, ShiftApiError, shiftApi } from '@/services/api';
+import ModelPickerMenu from '@/components/ModelPickerMenu.vue';
+import SkillMarket from '@/components/SkillMarket.vue';
+import ConnectionQuota from '@/components/ConnectionQuota.vue';
+import { ensureBootstrapped, requestApi, ShiftApiError, shiftApi } from '@/services/api';
 import { viewStateSync } from '@/services/viewState';
 import { SessionEventStream, type WsConnectionState } from '@/services/ws';
 import type {
@@ -18,6 +21,10 @@ import type {
   ActivitySnapshot,
   AggregatedUsage,
   Connection,
+  ApiConnectionKind,
+  ConnectionCatalogState,
+  ModelSelection,
+  SendMessageInput,
   OfficialRunnerKind,
   PersistedGlobalView,
   PlanItem,
@@ -45,6 +52,7 @@ import {
   getPathBasename,
   getSessionStatusMeta,
   isLiveActivityStatus,
+  isApiConnectionKind,
 } from '@/utils/format';
 import { parseMarkdownBlocks, type MarkdownNode } from '@/utils/markdown';
 
@@ -124,15 +132,13 @@ const revealingArtifactSeq = ref<number | null>(null);
 
 // Composer & New Draft State
 const draftText = ref('');
-const draftConnectionId = ref<string>('');
+const selections = reactive<Record<string,ModelSelection|null|undefined>>({});
+const catalogs = reactive<Record<string,ConnectionCatalogState|undefined>>({});
+const initialBrowseId = ref('');
 const draftMode = ref<SessionMode>('ask');
 const draftSkillId = ref<string | null>(null);
 const draftWorkspacePath = ref<string | null>(null);
-const pendingSubmission = ref<{
-  text: string;
-  requestId: string;
-  interrupt?: boolean;
-} | null>(null);
+const pendingSubmission = ref<(SendMessageInput & ModelSelection) | null>(null);
 const sendError = ref<string | null>(null);
 const isSending = ref(false);
 const isCancelling = ref(false);
@@ -164,19 +170,30 @@ const peekLoading = ref(false);
 
 // Connections Modal State
 const showConnectionsModal = ref(false);
+const showMarket=ref(false);
+function openMarket(){ activePopup.value=null;showMarket.value=true; }
+async function assignEmployee(id:string) {
+  await refreshStateAndActivityQuietly();
+  if(!skills.value.some(s=>s.id===id)){pushToast('这项技能已停用或移除','fail');return;}
+  showMarket.value=false;
+  startNewDraft({skillId:id});
+}
 const connFormTab = ref<'runner' | 'api'>('runner');
 const connSubmitting = ref(false);
 const connFormError = ref<string | null>(null);
 const runnerForm = reactive<{
-  kind: OfficialRunnerKind;
+  kind: OfficialRunnerKind|'';
   label: string;
   model: string;
+  profileDir:string;
 }>({
-  kind: 'codex',
-  label: 'Codex',
+  kind: '',
+  label: '',
   model: '',
+  profileDir:'',
 });
 const apiForm = reactive({
+  kind:'' as ApiConnectionKind|'',
   label: '',
   baseUrl: '',
   model: '',
@@ -239,22 +256,65 @@ const isCenteredComposer = computed(
 );
 
 const apiConnections = computed(() =>
-  connections.value.filter((c) => c.kind === 'openai-compatible'),
+  connections.value.filter((c) => isApiConnectionKind(c.kind)),
 );
 
 const cliConnections = computed(() =>
-  connections.value.filter((c) => c.kind !== 'openai-compatible'),
+  connections.value.filter((c) => !isApiConnectionKind(c.kind)),
 );
 
+const selectionKey = computed(()=>isContinuingSession.value ? 'selection:'+activeSession.value!.id : 'selection:new');
+const selectedModel = computed<ModelSelection|null>(() => {
+  if(isContinuingSession.value && isExternalSession.value) return null;
+  const explicit=selections[selectionKey.value];
+  if(explicit) return explicit;
+  const current=isContinuingSession.value ? activeSession.value : null;
+  return current ? {connectionId:current.connectionId,model:current.model} : null;
+});
 const effectiveConnection = computed<Connection | null>(() => {
-  const targetId = isContinuingSession.value
-    ? activeSession.value!.connectionId
-    : draftConnectionId.value;
+  const targetId = selectedModel.value?.connectionId;
   if (!targetId || targetId === 'external') {
     return null;
   }
   return connections.value.find((c) => c.id === targetId) ?? null;
 });
+const selectedModelLabel = computed(()=>{
+  const choice=selectedModel.value;
+  if(!choice?.model) return '选择模型';
+  return catalogs[choice.connectionId]?.data?.models.find(m=>m.id===choice.model)?.label || choice.model;
+});
+async function loadCatalog(id:string, refresh=false) {
+  if(!id || catalogs[id]?.status==='loading' || (!refresh && catalogs[id]?.status==='ready')) return;
+  catalogs[id]={status:'loading',data:catalogs[id]?.data??null,error:null};
+  try {catalogs[id]={status:'ready',data:await shiftApi.getConnectionModels(id),error:null};}
+  catch(e){catalogs[id]={status:'error',data:catalogs[id]?.data??null,error:e instanceof Error?e.message:'无法读取模型目录'};}
+}
+function openModelPicker(browseId='') {
+  if(isContinuingSession.value && isExternalSession.value) return;
+  initialBrowseId.value=browseId;
+  activePopup.value='connection';
+}
+function closeModelPicker(restoreFocus:boolean) {
+  activePopup.value=null;
+  if(restoreFocus) nextTick(()=>connectionTriggerRef.value?.focus());
+}
+function chooseModel(selection:ModelSelection,restoreFocus:boolean) {
+  const key=selectionKey.value;
+  selections[key]={...selection};
+  viewStateSync.scheduleWrite(key,{...selection},0);
+  closeModelPicker(restoreFocus);
+}
+watch(selectionKey,async key=>{
+  if(isContinuingSession.value && isExternalSession.value) return;
+  if(selections[key]===undefined) {
+    try {
+      const value=await viewStateSync.read<ModelSelection>(key);
+      if(selections[key]===undefined) selections[key]=value;
+    } catch { /* The session's saved, actual binding remains usable offline. */ }
+  }
+  const chosen=selections[key];
+  if(chosen && selectionKey.value===key) void loadCatalog(chosen.connectionId);
+},{immediate:true});
 
 const effectiveMode = computed<SessionMode>(() =>
   isContinuingSession.value ? activeSession.value!.mode : draftMode.value,
@@ -1255,21 +1315,9 @@ async function refreshStateAndActivityQuietly(): Promise<void> {
     sessions.value = stateSnap.sessions ?? [];
     connections.value = stateSnap.connections ?? [];
     skills.value = stateSnap.skills ?? [];
-    ensureDefaultConnectionSelected();
   } catch {
     // Keep existing UI state intact on transient refresh failure
   }
-}
-
-function ensureDefaultConnectionSelected(): void {
-  if (
-    draftConnectionId.value &&
-    connections.value.some((c) => c.id === draftConnectionId.value)
-  ) {
-    return;
-  }
-  const availableFirst = connections.value.find((c) => c.available);
-  draftConnectionId.value = availableFirst?.id ?? '';
 }
 
 async function initializeWorkbench(): Promise<void> {
@@ -1289,7 +1337,6 @@ async function initializeWorkbench(): Promise<void> {
     sessions.value = stateSnap.sessions ?? [];
     connections.value = stateSnap.connections ?? [];
     skills.value = stateSnap.skills ?? [];
-    ensureDefaultConnectionSelected();
 
     if (savedView) {
       if (savedView.theme === 'light' || savedView.theme === 'dark') {
@@ -1551,22 +1598,24 @@ async function submitMessage(isRetry = false, forceInterrupt = false): Promise<v
     forceInterrupt || (isContinuingSession.value && isSessionBusy.value),
   );
 
+  if(!draftText.value.trim() && !(isRetry && pendingSubmission.value)) return;
+  const choice=isRetry && pendingSubmission.value ? pendingSubmission.value : selectedModel.value;
+  if(!choice?.model || !connections.value.some(c=>c.id===choice.connectionId)) {
+    openModelPicker();
+    return;
+  }
   const submission =
     isRetry && pendingSubmission.value
       ? pendingSubmission.value
       : {
           text: draftText.value.trim(),
           requestId: createUuid(),
+          connectionId:choice.connectionId,
+          model:choice.model,
           ...(shouldInterrupt ? { interrupt: true } : {}),
         };
 
   if (!submission.text) {
-    return;
-  }
-
-  if (!isContinuingSession.value && !draftConnectionId.value) {
-    showConnectionsModal.value = true;
-    pushToast('请先选择或添加一个模型连接', 'fail');
     return;
   }
 
@@ -1581,7 +1630,8 @@ async function submitMessage(isRetry = false, forceInterrupt = false): Promise<v
     if (!targetSession) {
       disconnectActiveStream();
       const created = await shiftApi.createSession({
-        connectionId: draftConnectionId.value,
+        connectionId: submission.connectionId,
+        model: submission.model,
         workspacePath: draftWorkspacePath.value ?? undefined,
         skillId: draftSkillId.value ?? undefined,
         mode: draftMode.value,
@@ -1616,12 +1666,8 @@ async function submitMessage(isRetry = false, forceInterrupt = false): Promise<v
       });
     }
 
-    await shiftApi.sendMessage(
-      targetSession.id,
-      submission.text,
-      submission.requestId,
-      submission.interrupt,
-    );
+    await shiftApi.sendMessage(targetSession.id,submission);
+    upsertSessionLocal({...targetSession,connectionId:submission.connectionId,model:submission.model});
 
     // Clear draft only after server accepted the message, and clear persisted draft keys
     isHydratingDraft = true;
@@ -1875,13 +1921,18 @@ async function handleImportTranscript(): Promise<void> {
   }
 }
 
+async function pickAccountProfile() {
+  try {const result=await requestApi<{path:string|null}>('/api/connections/pick-profile',{method:'POST',body:'{}'});if(result.path)runnerForm.profileDir=result.path;}
+  catch(e){connFormError.value=e instanceof Error?e.message:'无法选择账户目录';}
+}
 function handleRunnerKindChange(kind: OfficialRunnerKind): void {
   const names: Record<OfficialRunnerKind, string> = {
     codex: 'Codex',
     claude: 'Claude',
     antigravity: 'Antigravity',
   };
-  const prevDefault = names[runnerForm.kind];
+  const prevDefault = runnerForm.kind ? names[runnerForm.kind] : '';
+  runnerForm.profileDir='';
   runnerForm.kind = kind;
   if (!runnerForm.label.trim() || runnerForm.label === prevDefault) {
     runnerForm.label = names[kind];
@@ -1898,8 +1949,8 @@ async function submitNewConnection(): Promise<void> {
   try {
     let created: Connection;
     if (connFormTab.value === 'runner') {
-      if (!runnerForm.label.trim()) {
-        connFormError.value = '请填写连接显示名称';
+      if (!runnerForm.label.trim() || !runnerForm.kind) {
+        connFormError.value = '请选择运行器并填写连接名称';
         connSubmitting.value = false;
         return;
       }
@@ -1907,15 +1958,16 @@ async function submitNewConnection(): Promise<void> {
         kind: runnerForm.kind,
         label: runnerForm.label.trim(),
         model: runnerForm.model.trim() || undefined,
+        profileDir:runnerForm.profileDir || undefined,
       });
     } else {
-      if (!apiForm.label.trim() || !apiForm.baseUrl.trim() || !apiForm.model.trim()) {
-        connFormError.value = '请填写完整的名称、Base URL 与模型标识';
+      if (!apiForm.kind||!apiForm.label.trim() || !apiForm.baseUrl.trim() || !apiForm.model.trim()) {
+        connFormError.value = '请选择协议，并填写名称、Base URL 与模型标识';
         connSubmitting.value = false;
         return;
       }
       created = await shiftApi.createConnection({
-        kind: 'openai-compatible',
+        kind: apiForm.kind,
         label: apiForm.label.trim(),
         baseUrl: apiForm.baseUrl.trim(),
         model: apiForm.model.trim(),
@@ -1934,7 +1986,6 @@ async function submitNewConnection(): Promise<void> {
     } else {
       connections.value.push(created);
     }
-    draftConnectionId.value = created.id;
     apiForm.apiKey = '';
     pushToast(`已添加连接 ${created.label}`, 'done');
   } catch (err) {
@@ -2078,6 +2129,7 @@ function closeActivePopupAndRestoreFocus(): void {
 }
 
 function handleGlobalKeydown(e: KeyboardEvent): void {
+  if(showMarket.value) return;
   if (e.key === 'Escape') {
     if (activePopup.value) {
       e.preventDefault();
@@ -2096,12 +2148,12 @@ function handleGlobalKeydown(e: KeyboardEvent): void {
 
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key === '/') {
-    if (!(activeSession.value && stageMode.value === 'conversation')) {
+    if (!(isContinuingSession.value && isExternalSession.value)) {
       e.preventDefault();
       if (activePopup.value === 'connection') {
         closeActivePopupAndRestoreFocus();
       } else {
-        activePopup.value = 'connection';
+        openModelPicker();
       }
     }
     return;
@@ -2124,7 +2176,7 @@ function handleGlobalPointerDown(e: MouseEvent): void {
     return;
   }
   const target = e.target as HTMLElement | null;
-  if (target && !target.closest('.popup-anchor')) {
+  if (activePopup.value!=='connection' && target && !target.closest('.popup-anchor')) {
     activePopup.value = null;
   }
 }
@@ -2269,11 +2321,7 @@ onBeforeUnmount(() => {
           :aria-expanded="!sidebarCollapsed"
           @click="sidebarCollapsed = true"
         >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" stroke-width="1.35" />
-            <rect x="2.6" y="3.1" width="3.4" height="9.8" rx="1" fill="currentColor" opacity="0.28" />
-            <line x1="6" y1="2.5" x2="6" y2="13.5" stroke="currentColor" stroke-width="1.35" />
-          </svg>
+          <span class="shift-symbol" aria-hidden="true">left_panel_close</span>
         </button>
       </div>
 
@@ -2287,14 +2335,7 @@ onBeforeUnmount(() => {
           :class="{ 'seg-btn--active': stageMode === 'conversation' }"
           @click="stageMode = 'conversation'"
         >
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path
-              d="M3 3.5H13C13.55 3.5 14 3.95 14 4.5V10.5C14 11.05 13.55 11.5 13 11.5H6L3 13.8V4.5C3 3.95 3.45 3.5 3 3.5Z"
-              stroke="currentColor"
-              stroke-width="1.35"
-              stroke-linejoin="round"
-            />
-          </svg>
+          <span class="shift-symbol" aria-hidden="true">chat_bubble</span>
           <span>对话</span>
         </button>
         <button
@@ -2305,12 +2346,7 @@ onBeforeUnmount(() => {
           :class="{ 'seg-btn--active': stageMode === 'team' }"
           @click="stageMode = 'team'"
         >
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <circle cx="4" cy="8" r="2" stroke="currentColor" stroke-width="1.35" />
-            <circle cx="12" cy="4.5" r="2" stroke="currentColor" stroke-width="1.35" />
-            <circle cx="12" cy="11.5" r="2" stroke="currentColor" stroke-width="1.35" />
-            <path d="M5.8 7.2L10.2 5.3M5.8 8.8L10.2 10.7" stroke="currentColor" stroke-width="1.3" />
-          </svg>
+          <span class="shift-symbol" aria-hidden="true">account_tree</span>
           <span>并行工作</span>
           <span v-if="runningAgentCount > 0" class="seg-live-count">{{ runningAgentCount }}</span>
         </button>
@@ -2378,21 +2414,16 @@ onBeforeUnmount(() => {
 
       <!-- Sidebar Footer Actions -->
       <div class="sidebar-footer">
+        <button type="button" class="footer-action interactive" title="技能市场" aria-label="技能市场" @click="openMarket">
+          <span class="shift-symbol" aria-hidden="true">account_tree</span><span>技能市场</span>
+        </button>
         <button
           type="button"
           class="footer-action interactive"
           title="模型与连接"
           @click="showConnectionsModal = true"
         >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path
-              d="M5.5 6.5V4.2M10.5 6.5V4.2M3.5 6.5H12.5V8.5C12.5 10.7 10.7 12.5 8.5 12.5H7.5C5.3 12.5 3.5 10.7 3.5 8.5V6.5ZM8 12.5V14.5"
-              stroke="currentColor"
-              stroke-width="1.35"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
+          <span class="shift-symbol" aria-hidden="true">power</span>
           <span>连接</span>
         </button>
 
@@ -2402,15 +2433,7 @@ onBeforeUnmount(() => {
           title="导入本地 Codex / Claude JSONL 会话记录"
           @click="handleImportTranscript"
         >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path
-              d="M8 2.8V10.2M8 10.2L5.3 7.5M8 10.2L10.7 7.5M3 12.8H13"
-              stroke="currentColor"
-              stroke-width="1.35"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
+          <span class="shift-symbol" aria-hidden="true">upload_file</span>
           <span>导入</span>
         </button>
 
@@ -2459,10 +2482,7 @@ onBeforeUnmount(() => {
             :aria-expanded="!sidebarCollapsed"
             @click="sidebarCollapsed = false"
           >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" stroke-width="1.35" />
-              <line x1="6" y1="2.5" x2="6" y2="13.5" stroke="currentColor" stroke-width="1.35" />
-            </svg>
+            <span class="shift-symbol" aria-hidden="true">left_panel_open</span>
           </button>
 
           <button
@@ -2583,14 +2603,7 @@ onBeforeUnmount(() => {
               title="选择目录"
               @click="handlePickOrAttachWorkspace"
             >
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path
-                  d="M2.2 4.5C2.2 3.95 2.65 3.5 3.2 3.5H6.3L7.6 5H12.8C13.35 5 13.8 5.45 13.8 6V11.8C13.8 12.35 13.35 12.8 12.8 12.8H3.2C2.65 12.8 2.2 12.35 2.2 11.8V4.5Z"
-                  stroke="currentColor"
-                  stroke-width="1.3"
-                  stroke-linejoin="round"
-                />
-              </svg>
+              <span class="shift-symbol" aria-hidden="true">folder_open</span>
               <span>选择目录</span>
             </button>
 
@@ -3394,13 +3407,7 @@ onBeforeUnmount(() => {
                   :title="effectiveWorkspacePath || '选择目录'"
                   @click="handlePickOrAttachWorkspace"
                 >
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path
-                      d="M2.2 4.5C2.2 3.95 2.65 3.5 3.2 3.5H6.3L7.6 5H12.8C13.35 5 13.8 5.45 13.8 6V11.8C13.8 12.35 13.35 12.8 12.8 12.8H3.2C2.65 12.8 2.2 12.35 2.2 11.8V4.5Z"
-                      stroke="currentColor"
-                      stroke-width="1.35"
-                    />
-                  </svg>
+                  <span class="shift-symbol" aria-hidden="true">folder_open</span>
                   <span>
                     {{
                       effectiveWorkspacePath
@@ -3633,10 +3640,10 @@ onBeforeUnmount(() => {
                             </span>
                             <span class="menu-opt-sub">
                               {{ sk.description }}
-                              <template v-if="sk.source"> ({{ sk.source }})</template>
                             </span>
                           </span>
                         </button>
+                        <button type="button" class="menu-action interactive" @click="openMarket">技能市场…</button>
                       </div>
                     </Transition>
                   </div>
@@ -3645,99 +3652,18 @@ onBeforeUnmount(() => {
                 <!-- Right Controls: Model/Connection Selector + Send / Steer / Stop -->
                 <div class="composer-controls-right">
                   <div class="popup-anchor">
-                    <button
-                      ref="connectionTriggerRef"
-                      type="button"
-                      class="ctrl-chip ctrl-chip--plain interactive"
-                      :disabled="Boolean(activeSession && stageMode === 'conversation')"
-                      :title="
-                        activeSession && stageMode === 'conversation'
-                          ? effectiveConnection?.label || ''
-                          : '选择模型 (Ctrl+/)'
-                      "
-                      aria-haspopup="listbox"
-                      :aria-expanded="activePopup === 'connection'"
-                      @click="
-                        !(activeSession && stageMode === 'conversation') &&
-                          togglePopup('connection')
-                      "
-                    >
-                      <span
-                        class="conn-avail-dot"
-                        :data-ok="effectiveConnection?.available ?? false"
-                      ></span>
-                      <span>
-                        {{
-                          effectiveConnection
-                            ? effectiveConnection.label
-                            : '选择模型'
-                        }}
-                      </span>
-                      <svg
-                        v-if="!(activeSession && stageMode === 'conversation')"
-                        width="12"
-                        height="12"
-                        viewBox="0 0 16 16"
-                        fill="none"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M4.5 6.5L8 10L11.5 6.5"
-                          stroke="currentColor"
-                          stroke-width="1.4"
-                          stroke-linecap="round"
-                        />
-                      </svg>
+                    <button ref="connectionTriggerRef" type="button" class="ctrl-chip ctrl-chip--plain interactive"
+                      :disabled="isContinuingSession && isExternalSession" aria-haspopup="dialog"
+                      :aria-expanded="activePopup === 'connection'" :title="effectiveConnection ? effectiveConnection.label + ' · ' + (selectedModel?.model || '选择模型') : '选择模型 (Ctrl+/)'"
+                      @click="activePopup === 'connection' ? closeModelPicker(true) : openModelPicker()">
+                      <span>{{ selectedModelLabel }}</span>
+                      <span class="shift-symbol" aria-hidden="true">expand_more</span>
                     </button>
-
-                    <Transition name="anchored-popup">
-                      <div
-                        v-if="activePopup === 'connection'"
-                        class="anchored-menu anchored-menu--right"
-                        role="listbox"
-                        aria-label="模型与连接"
-                      >
-                        <div v-if="connections.length === 0" class="menu-empty">
-                          暂无连接
-                        </div>
-                        <button
-                          v-for="conn in connections"
-                          :key="conn.id"
-                          type="button"
-                          role="option"
-                          :aria-selected="draftConnectionId === conn.id"
-                          class="menu-option interactive"
-                          :class="{ 'menu-option--selected': draftConnectionId === conn.id }"
-                          @click="
-                            draftConnectionId = conn.id;
-                            activePopup = null;
-                          "
-                        >
-                          <span class="conn-avail-dot" :data-ok="conn.available"></span>
-                          <span class="menu-opt-body">
-                            <span class="menu-opt-title">{{ conn.label }}</span>
-                            <span class="menu-opt-sub">
-                              {{ getConnectionKindLabel(conn.kind) }}
-                              <template v-if="conn.model"> · {{ conn.model }}</template>
-                              <template v-if="!conn.available">
-                                · {{ conn.kind === 'openai-compatible' ? '未就绪' : '未检测到命令' }}
-                              </template>
-                            </span>
-                          </span>
-                        </button>
-                        <div class="menu-divider"></div>
-                        <button
-                          type="button"
-                          class="menu-action interactive"
-                          @click="
-                            activePopup = null;
-                            showConnectionsModal = true;
-                          "
-                        >
-                          连接设置…
-                        </button>
-                      </div>
-                    </Transition>
+                    <ModelPickerMenu :open="activePopup === 'connection'" :anchor-el="connectionTriggerRef"
+                      :connections="connections" :initial-browse-id="initialBrowseId"
+                      :selected-connection-id="selectedModel?.connectionId || ''" :selected-model="selectedModel?.model ?? null"
+                      :catalog-by-connection-id="catalogs" @browse-connection="loadCatalog" @retry-catalog="id => loadCatalog(id,true)"
+                      @select="chooseModel" @close="closeModelPicker" @open-settings="activePopup=null; showConnectionsModal=true" />
                   </div>
 
                   <template v-if="isSessionBusy && isContinuingSession">
@@ -3773,15 +3699,7 @@ onBeforeUnmount(() => {
                     aria-label="发送"
                     @click="submitMessage(false, false)"
                   >
-                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                      <path
-                        d="M8 12.8V3.5M8 3.5L4.3 7.2M8 3.5L11.7 7.2"
-                        stroke="currentColor"
-                        stroke-width="1.7"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                      />
-                    </svg>
+                    <span class="shift-symbol" aria-hidden="true">arrow_upward</span>
                   </button>
                 </div>
               </div>
@@ -4061,9 +3979,9 @@ onBeforeUnmount(() => {
                     </template>
                   </dd>
                 </div>
-                <div v-if="effectiveConnection?.model" class="usage-row">
+                <div v-if="selectedModel?.model" class="usage-row">
                   <dt>模型</dt>
-                  <dd class="mono">{{ effectiveConnection.model }}</dd>
+                  <dd class="mono">{{ selectedModel.model }}</dd>
                 </div>
                 <div
                   v-if="formatRateDisplay(sessionUsage.latestTokensPerSecond, sessionUsage.source)"
@@ -4103,6 +4021,10 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <Teleport to="body">
+      <SkillMarket v-if="showMarket" @close="showMarket=false" @assign="assignEmployee"
+        @session="id=>{showMarket=false;selectSession(id)}" @changed="refreshStateAndActivityQuietly" />
+    </Teleport>
     <!-- ── Connections Management Modal (Teleport to body) ────────────── -->
     <Teleport to="body">
       <Transition name="modal-fade">
@@ -4145,8 +4067,9 @@ onBeforeUnmount(() => {
                   v-for="c in apiConnections"
                   :key="c.id"
                   class="conn-card"
-                  :class="{ 'conn-card--selected': draftConnectionId === c.id }"
+                  :class="{ 'conn-card--selected': selectedModel?.connectionId === c.id }"
                 >
+                  <ConnectionQuota :connection-id="c.id" />
                   <div class="conn-card-main">
                     <div class="conn-card-top">
                       <span class="conn-avail-dot" :data-ok="c.available"></span>
@@ -4162,8 +4085,8 @@ onBeforeUnmount(() => {
                     type="button"
                     class="btn btn-secondary interactive"
                     @click="
-                      draftConnectionId = c.id;
                       showConnectionsModal = false;
+                      openModelPicker(c.id);
                     "
                   >
                     选用
@@ -4177,8 +4100,9 @@ onBeforeUnmount(() => {
                   v-for="c in cliConnections"
                   :key="c.id"
                   class="conn-card"
-                  :class="{ 'conn-card--selected': draftConnectionId === c.id }"
+                  :class="{ 'conn-card--selected': selectedModel?.connectionId === c.id }"
                 >
+                  <ConnectionQuota :connection-id="c.id" />
                   <div class="conn-card-main">
                     <div class="conn-card-top">
                       <span class="conn-avail-dot" :data-ok="c.available"></span>
@@ -4197,8 +4121,8 @@ onBeforeUnmount(() => {
                     type="button"
                     class="btn btn-secondary interactive"
                     @click="
-                      draftConnectionId = c.id;
                       showConnectionsModal = false;
+                      openModelPicker(c.id);
                     "
                   >
                     选用
@@ -4246,6 +4170,7 @@ onBeforeUnmount(() => {
                             )
                           "
                         >
+                          <option value="" disabled>选择运行器</option>
                           <option value="codex">Codex</option>
                           <option value="claude">Claude Code</option>
                           <option value="antigravity">Google Antigravity</option>
@@ -4272,9 +4197,21 @@ onBeforeUnmount(() => {
                         placeholder=""
                       />
                     </div>
+                    <div v-if="runnerForm.kind==='codex'||runnerForm.kind==='claude'">
+                      <button type="button" class="btn btn-secondary interactive" @click="pickAccountProfile">选择账户配置目录</button>
+                      <span v-if="runnerForm.profileDir" class="field-label">{{runnerForm.profileDir}}</span>
+                    </div>
                   </template>
 
                   <template v-else>
+                    <div>
+                      <label for="api-protocol" class="field-label">协议</label>
+                      <select id="api-protocol" v-model="apiForm.kind" class="field-select">
+                        <option value="" disabled>选择 API 协议</option>
+                        <option value="openai-compatible">Chat Completions</option>
+                        <option value="openai-responses">Responses</option>
+                      </select>
+                    </div>
                     <div class="form-row-grid">
                       <div>
                         <label class="field-label" for="api-label">名称</label>
@@ -6576,10 +6513,12 @@ onBeforeUnmount(() => {
   border: 1px solid var(--line);
   background: var(--bg);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
+.conn-card-main {order:-1;flex:1 1 170px;min-width:0}
 
 .conn-card--selected {
   border-color: var(--accent);

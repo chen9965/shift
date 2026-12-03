@@ -1,6 +1,8 @@
 import type {
   ActivityNodeStatus,
+  Connection,
   ConnectionKind,
+  ConnectionModelsCatalog,
   SessionMode,
   SessionStatus,
 } from '@/types/protocol';
@@ -231,16 +233,50 @@ export function getModeMeta(mode: SessionMode): {
   }
 }
 
+export function isApiConnectionKind(kind: ConnectionKind | null | undefined): boolean {
+  return kind === 'openai-compatible' || kind === 'openai-responses';
+}
+
+export function normalizeModelId(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 160 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+export function isValidCustomModelId(raw: string | null | undefined): boolean {
+  return normalizeModelId(raw) !== null;
+}
+
+export function canConnectionUseCustomModel(
+  conn: Pick<Connection, 'kind'> | null | undefined,
+  catalog?: Pick<ConnectionModelsCatalog, 'allowCustomModel'> | null,
+): boolean {
+  if (!conn || conn.kind === 'antigravity' || conn.kind === 'external') {
+    return false;
+  }
+  if (catalog) {
+    return Boolean(catalog.allowCustomModel);
+  }
+  return true;
+}
+
 export function getConnectionKindLabel(kind: ConnectionKind): string {
   switch (kind) {
     case 'codex':
-      return 'Codex 本地';
+      return 'Codex';
     case 'claude':
-      return 'Claude 本地';
+      return 'Claude Code';
     case 'antigravity':
-      return 'Antigravity 本地';
+      return 'Google Antigravity';
     case 'openai-compatible':
       return 'OpenAI 兼容 API';
+    case 'openai-responses':
+      return 'OpenAI Responses API';
     case 'external':
       return '外部导入';
     default:

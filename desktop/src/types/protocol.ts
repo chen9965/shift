@@ -13,6 +13,7 @@ export interface Session {
   id: string;
   title: string;
   connectionId: string;
+  model: string | null;
   workspacePath: string | null;
   skillId: string | null;
   mode: SessionMode;
@@ -21,7 +22,8 @@ export interface Session {
 }
 
 export type OfficialRunnerKind = 'codex' | 'claude' | 'antigravity';
-export type ConnectionKind = OfficialRunnerKind | 'openai-compatible' | (string & {});
+export type ApiConnectionKind = 'openai-compatible' | 'openai-responses';
+export type ConnectionKind = OfficialRunnerKind | ApiConnectionKind | (string & {});
 
 export interface Connection {
   id: string;
@@ -31,6 +33,30 @@ export interface Connection {
   billing: string | null;
   available: boolean;
   detail: string | null;
+}
+
+export interface ModelOption {
+  id: string;
+  label: string;
+}
+
+export interface ConnectionModelsCatalog {
+  connectionId: string;
+  models: ModelOption[];
+  defaultModel: string | null;
+  allowCustomModel: boolean;
+  source: string;
+}
+
+export interface ConnectionCatalogState {
+  status: 'idle' | 'loading' | 'ready' | 'error';
+  data: ConnectionModelsCatalog | null;
+  error: string | null;
+}
+
+export interface ModelSelection {
+  connectionId: string;
+  model: string | null;
 }
 
 export interface Skill {
@@ -49,14 +75,23 @@ export interface AppStateSnapshot {
 
 export interface CreateSessionInput {
   connectionId: string;
+  model?: string | null;
   workspacePath?: string;
   skillId?: string;
   mode?: SessionMode;
 }
 
+export interface SendMessageInput {
+  text: string;
+  requestId: string;
+  interrupt?: boolean;
+  connectionId?: string;
+  model?: string | null;
+}
+
 export type CreateConnectionInput =
   | {
-      kind: 'openai-compatible';
+      kind: ApiConnectionKind;
       label: string;
       baseUrl: string;
       model: string;
@@ -67,6 +102,7 @@ export type CreateConnectionInput =
       kind: OfficialRunnerKind;
       label: string;
       model?: string;
+      profileDir?: string;
     };
 
 export interface DiffFileEntry {
@@ -135,6 +171,11 @@ export interface UsageEventData {
   source?: string | null;
 }
 
+export interface ModelEventData {
+  model?: string | null;
+  provider?: string | null;
+}
+
 export interface ReviewEventData {
   path: string;
   baseline: string;
@@ -145,6 +186,7 @@ export type EventKind =
   | 'assistant.delta'
   | 'assistant.message'
   | 'status'
+  | 'model'
   | 'tool.start'
   | 'tool.result'
   | 'approval.request'
@@ -167,6 +209,7 @@ export type ShiftEvent =
   | ShiftEventBase<'assistant.delta', TextEventData>
   | ShiftEventBase<'assistant.message', TextEventData>
   | ShiftEventBase<'status', StatusEventData>
+  | ShiftEventBase<'model', ModelEventData>
   | ShiftEventBase<'tool.start', ToolStartEventData>
   | ShiftEventBase<'tool.result', ToolResultEventData>
   | ShiftEventBase<'approval.request', ApprovalRequestEventData>

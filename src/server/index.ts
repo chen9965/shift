@@ -197,7 +197,7 @@ export async function startShift(options: ServiceOptions) {
         else if (!post && resource[1] === 'local-sources') data = market.local.sources();
         else if (post && resource[1] === 'pick-local') {
           if (!options.selectDirectory) fail(409, 'picker', '当前运行环境未连接目录选择器。');
-          const picked = await options.selectDirectory();
+          const picked = await options.selectDirectory('skill');
           data = picked ? await market.pickLocal(picked) : null;
         }
         else if (!post && resource[1] === 'report') data = market.report(params.get('id') || '');
@@ -222,9 +222,9 @@ export async function startShift(options: ServiceOptions) {
         !post
       ) {
         data = await inspectConnection(connections.get(resource[1]), dir);
-      } else if (route === '/api/workspaces/pick' && post) {
+      } else if ((route === '/api/workspaces/pick'||route==='/api/connections/pick-profile') && post) {
         if (!options.selectDirectory) fail(409, 'picker', '当前运行环境未连接目录选择器。');
-        const picked = await options.selectDirectory();
+        const picked = await options.selectDirectory(route==='/api/connections/pick-profile'?'profile':'workspace');
         const p = picked ? await realpath(picked) : null;
         if (p) workspaceGrants.add(p);
         data = { path: p };

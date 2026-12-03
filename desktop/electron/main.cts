@@ -46,7 +46,7 @@ interface ShiftSecretsAdapter {
 interface StartShiftOptions {
   dataDir: string;
   webRoot: string;
-  selectDirectory?: () => Promise<string | null>;
+  selectDirectory?: (purpose?: 'workspace'|'skill'|'profile') => Promise<string | null>;
   selectTranscript?: () => Promise<string | null>;
   secrets?: ShiftSecretsAdapter;
 }
@@ -528,11 +528,11 @@ if (!hasSingleInstanceLock) {
           }
         : undefined;
 
-      const selectDirectory = async (): Promise<string | null> => {
+      const selectDirectory = async (purpose:'workspace'|'skill'|'profile'='workspace'): Promise<string | null> => {
         const options: OpenDialogOptions = {
-          title: '选择或新建工作目录',
-          buttonLabel: '关联目录',
-          properties: ['openDirectory', 'createDirectory', 'dontAddToRecent'],
+          title: purpose==='skill'?'选择技能或技能集合目录':purpose==='profile'?'选择账户配置目录':'选择或新建工作目录',
+          buttonLabel: purpose==='workspace'?'关联目录':'选择目录',
+          properties: purpose==='workspace'?['openDirectory', 'createDirectory', 'dontAddToRecent']:['openDirectory','dontAddToRecent'],
         };
         const result =
           mainWindow && !mainWindow.isDestroyed()

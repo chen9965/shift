@@ -3,8 +3,10 @@ import type {
   AppStateSnapshot,
   ArtifactLocation,
   Connection,
+  ConnectionModelsCatalog,
   CreateConnectionInput,
   CreateSessionInput,
+  SendMessageInput,
   Session,
   SessionDiff,
   SessionSnapshot,
@@ -93,7 +95,7 @@ export async function ensureBootstrapped(): Promise<void> {
   return bootstrapPromise;
 }
 
-async function requestApi<T>(path: string, options: RequestInit = {}): Promise<T> {
+export async function requestApi<T>(path: string, options: RequestInit = {}): Promise<T> {
   await ensureBootstrapped();
 
   const headers = new Headers(options.headers);
@@ -109,7 +111,13 @@ async function requestApi<T>(path: string, options: RequestInit = {}): Promise<T
       credentials: 'same-origin',
       headers,
     });
-  } catch {
+  } catch (err) {
+    if (
+      options.signal?.aborted ||
+      (err instanceof DOMException && err.name === 'AbortError')
+    ) {
+      throw err;
+    }
     throw new ShiftApiError('NETWORK_ERROR', '无法连接本地 Shift 服务，请检查应用进程状态', 0);
   }
 
@@ -150,10 +158,23 @@ export const shiftApi = {
     });
   },
 
+  getConnectionModels(connectionId: string, signal?: AbortSignal): Promise<ConnectionModelsCatalog> {
+    return requestApi<ConnectionModelsCatalog>(
+      `/api/connections/${encodeURIComponent(connectionId)}/models`,
+      {
+        method: 'GET',
+        signal,
+      },
+    );
+  },
+
   createSession(input: CreateSessionInput): Promise<Session> {
-    const body: Record<string, string> = {
+    const body: Record<string, string | null> = {
       connectionId: input.connectionId,
     };
+    if ('model' in input && input.model !== undefined) {
+      body.model = input.model;
+    }
     if (input.workspacePath) {
       body.workspacePath = input.workspacePath;
     }
@@ -182,18 +203,19 @@ export const shiftApi = {
     });
   },
 
-  sendMessage(
-    sessionId: string,
-    text: string,
-    requestId: string,
-    interrupt?: boolean,
-  ): Promise<{ turnId: string }> {
-    const payload: { text: string; requestId: string; interrupt?: boolean } = {
-      text,
-      requestId,
+  sendMessage(sessionId: string, input: SendMessageInput): Promise<{ turnId: string }> {
+    const payload: Record<string, string | boolean | null> = {
+      text: input.text,
+      requestId: input.requestId,
     };
-    if (interrupt) {
+    if (input.interrupt) {
       payload.interrupt = true;
+    }
+    if (input.connectionId) {
+      payload.connectionId = input.connectionId;
+    }
+    if ('model' in input && input.model !== undefined) {
+      payload.model = input.model;
     }
     return requestApi<{ turnId: string }>(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: 'POST',
@@ -247,9 +269,9 @@ export const shiftApi = {
   },
 
   createConnection(input: CreateConnectionInput): Promise<Connection> {
-    if (input.kind === 'openai-compatible') {
+    if (input.kind === 'openai-compatible' || input.kind === 'openai-responses') {
       const body: Record<string, string> = {
-        kind: 'openai-compatible',
+        kind: input.kind,
         label: input.label.trim(),
         baseUrl: input.baseUrl.trim(),
         model: input.model.trim(),
@@ -273,6 +295,7 @@ export const shiftApi = {
     if (input.model && input.model.trim()) {
       body.model = input.model.trim();
     }
+    if('profileDir' in input && input.profileDir)body.profileDir=input.profileDir;
     return requestApi<Connection>('/api/connections', {
       method: 'POST',
       body: JSON.stringify(body),

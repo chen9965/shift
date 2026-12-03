@@ -114,7 +114,7 @@ export interface SecretStorage {
 export interface ServiceOptions {
   dataDir: string;
   webRoot?: string;
-  selectDirectory?: () => Promise<string | null>;
+  selectDirectory?: (purpose?:'workspace'|'skill'|'profile') => Promise<string | null>;
   selectTranscript?: () => Promise<string | null>;
   secrets?: SecretStorage;
 }
