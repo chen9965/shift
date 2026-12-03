@@ -13,7 +13,7 @@ async function addPackage(dir) {
   if (seen.has(id)) return;
   seen.add(id);
   const files = (await readdir(dir)).filter((name) =>
-    /^(?:licen[cs]e|copying|notice)(?:[.\-]|$)/i.test(name),
+    /^(?:licen[cs]e|copying|notice)(?:[.\-]|$)|^ThirdPartyNoticeText\.txt$/i.test(name),
   );
   const texts = [];
   for (const name of files) {
@@ -25,7 +25,8 @@ async function addPackage(dir) {
 for (const [dir, item] of Object.entries(lock.packages)) {
   if (dir && !item.dev && !item.link) await addPackage(path.join(desktop, dir));
 }
-for (const name of ['zod', 'ws']) await addPackage(path.join(root, 'node_modules', name));
+const backendPackages = JSON.parse(await readFile(path.join(root, 'dist/backend-package-paths.json'), 'utf8'));
+for (const dir of backendPackages) await addPackage(path.join(root, dir));
 for (const name of await readdir(path.join(root, 'licenses'))) {
   notices.push(name + '\n' + (await readFile(path.join(root, 'licenses', name), 'utf8')).trim());
 }

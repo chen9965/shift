@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { fail, type Data, type Event, type ModelSelection, type Status, type StoredSession } from './protocol.js';
 
 type EventRow = Omit<Event, 'data'> & { data: string };
-const currentSchema = 4;
+const currentSchema = 5;
 
 function backupBeforeMigration(db: DatabaseSync, dir: string, version: number) {
   const backups = path.join(dir, 'backups');
@@ -84,6 +84,15 @@ export class Store {
         'ALTER TABLE sessions ADD COLUMN model TEXT',
         'ALTER TABLE requests ADD COLUMN selection TEXT',
         'PRAGMA user_version=4',
+        'COMMIT',
+      ].join(';'));
+    if (version < 5)
+      this.db.exec([
+        'BEGIN IMMEDIATE',
+        'CREATE TABLE market_cache(key TEXT PRIMARY KEY,value TEXT NOT NULL,at INTEGER NOT NULL)',
+        "CREATE TABLE market_skills(id TEXT PRIMARY KEY,repository TEXT NOT NULL,name TEXT NOT NULL,description TEXT NOT NULL,author TEXT NOT NULL,source TEXT NOT NULL,license TEXT,revision TEXT NOT NULL,directory TEXT NOT NULL,resources TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('enabled','disabled','removed')),installedAt INTEGER NOT NULL)",
+        "CREATE UNIQUE INDEX market_enabled_skill ON market_skills(repository,name) WHERE state='enabled'",
+        'PRAGMA user_version=5',
         'COMMIT',
       ].join(';'));
   }

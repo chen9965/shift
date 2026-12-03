@@ -57,3 +57,20 @@ For Codex subagents, a successful dispatch records the relationship. A child wit
 `GET /api/connections/:id/status` inspects the official client without model inference. It returns `account,plan,authenticated,windows,source,observedAt`; unknown values are null. Each quota window contains `name,usedPercent,resetsAt,durationMinutes`. Optional `profileDir` when creating Codex/Claude profiles selects an existing config directory returned by the picker. `openai-responses` is also accepted as an API connection kind. A user-configured Gemini OpenAI-compatible endpoint uses the model name and API key chosen by the user.
 
 For Google Antigravity, `agy usage --json` reports grouped subscription windows. Shift converts the reported remaining fraction to percent used and keeps reset times in Unix milliseconds. Windows with undisclosed balances are omitted. On a quota lookup failure, `quotaError` accompanies the live ACP connection details.
+
+## GitHub skill market
+
+All routes below use the same local authentication and response envelope. Discovery never assigns a skill or starts a model turn. Cached results have an observation time. `refresh=1` refreshes the public upstream view.
+
+| Request | Result |
+| --- | --- |
+| GET /api/market/sources?page=1 | Public GitHub repositories with the `agent-skills` topic ordered by upstream stars. Returns `{sources:[{repository,description,stars,source}],page,hasNext,observedAt,source}`. |
+| GET /api/market/search?q=... | Searches the public skills.sh catalogue via its official SDK. Returns `{skills:[{repository,name,installs,source}],observedAt,source}`. Install counts belong to skills.sh. |
+| GET /api/market/repository?repository=owner/repo | Resolves a live Git revision and returns `{repository,revision,skills:[{name,description,path,ambiguous}],source,observedAt}`. Also accepts an explicit full `revision`. |
+| GET /api/market/detail?repository=owner/repo&name=... | Returns the manifest's name, description, author, instructions, resource names, upstream source, license and licenseSource when available, pinned revision, ID and local state. Pass a received revision to preserve that exact view. |
+| POST /api/market/install | Send `{repository,name,revision}` from the detail view. The selected upstream directory is copied locally. Returns a versioned skill descriptor. Repeating an installation is idempotent. |
+| GET /api/market/installed | Installed descriptors containing `id,name,description,author,source,license,version,repository,state,installedAt`. |
+| POST /api/market/state | Set `{id,state:"enabled"\|"disabled"\|"removed"}`. Only enabled skills appear in `/api/state.skills` for new assignments. Existing sessions retain their immutable local copies. |
+| GET /api/market/report?id=... | Returns the employee, taskCount, completed, failed, acceptedPatches, tasksWithAcceptedPatches and owned tasks. A task enters the record on its first submitted turn. Patch counts come from recorded user adoption, and each task opens by session ID. |
+
+New sessions assign installed skills using the same `skillId` as the bundled methods. The selected manifest reaches the runner. Codex and API connections can read packaged UTF-8 references via `read_skill_resource` without mounting a user workspace. Claude Code and Antigravity receive the text references linked by the manifest within a 48 KiB reference budget. The prompt identifies linked references that exceed the available space.

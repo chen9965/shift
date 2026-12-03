@@ -34,6 +34,12 @@
 
 官方产品的字体、图标与原代码留在原安装位置或本机取证目录。Shift 以原创实现、已获许可的组件和第三方声明交付。
 
+## 浏览、安装和使用技能
+
+在 DeepSeek Harness 0.2.2-rc.5 的独立空配置中，从侧栏进入“插件”可以查看管理页、刷新和打开“添加插件”。添加对话框接受包名、GitHub 仓库或本地目录。在详情启用“自定义插件索引”并返回后，实机出现“已安装”和“发现”两个标签。首次打开“发现”显示“还没有插件索引”和“添加索引源”。维护说明还记录了有索引后如何查看版本、检查来源并确认安装。[DeepSeek Harness 同版插件市场设计记录](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/.agents/notes/implemented/feature/2026-10-02-plugin-market-discover.zh.md)
+
+在 Shift 中，用户可在编辑区直接开始工作，需要雇员工时再打开技能市场。搜索作者或技能，或者粘贴公开仓库地址，在详情查看方法、作者、源文件、版本和许可证，再决定是否安装。安装和派任务各自需要用户动作。已安装列表能停用、移除和查看工作记录。恢复历史会话时使用其原先绑定的版本。搜索结果展示上游给出的度量和来源，履历只列本机实际任务。
+
 ## 可随桌面包分发的 Google 字体与图标
 
 Google Fonts 公开发布了 Google Sans Flex。项目的 `assets/fonts/google-sans-flex-latin.woff2` 取自 Google Fonts CSS2 返回的拉丁子集，368,704 字节，SHA-256 为 `a498006025b8f4b9ef40bba8ffc21865d156aae516b10d67a75f3fa97823c22d`。请求的光学字号轴为 9–72，宽度轴为 92–100，字重轴为 100–900。官方 OFL 1.1 许可保存在 `licenses/google-sans-flex-OFL.txt`。中文字形由设备上的中文界面字体提供。[Google Fonts 发行文件](https://github.com/google/fonts/tree/fa826bb2a3e26df8c1bee99351fc0d039aeed7d2/ofl/googlesansflex)

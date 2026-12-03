@@ -13,7 +13,7 @@ import { legacySessions } from './legacy.js';
 import { activity, activityKinds } from './activity.js';
 import { inspectConnection } from './account.js';
 import { ModelCatalogs } from './models.js';
-import { skills } from './skills.js';
+import { SkillMarket } from './market.js';
 import { diff, isolate, apply, resolveReviewBase } from './git.js';
 import { Transcripts } from './transcript-library.js';
 import { viewState } from './view-state.js';
@@ -90,7 +90,8 @@ export async function startShift(options: ServiceOptions) {
   }
   const connections = new Connections(store, options.secrets),
     catalogs = new ModelCatalogs(connections, dir),
-    engine = new Engine(store, connections),
+    market = new SkillMarket(store),
+    engine = new Engine(store, connections, market),
     transcripts = new Transcripts(store);
   const workspaceGrants = new Set<string>(),
     busy = new Set<string>(),
@@ -184,7 +185,20 @@ export async function startShift(options: ServiceOptions) {
       const resource = route.split('/').slice(2);
       let data: unknown;
       if (route === '/api/state' && !post)
-        data = { sessions: store.list().map(publicSession), connections: connections.list(), skills };
+        data = { sessions: store.list().map(publicSession), connections: connections.list(), skills: market.available() };
+      else if (resource[0] === 'market' && resource.length === 2) {
+        const params = u.searchParams, refresh = params.get('refresh') === '1';
+        const repo = params.get('repository') || '', name = params.get('name') || '', revision = params.get('revision');
+        if (!post && resource[1] === 'sources') data = await market.sources(Number(params.get('page') || '1'), refresh);
+        else if (!post && resource[1] === 'search') data = await market.search(params.get('q') || '', refresh);
+        else if (!post && resource[1] === 'repository') data = await market.repository(repo, refresh, revision);
+        else if (!post && resource[1] === 'detail') data = await market.detail(repo, name, revision);
+        else if (!post && resource[1] === 'installed') data = market.installed();
+        else if (!post && resource[1] === 'report') data = market.report(params.get('id') || '');
+        else if (post && resource[1] === 'install') data = await market.install(input);
+        else if (post && resource[1] === 'state') data = market.setState(input);
+        else fail(404, 'route', '找不到技能市场接口。');
+      }
       else if (resource.length === 2 && resource[0] === 'view-state' && resource[1])
         data = viewState(store, resource[1], post ? input : undefined);
       else if (route === '/api/activity' && !post) data = activity(store, connections);
@@ -216,7 +230,7 @@ export async function startShift(options: ServiceOptions) {
         const a = createSession.parse(input),
           id = randomUUID();
         const profile = connections.get(a.connectionId);
-        if (a.skillId && !skills.some((s) => s.id === a.skillId))
+        if (a.skillId && !market.available().some((s) => s.id === a.skillId))
           fail(400, 'invalid_skill', '未知专家技能。');
         const p = a.workspacePath ? await workspace(a.workspacePath) : null;
         if (a.mode === 'isolated' && !p) fail(409, 'git_required', '隔离模式需要选择 Git 工作区。');
@@ -436,7 +450,7 @@ export async function startShift(options: ServiceOptions) {
       ws.close();
       const closed = new Promise<void>((resolve) => server.close(() => resolve()));
       server.closeIdleConnections();
-      await Promise.all([engine.close(), catalogs.close()]);
+      await Promise.all([engine.close(), catalogs.close(), market.close()]);
       await transcripts.close();
       await closed;
       store.close();

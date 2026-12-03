@@ -7,6 +7,10 @@ import { fail, planItems, reason, type Data, type StoredSession } from './protoc
 
 const shortPath = z.string().min(1).max(2048);
 const specs = {
+  read_skill_resource: {
+    description: 'Read a bundled UTF-8 reference from the skill assigned to this session. Use its relative resource path.',
+    schema: z.object({path: shortPath}),
+  },
   list_files: {
     description: 'List a directory relative to the selected workspace.',
     schema: z.object({ path: z.string().default('.') }),
@@ -57,12 +61,13 @@ export interface Context {
   turnId: string;
   signal: AbortSignal;
   pendingTools: Set<Promise<string>>;
+  readSkillResource?: (path: string) => Promise<string>;
   emit(kind: string, data: Data): void;
   approve(name: string, detail: string): Promise<boolean>;
 }
 export function toolsFor(ctx: Context) {
   return toolSpecs.filter(
-    (t) =>
+    (t) => t.function.name === 'read_skill_resource' ? !!ctx.readSkillResource :
       t.function.name === 'set_plan' ||
       (ctx.session.executionPath &&
         (ctx.session.mode !== 'plan' || !['run_command', 'write_file'].includes(t.function.name))),
@@ -244,7 +249,11 @@ export async function runTool(
   try {
     let result: unknown;
     const root = ctx.session.executionPath;
-    if (name === 'set_plan') {
+    if (name === 'read_skill_resource') {
+      if (!ctx.readSkillResource) throw new Error('此会话未绑定技能资源。');
+      const {path} = specs.read_skill_resource.schema.parse(input);
+      result = { path, text: await ctx.readSkillResource(path) };
+    } else if (name === 'set_plan') {
       const { items } = specs.set_plan.schema.parse(input);
       ctx.emit('plan.updated', { items });
       result = { updated: items.length };

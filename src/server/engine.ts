@@ -5,7 +5,7 @@ import { Store } from './store.js';
 import { Connections } from './connections.js';
 import { apiTurn } from './api-model.js';
 import { runnerTurn } from './runners.js';
-import { skillPrompt } from './skills.js';
+import type { SkillMarket } from './market.js';
 import { fail, reason, type ModelSelection } from './protocol.js';
 import type { Context } from './tools.js';
 interface Pending {
@@ -34,6 +34,7 @@ export class Engine {
   constructor(
     readonly store: Store,
     readonly connections: Connections,
+    readonly market: SkillMarket,
   ) {}
   async send(
     id: string,
@@ -141,7 +142,10 @@ export class Engine {
       const configured = this.connections.get(session.connectionId);
       const p = { ...configured, model: session.model ?? configured.model };
       const events = this.store.events(id);
-      const skill = skillPrompt(session.skillId);
+      const assigned = await this.market.execution(session.skillId, !!p.baseUrl || p.kind === 'codex');
+      ctx.readSkillResource = assigned.read;
+      const skill = assigned.instructions;
+      signal.throwIfAborted();
       if (p.baseUrl) await apiTurn(ctx, p, this.connections.key(p), events, skill);
       else await runnerTurn(ctx, p, events, skill, this.store.dir);
       signal.throwIfAborted();
