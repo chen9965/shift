@@ -6,7 +6,7 @@ import { candidate, judge } from './judge.mjs';
 import { completion } from './gateway.mjs';
 
 const phases = ['plan', 'implement', 'review'];
-const limits = { plan: 900, implement: 2200, review: 2000 };
+const originalLimits = { plan: 900, implement: 2200, review: 2000 };
 const instructions = {
   plan: 'Give a concise implementation and edge-case plan. Do not deliver the final function.',
   implement:
@@ -38,12 +38,23 @@ async function exists(file) {
 }
 async function sourceHash() {
   const files = ['cases.mjs', 'judge.mjs', 'gateway.mjs', 'study.mjs', 'package-lock.json'];
-  return hash(
-    Buffer.concat(await Promise.all(files.map((f) => readFile(new URL(f, import.meta.url))))),
+  const sources = await Promise.all(
+    files.map((f) => readFile(new URL(f, import.meta.url), 'utf8')),
   );
+  return hash(sources.map((s) => s.replace(/\r\n/g, '\n')).join('\0'));
 }
 
-async function freeze(folder, arms) {
+async function freeze(folder, design) {
+  const arms = design.arms ?? design;
+  const limits = design.limits ?? originalLimits;
+  const timeoutSecondsPerCall = design.timeoutSecondsPerCall ?? 120;
+  if (
+    !phases.every((p) => Number.isSafeInteger(limits[p]) && limits[p] > 0) ||
+    !Number.isSafeInteger(timeoutSecondsPerCall) ||
+    timeoutSecondsPerCall <= 0 ||
+    timeoutSecondsPerCall * 1000 > 2147483647
+  )
+    throw Error('The shared per-phase token limits and request timeout must be positive integers.');
   if (
     Object.keys(arms).sort().join(',') !== 'bare,single,team' ||
     ![arms.team, arms.single].every((a) => Array.isArray(a) && a.length === 3) ||
@@ -77,7 +88,7 @@ async function freeze(folder, arms) {
     codeHash: await sourceHash(),
     arms,
     limits,
-    timeoutSecondsPerCall: 120,
+    timeoutSecondsPerCall,
     primary: 'fully accepted tasks',
     secondary: 'fraction of frozen behavior checks passed per task',
     cost: 'sum actual reported USD across all attempts and phases divided by accepted tasks; unknown if any receipt lacks documented USD',
@@ -131,8 +142,14 @@ async function runEntry(folder, entry, protocol, base, key) {
       model,
       phase: stage,
     });
-    const output = await completion(base, key, model, prompt, limits[stage], (text) =>
-      appendFile(path.join(dir, stage + '.partial.txt'), text),
+    const output = await completion(
+      base,
+      key,
+      model,
+      prompt,
+      protocol.limits[stage],
+      protocol.timeoutSecondsPerCall,
+      (text) => appendFile(path.join(dir, stage + '.partial.txt'), text),
     );
     const temporary = receipt + '.new';
     await writeFile(temporary, json(output), { flag: 'wx' });

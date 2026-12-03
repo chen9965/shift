@@ -1,5 +1,5 @@
 // Only the research operator supplies endpoint and credentials. The experiment never reads desktop profiles.
-export async function completion(base, key, model, prompt, limit, onText) {
+export async function completion(base, key, model, prompt, limit, timeoutSeconds, onText) {
   const started = performance.now();
   const record = {
     requestedModel: model,
@@ -48,7 +48,7 @@ export async function completion(base, key, model, prompt, limit, onText) {
       method: 'POST',
       headers,
       redirect: 'error',
-      signal: AbortSignal.timeout(120000),
+      signal: AbortSignal.timeout(timeoutSeconds * 1000),
       body: JSON.stringify({
         model,
         messages: [{ role: 'user', content: prompt }],

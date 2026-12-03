@@ -18,4 +18,6 @@ The model file contains arrays named `team`, `single` and `bare`. The first two 
 
 Freeze the protocol before making any inference. Study code, tasks and holdout inputs are hashed. Each request writes a started marker, streamed text and a final receipt. A resume reuses completed receipts and identifies an ambiguous in-flight call for inspection. The scorer passes only each anonymous candidate and its inputs to a new WebAssembly QuickJS context per test. Candidate code has no file or network bindings.
 
+To study token budgets, provide the model arrays under `arms`, the three shared per-phase output-token ceilings under `limits`, and a shared `timeoutSecondsPerCall` in the design file. Each run freezes those values. Repeating a task at another budget is a sensitivity check on the same sample.
+
 Charges are recorded only when the provider explicitly reports USD. Costs of all calls, including planning, reviewing and failed calls, enter the denominator-based comparison. A missing charge or zero accepted tasks leaves cost per accepted delivery unknown. The scope of provider-reported charges should be checked against the project invoice before publishing a monetary claim.
