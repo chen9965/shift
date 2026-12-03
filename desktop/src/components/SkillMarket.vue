@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ChevronLeft, FolderOpen, Search, X } from '@lucide/vue';
 import { nextTick, onMounted, ref, shallowRef } from 'vue';
 import {
   marketApi,
@@ -222,7 +223,7 @@ onMounted(() => {
         class="market-icon"
         @click="back"
       >
-        ‹
+        <ChevronLeft :size="19" aria-hidden="true" />
       </button>
       <h2 id="market-title">
         {{
@@ -241,7 +242,7 @@ onMounted(() => {
         class="market-icon close"
         @click="emit('close')"
       >
-        <span class="shift-symbol" aria-hidden="true">close</span>
+        <X :size="18" aria-hidden="true" />
       </button>
     </header>
     <nav v-if="page.kind === 'home'" aria-label="市场视图" class="market-tabs">
@@ -272,7 +273,7 @@ onMounted(() => {
       </template>
       <template v-if="page.kind === 'home' && tab === 'discover'">
         <form class="market-search" @submit.prevent="search">
-          <span class="shift-symbol" aria-hidden="true">search</span>
+          <Search :size="18" aria-hidden="true" />
           <input
             v-model="query"
             aria-label="搜索技能、作者或 GitHub 仓库"
@@ -283,7 +284,7 @@ onMounted(() => {
         </form>
         <div class="market-tools">
           <button class="market-link" @click="pick">
-            <span class="shift-symbol" aria-hidden="true">folder_open</span>本地目录
+            <FolderOpen :size="18" aria-hidden="true" />本地目录
           </button>
           <button
             v-if="searchTerm"

@@ -204,6 +204,9 @@ export class Engine {
   active(id: string) {
     return this.live.has(id) || this.redirects.has(id);
   }
+  settled(id: string) {
+    return this.live.get(id)?.done ?? Promise.resolve();
+  }
   async close() {
     this.closing = true;
     const all = [...this.live.entries()];

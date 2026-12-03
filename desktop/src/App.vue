@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { ArrowUp, Check, ChevronDown, Circle, CircleDot, FileDiff, FileInput, Folder, FolderOpen, ListChecks, MessageSquare, Moon, Network, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Plug, Plus, Square, Store, Sun, X } from '@lucide/vue';
+import ProviderGlyph from '@/components/ProviderGlyph.vue';
+import shiftMark from '../build/icon.svg';
 import {
   computed,
   nextTick,
@@ -10,6 +13,8 @@ import {
 } from 'vue';
 import InlineMarkdown from '@/components/InlineMarkdown.vue';
 import ModelPickerMenu from '@/components/ModelPickerMenu.vue';
+import TeamWorkbench from '@/components/TeamWorkbench.vue';
+import '@/styles/team.css';
 import SkillMarket from '@/components/SkillMarket.vue';
 import ConnectionQuota from '@/components/ConnectionQuota.vue';
 import { ensureBootstrapped, requestApi, ShiftApiError, shiftApi } from '@/services/api';
@@ -103,6 +108,8 @@ type PopupMenuKind = 'connection' | 'mode' | 'skill' | null;
 const theme = ref<'light' | 'dark'>('dark');
 const sidebarCollapsed = ref(false);
 const stageMode = ref<MainStageMode>('conversation');
+const teamPane = ref<'tasks'|'graph'>('tasks');
+const teamChanged = ref(0);
 
 const initialLoading = ref(true);
 const loadError = ref<string | null>(null);
@@ -216,7 +223,8 @@ const unreadBelow = ref(false);
 
 // Stream & Reducer Internals
 let activeStream: SessionEventStream | null = null;
-let activityPollTimer: ReturnType<typeof setInterval> | null = null;
+let overviewStream: SessionEventStream | null = null;
+let overviewTimer: ReturnType<typeof setTimeout> | null = null;
 let seenSeqs = new Set<number>();
 let highestSeq = 0;
 let openDeltaEntryKey: string | null = null;
@@ -1296,7 +1304,7 @@ async function fetchActivity(): Promise<void> {
   try {
     await ensureBootstrapped();
     const snap = await shiftApi.getActivity();
-    if (snap && Array.isArray(snap.nodes)) {
+    if (snap && Array.isArray(snap.nodes) && snap.revision >= activity.value.revision) {
       activity.value = {
         revision: Number(snap.revision ?? 0),
         nodes: snap.nodes,
@@ -1590,6 +1598,7 @@ function clearDraftWorkspace(): void {
 }
 
 async function submitMessage(isRetry = false, forceInterrupt = false): Promise<void> {
+  if (stageMode.value === 'team') return;
   if (isSending.value || (isContinuingSession.value && isExternalSession.value)) {
     return;
   }
@@ -1671,17 +1680,16 @@ async function submitMessage(isRetry = false, forceInterrupt = false): Promise<v
 
     // Clear draft only after server accepted the message, and clear persisted draft keys
     isHydratingDraft = true;
-    if (!isRetry) {
-      draftText.value = '';
-    } else if (draftText.value.trim() === submission.text) {
+    const ownsDraft = currentDraftKey === originDraftKey || currentDraftKey === `draft:${targetSession.id}`;
+    if (ownsDraft && draftText.value.trim() === submission.text) {
       draftText.value = '';
     }
     isHydratingDraft = false;
 
-    if (originDraftKey) {
+    if (originDraftKey && ownsDraft && currentDraftKey !== originDraftKey) {
       viewStateSync.scheduleWrite(originDraftKey, null, 0);
     }
-    if (currentDraftKey && currentDraftKey !== originDraftKey) {
+    if (currentDraftKey && ownsDraft) {
       viewStateSync.scheduleWrite(
         currentDraftKey,
         draftText.value.length > 0 ? draftText.value : null,
@@ -1694,19 +1702,10 @@ async function submitMessage(isRetry = false, forceInterrupt = false): Promise<v
     updateSessionStatusLocal(targetSession.id, 'running', Date.now());
     stickToBottom.value = true;
 
-    if (stageMode.value === 'team') {
-      await fetchActivity();
-      const spawned = effectiveActivityNodes.value.find((n) => n.sessionId === targetSession!.id);
-      selectedActorNodeId.value = spawned ? spawned.id : null;
-      if (spawned) {
-        void loadActorPeek(targetSession.id);
-      }
-    } else {
-      void nextTick(() => {
-        resizeComposerTextarea();
-        scrollToBottom(true, false);
-      });
-    }
+    void nextTick(() => {
+      resizeComposerTextarea();
+      scrollToBottom(true, false);
+    });
   } catch (err) {
     // Preserve user input on send failure; if session was already created, migrate draft to it
     const preservedText = draftText.value || submission.text;
@@ -2148,6 +2147,7 @@ function handleGlobalKeydown(e: KeyboardEvent): void {
 
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key === '/') {
+    if (stageMode.value === 'team') return;
     if (!(isContinuingSession.value && isExternalSession.value)) {
       e.preventDefault();
       if (activePopup.value === 'connection') {
@@ -2257,20 +2257,26 @@ onMounted(() => {
 
   void initializeWorkbench();
 
-  activityPollTimer = setInterval(() => {
-    if (stageMode.value === 'team' || runningAgentCount.value > 0) {
-      void fetchActivity();
-    }
-  }, 2600);
+  overviewStream = new SessionEventStream({
+    scope:'activity', getLastSeq:()=>activity.value.revision,
+    onEvents:(events)=>{
+      const teamEvent=events.some(e=>['team.changed','activity.snapshot'].includes(e.kind));
+      if(teamEvent) teamChanged.value++;
+      if(overviewTimer) return;
+      overviewTimer=setTimeout(()=>{
+        overviewTimer=null;
+        if(stageMode.value==='team') void refreshStateAndActivityQuietly();
+        else if(runningAgentCount.value || teamEvent) void fetchActivity();
+      },120);
+    },
+  });
 });
 
 onBeforeUnmount(() => {
   flushAllPersistedStateNow();
   disconnectActiveStream();
-  if (activityPollTimer) {
-    clearInterval(activityPollTimer);
-    activityPollTimer = null;
-  }
+  overviewStream?.dispose();
+  if (overviewTimer) clearTimeout(overviewTimer);
   if (unsubscribeActivateSession) {
     unsubscribeActivateSession();
     unsubscribeActivateSession = null;
@@ -2293,23 +2299,7 @@ onBeforeUnmount(() => {
     >
       <div class="sidebar-top drag-region">
         <div class="brand-lockup no-drag">
-          <svg
-            class="brand-mark"
-            width="18"
-            height="18"
-            viewBox="0 0 20 20"
-            fill="none"
-            aria-hidden="true"
-          >
-            <rect x="2" y="2" width="16" height="16" rx="4.5" stroke="currentColor" stroke-width="1.6" />
-            <path
-              d="M7 7.2H13M7 7.2L6.2 10H13.8L13 12.8H7"
-              stroke="currentColor"
-              stroke-width="1.6"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
+          <img class="brand-mark" :src="shiftMark" width="26" height="26" alt="" />
           <span class="brand-name">Shift</span>
         </div>
 
@@ -2321,7 +2311,7 @@ onBeforeUnmount(() => {
           :aria-expanded="!sidebarCollapsed"
           @click="sidebarCollapsed = true"
         >
-          <span class="shift-symbol" aria-hidden="true">left_panel_close</span>
+          <PanelLeftClose :size="18" aria-hidden="true" />
         </button>
       </div>
 
@@ -2335,7 +2325,7 @@ onBeforeUnmount(() => {
           :class="{ 'seg-btn--active': stageMode === 'conversation' }"
           @click="stageMode = 'conversation'"
         >
-          <span class="shift-symbol" aria-hidden="true">chat_bubble</span>
+          <MessageSquare :size="18" aria-hidden="true" />
           <span>对话</span>
         </button>
         <button
@@ -2346,7 +2336,7 @@ onBeforeUnmount(() => {
           :class="{ 'seg-btn--active': stageMode === 'team' }"
           @click="stageMode = 'team'"
         >
-          <span class="shift-symbol" aria-hidden="true">account_tree</span>
+          <Network :size="18" aria-hidden="true" />
           <span>并行工作</span>
           <span v-if="runningAgentCount > 0" class="seg-live-count">{{ runningAgentCount }}</span>
         </button>
@@ -2359,9 +2349,7 @@ onBeforeUnmount(() => {
           :class="{ 'new-session-btn--current': activeSessionId === null && stageMode === 'conversation' }"
           @click="startNewDraft()"
         >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M8 3.2V12.8M3.2 8H12.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-          </svg>
+          <Plus :size="18" aria-hidden="true" />
           <span>新建任务</span>
           <kbd class="kbd-hint">Ctrl+N</kbd>
         </button>
@@ -2415,7 +2403,7 @@ onBeforeUnmount(() => {
       <!-- Sidebar Footer Actions -->
       <div class="sidebar-footer">
         <button type="button" class="footer-action interactive" title="技能市场" aria-label="技能市场" @click="openMarket">
-          <span class="shift-symbol" aria-hidden="true">account_tree</span><span>技能市场</span>
+          <Store :size="18" aria-hidden="true" /><span>技能市场</span>
         </button>
         <button
           type="button"
@@ -2423,7 +2411,7 @@ onBeforeUnmount(() => {
           title="模型与连接"
           @click="showConnectionsModal = true"
         >
-          <span class="shift-symbol" aria-hidden="true">power</span>
+          <Plug :size="18" aria-hidden="true" />
           <span>连接</span>
         </button>
 
@@ -2433,7 +2421,7 @@ onBeforeUnmount(() => {
           title="导入本地 Codex / Claude JSONL 会话记录"
           @click="handleImportTranscript"
         >
-          <span class="shift-symbol" aria-hidden="true">upload_file</span>
+          <FileInput :size="18" aria-hidden="true" />
           <span>导入</span>
         </button>
 
@@ -2444,23 +2432,8 @@ onBeforeUnmount(() => {
           :aria-label="theme === 'dark' ? '切换为浅色外观' : '切换为深色外观'"
           @click="toggleTheme"
         >
-          <svg v-if="theme === 'dark'" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <circle cx="8" cy="8" r="3.1" stroke="currentColor" stroke-width="1.35" />
-            <path
-              d="M8 1.8V3.1M8 12.9V14.2M1.8 8H3.1M12.9 8H14.2M3.6 3.6L4.5 4.5M11.5 11.5L12.4 12.4M12.4 3.6L11.5 4.5M4.5 11.5L3.6 12.4"
-              stroke="currentColor"
-              stroke-width="1.35"
-              stroke-linecap="round"
-            />
-          </svg>
-          <svg v-else width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path
-              d="M12.8 9.8C11.9 10.2 10.9 10.4 9.8 10.2C7.4 9.8 5.8 7.6 6.1 5.2C6.2 4.2 6.7 3.3 7.4 2.7C4.8 3 2.9 5.3 3.1 8C3.3 10.7 5.6 12.8 8.3 12.8C10.3 12.8 12 11.6 12.8 9.8Z"
-              stroke="currentColor"
-              stroke-width="1.35"
-              stroke-linejoin="round"
-            />
-          </svg>
+          <Sun v-if="theme === 'dark'" :size="18" aria-hidden="true" />
+          <Moon v-else :size="18" aria-hidden="true" />
         </button>
       </div>
     </aside>
@@ -2482,7 +2455,7 @@ onBeforeUnmount(() => {
             :aria-expanded="!sidebarCollapsed"
             @click="sidebarCollapsed = false"
           >
-            <span class="shift-symbol" aria-hidden="true">left_panel_open</span>
+            <PanelLeftOpen :size="18" aria-hidden="true" />
           </button>
 
           <button
@@ -2497,7 +2470,7 @@ onBeforeUnmount(() => {
           <template v-if="stageMode === 'team'">
             <h1 class="topbar-title">并行工作</h1>
             <span
-              v-if="effectiveActivityNodes.length > 0"
+              v-if="teamPane==='graph' && effectiveActivityNodes.length > 0"
               class="status-pill"
               :data-tone="runningAgentCount > 0 ? 'run' : 'neutral'"
             >
@@ -2576,14 +2549,7 @@ onBeforeUnmount(() => {
                 :title="`在资源管理器中查看: ${effectiveWorkspacePath}`"
                 @click="revealWorkspaceInExplorer(effectiveWorkspacePath)"
               >
-                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                  <path
-                    d="M2.2 4.5C2.2 3.95 2.65 3.5 3.2 3.5H6.3L7.6 5H12.8C13.35 5 13.8 5.45 13.8 6V11.8C13.8 12.35 13.35 12.8 12.8 12.8H3.2C2.65 12.8 2.2 12.35 2.2 11.8V4.5Z"
-                    stroke="currentColor"
-                    stroke-width="1.3"
-                    stroke-linejoin="round"
-                  />
-                </svg>
+                <FolderOpen :size="17" aria-hidden="true" />
                 <span>{{ getPathBasename(effectiveWorkspacePath) }}</span>
               </button>
               <button
@@ -2603,7 +2569,7 @@ onBeforeUnmount(() => {
               title="选择目录"
               @click="handlePickOrAttachWorkspace"
             >
-              <span class="shift-symbol" aria-hidden="true">folder_open</span>
+              <FolderOpen :size="18" aria-hidden="true" />
               <span>选择目录</span>
             </button>
 
@@ -2615,14 +2581,7 @@ onBeforeUnmount(() => {
               :class="{ 'topbar-toggle--active': inspectorOpen && inspectorTab === 'plan' }"
               @click="openInspector('plan')"
             >
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path
-                  d="M3 4.5H13M3 8H13M3 11.5H9.5"
-                  stroke="currentColor"
-                  stroke-width="1.35"
-                  stroke-linecap="round"
-                />
-              </svg>
+              <ListChecks :size="18" aria-hidden="true" />
               <span>
                 进度{{ planSummary ? ` ${planSummary.completed}/${planSummary.total}` : '' }}
               </span>
@@ -2636,29 +2595,15 @@ onBeforeUnmount(() => {
               :class="{ 'topbar-toggle--active': inspectorOpen && inspectorTab === 'diff' }"
               @click="openInspector('diff')"
             >
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path
-                  d="M5 3.5V12.5M5 5.5H9.5C10.6 5.5 11.5 6.4 11.5 7.5V12.5"
-                  stroke="currentColor"
-                  stroke-width="1.35"
-                  stroke-linecap="round"
-                />
-                <circle cx="5" cy="3.5" r="1.4" stroke="currentColor" stroke-width="1.3" />
-                <circle cx="11.5" cy="12.5" r="1.4" stroke="currentColor" stroke-width="1.3" />
-              </svg>
+              <FileDiff :size="18" aria-hidden="true" />
               <span>变更</span>
             </button>
           </template>
 
-          <button
-            v-if="stageMode === 'team'"
-            type="button"
-            class="btn btn-ghost interactive"
-            title="立即刷新拓扑快照"
-            @click="fetchActivity"
-          >
-            刷新
-          </button>
+          <div v-if="stageMode==='team'" class="team-view-switch" aria-label="并行视图">
+            <button :aria-pressed="teamPane==='tasks'" @click="teamPane='tasks'">团队任务</button>
+            <button :aria-pressed="teamPane==='graph'" @click="teamPane='graph';fetchActivity()">活动图</button>
+          </div>
 
           <!-- Clearance spacer for Windows native caption controls -->
           <div class="win-controls-spacer" aria-hidden="true"></div>
@@ -2682,8 +2627,13 @@ onBeforeUnmount(() => {
           <!-- ============================================================ -->
           <!-- 1. SPATIAL LIVE TEAM / PARALLEL ACTIVITY CANVAS              -->
           <!-- ============================================================ -->
+          <KeepAlive>
+            <TeamWorkbench v-if="stageMode==='team'" v-show="teamPane==='tasks'" :active="teamPane==='tasks' && stageMode==='team'"
+              :changed="teamChanged" :connections="connections" :skills="skills" :catalogs="catalogs"
+              @catalog="loadCatalog" @settings="showConnectionsModal=true" @session="selectSession" />
+          </KeepAlive>
           <section
-            v-if="stageMode === 'team'"
+            v-if="stageMode === 'team' && teamPane==='graph'"
             class="team-stage"
             :class="{ 'team-stage--empty': effectiveActivityNodes.length === 0 }"
             aria-label="并行工作"
@@ -2714,24 +2664,8 @@ onBeforeUnmount(() => {
                 }"
               >
                 <div class="zone-header">
-                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path
-                      v-if="zone.key !== '__unattached__'"
-                      d="M2.2 4.5C2.2 3.95 2.65 3.5 3.2 3.5H6.3L7.6 5H12.8C13.35 5 13.8 5.45 13.8 6V11.8C13.8 12.35 13.35 12.8 12.8 12.8H3.2C2.65 12.8 2.2 12.35 2.2 11.8V4.5Z"
-                      stroke="currentColor"
-                      stroke-width="1.35"
-                    />
-                    <rect
-                      v-else
-                      x="2.5"
-                      y="3"
-                      width="11"
-                      height="10"
-                      rx="2.5"
-                      stroke="currentColor"
-                      stroke-width="1.35"
-                    />
-                  </svg>
+                  <Folder v-if="zone.key !== '__unattached__'" :size="17" aria-hidden="true" />
+                  <PanelsTopLeft v-else :size="17" aria-hidden="true" />
                   <span class="zone-title">{{ zone.label }}</span>
                   <span class="zone-path mono">{{ zone.sublabel }}</span>
                   <span class="zone-count tabular">{{ zone.totalCount }} 席</span>
@@ -2824,46 +2758,8 @@ onBeforeUnmount(() => {
 
                 <div class="actor-top">
                   <span class="actor-glyph" :data-provider="item.node.provider" aria-hidden="true">
-                    <!-- Codex: Terminal prompt mark -->
-                    <svg
-                      v-if="item.node.provider === 'codex'"
-                      width="15"
-                      height="15"
-                      viewBox="0 0 16 16"
-                      fill="none"
-                    >
-                      <rect x="2" y="2.5" width="12" height="11" rx="2.5" stroke="currentColor" stroke-width="1.35" />
-                      <path d="M5 6L7.4 8L5 10M8.6 10H11" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
-                    </svg>
-                    <!-- Claude: Geometric spark diamond -->
-                    <svg
-                      v-else-if="item.node.provider === 'claude'"
-                      width="15"
-                      height="15"
-                      viewBox="0 0 16 16"
-                      fill="none"
-                    >
-                      <path d="M8 2.2L9.7 6.3L13.8 8L9.7 9.7L8 13.8L6.3 9.7L2.2 8L6.3 6.3L8 2.2Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
-                    </svg>
-                    <!-- Antigravity: Orbital horizon ring -->
-                    <svg
-                      v-else-if="item.node.provider === 'antigravity'"
-                      width="15"
-                      height="15"
-                      viewBox="0 0 16 16"
-                      fill="none"
-                    >
-                      <circle cx="8" cy="8" r="4.5" stroke="currentColor" stroke-width="1.35" />
-                      <path d="M2 8.5C4.2 6.6 11.8 6.6 14 8.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
-                    </svg>
-                    <!-- Default / API / External -->
-                    <svg v-else width="15" height="15" viewBox="0 0 16 16" fill="none">
-                      <circle cx="5" cy="8" r="2" stroke="currentColor" stroke-width="1.35" />
-                      <circle cx="11.5" cy="5" r="1.8" stroke="currentColor" stroke-width="1.35" />
-                      <circle cx="11.5" cy="11" r="1.8" stroke="currentColor" stroke-width="1.35" />
-                      <path d="M6.8 7.2L9.8 5.8M6.8 8.8L9.8 10.2" stroke="currentColor" stroke-width="1.3" />
-                    </svg>
-                  </span>
+                    <ProviderGlyph :kind="item.node.providerKind || item.node.provider" :size="17" />
+                    </span>
                   <span class="actor-provider">
                     {{ getConnectionKindLabel(item.node.provider) }}
                   </span>
@@ -2955,14 +2851,7 @@ onBeforeUnmount(() => {
                 aria-label="关闭任务预览"
                 @click="selectedActorNodeId = null"
               >
-                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                  <path
-                    d="M4 4L12 12M12 4L4 12"
-                    stroke="currentColor"
-                    stroke-width="1.4"
-                    stroke-linecap="round"
-                  />
-                </svg>
+                <X :size="18" aria-hidden="true" />
               </button>
             </div>
 
@@ -3063,31 +2952,7 @@ onBeforeUnmount(() => {
           <!-- ============================================================ -->
           <div v-else-if="isCenteredComposer" class="empty-hero">
             <div class="empty-hero-brand">
-              <svg
-                class="empty-hero-mark"
-                width="26"
-                height="26"
-                viewBox="0 0 20 20"
-                fill="none"
-                aria-hidden="true"
-              >
-                <rect
-                  x="2"
-                  y="2"
-                  width="16"
-                  height="16"
-                  rx="4.5"
-                  stroke="currentColor"
-                  stroke-width="1.6"
-                />
-                <path
-                  d="M7 7.2H13M7 7.2L6.2 10H13.8L13 12.8H7"
-                  stroke="currentColor"
-                  stroke-width="1.6"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
+              <img class="empty-hero-mark" :src="shiftMark" width="38" height="38" alt="" />
               <span class="empty-hero-name">Shift</span>
             </div>
           </div>
@@ -3096,7 +2961,7 @@ onBeforeUnmount(() => {
           <!-- 2B. CONVERSATION TRANSCRIPT STAGE                            -->
           <!-- ============================================================ -->
           <section
-            v-else
+            v-else-if="stageMode==='conversation'"
             class="conversation-stage"
             aria-label="对话与任务执行流"
           >
@@ -3269,23 +3134,7 @@ onBeforeUnmount(() => {
                                 : '失败'
                           }}
                         </span>
-                        <svg
-                          class="tool-chevron"
-                          :class="{ 'tool-chevron--open': expandedTools[entry.key] }"
-                          width="14"
-                          height="14"
-                          viewBox="0 0 16 16"
-                          fill="none"
-                          aria-hidden="true"
-                        >
-                          <path
-                            d="M5 6.5L8 9.5L11 6.5"
-                            stroke="currentColor"
-                            stroke-width="1.35"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                          />
-                        </svg>
+                        <ChevronDown class="tool-chevron" :class="{ 'tool-chevron--open': expandedTools[entry.key] }" :size="16" aria-hidden="true" />
                       </button>
 
                       <button
@@ -3393,7 +3242,7 @@ onBeforeUnmount(() => {
         </section>
 
         <!-- ── Persistent Composer Stack (Centered on New Session, Bottom-Docked After) ── -->
-        <footer key="persistent-composer-dock" class="composer-dock" aria-label="输入区">
+        <footer v-if="stageMode==='conversation'" key="persistent-composer-dock" class="composer-dock" aria-label="输入区">
           <div class="composer-frame">
             <!-- Top Context Row above Composer (Workspace & Mode, matching DeepSeek Harness) -->
             <div
@@ -3407,7 +3256,7 @@ onBeforeUnmount(() => {
                   :title="effectiveWorkspacePath || '选择目录'"
                   @click="handlePickOrAttachWorkspace"
                 >
-                  <span class="shift-symbol" aria-hidden="true">folder_open</span>
+                  <FolderOpen :size="18" aria-hidden="true" />
                   <span>
                     {{
                       effectiveWorkspacePath
@@ -3424,7 +3273,7 @@ onBeforeUnmount(() => {
                   aria-label="移除目录"
                   @click="clearDraftWorkspace"
                 >
-                  ×
+                  <X :size="14" aria-hidden="true" />
                 </button>
               </div>
 
@@ -3442,21 +3291,7 @@ onBeforeUnmount(() => {
                   "
                 >
                   <span>{{ getModeMeta(effectiveMode).label }}</span>
-                  <svg
-                    v-if="!(activeSession && stageMode === 'conversation')"
-                    width="12"
-                    height="12"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    aria-hidden="true"
-                  >
-                    <path
-                      d="M4.5 6.5L8 10L11.5 6.5"
-                      stroke="currentColor"
-                      stroke-width="1.4"
-                      stroke-linecap="round"
-                    />
-                  </svg>
+                  <ChevronDown v-if="!(activeSession && stageMode === 'conversation')" :size="15" aria-hidden="true" />
                 </button>
 
                 <Transition name="anchored-popup">
@@ -3657,7 +3492,7 @@ onBeforeUnmount(() => {
                       :aria-expanded="activePopup === 'connection'" :title="effectiveConnection ? effectiveConnection.label + ' · ' + (selectedModel?.model || '选择模型') : '选择模型 (Ctrl+/)'"
                       @click="activePopup === 'connection' ? closeModelPicker(true) : openModelPicker()">
                       <span>{{ selectedModelLabel }}</span>
-                      <span class="shift-symbol" aria-hidden="true">expand_more</span>
+                      <ChevronDown :size="15" aria-hidden="true" />
                     </button>
                     <ModelPickerMenu :open="activePopup === 'connection'" :anchor-el="connectionTriggerRef"
                       :connections="connections" :initial-browse-id="initialBrowseId"
@@ -3674,9 +3509,7 @@ onBeforeUnmount(() => {
                       aria-label="停止"
                       @click="handleCancelSession"
                     >
-                      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                        <rect x="2" y="2" width="8" height="8" rx="1.5" fill="currentColor" />
-                      </svg>
+                      <Square fill="currentColor" :size="13" aria-hidden="true" />
                       <span>{{ isCancelling ? '停止中' : '停止' }}</span>
                     </button>
 
@@ -3699,7 +3532,7 @@ onBeforeUnmount(() => {
                     aria-label="发送"
                     @click="submitMessage(false, false)"
                   >
-                    <span class="shift-symbol" aria-hidden="true">arrow_upward</span>
+                    <ArrowUp :size="22" aria-hidden="true" />
                   </button>
                 </div>
               </div>
@@ -3749,14 +3582,7 @@ onBeforeUnmount(() => {
               aria-label="关闭检查器"
               @click="inspectorOpen = false"
             >
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path
-                  d="M4 4L12 12M12 4L4 12"
-                  stroke="currentColor"
-                  stroke-width="1.4"
-                  stroke-linecap="round"
-                />
-              </svg>
+              <X :size="18" aria-hidden="true" />
             </button>
           </div>
 
@@ -3958,9 +3784,9 @@ onBeforeUnmount(() => {
                   :data-status="item.status"
                 >
                   <span class="plan-indicator" aria-hidden="true">
-                    <template v-if="item.status === 'completed'">✓</template>
-                    <template v-else-if="item.status === 'in_progress'">●</template>
-                    <template v-else>○</template>
+                    <Check v-if="item.status === 'completed'" :size="15" aria-hidden="true" />
+                    <CircleDot v-else-if="item.status === 'in_progress'" :size="14" aria-hidden="true" />
+                    <Circle v-else :size="14" aria-hidden="true" />
                   </span>
                   <span class="plan-text">{{ item.text }}</span>
                 </li>
@@ -4045,14 +3871,7 @@ onBeforeUnmount(() => {
                 aria-label="关闭连接管理"
                 @click="showConnectionsModal = false"
               >
-                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                  <path
-                    d="M4 4L12 12M12 4L4 12"
-                    stroke="currentColor"
-                    stroke-width="1.4"
-                    stroke-linecap="round"
-                  />
-                </svg>
+                <X :size="18" aria-hidden="true" />
               </button>
             </div>
 
@@ -4369,7 +4188,7 @@ onBeforeUnmount(() => {
 }
 
 .brand-name {
-  font-size: 14px;
+  font-size: 17px;
   font-weight: 600;
   letter-spacing: -0.01em;
 }
@@ -4585,17 +4404,23 @@ onBeforeUnmount(() => {
 }
 
 .sidebar-footer {
-  padding: 8px 10px;
-  border-top: 1px solid var(--line);
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 36px;
   align-items: center;
-  gap: 4px;
+  flex-shrink: 0;
+  gap: 2px 6px;
+  padding: 9px 12px 12px;
+  border-top: 1px solid var(--line);
 }
+.sidebar-footer .footer-action { grid-column: 1 / -1; }
+.sidebar-footer .footer-action:nth-last-child(2) { grid-column: 1; }
+.sidebar-footer .icon-btn { justify-self: end; }
 
 .footer-action {
-  flex: 1;
-  height: 30px;
-  padding: 0 8px;
+  min-width: 0;
+  height: 35px;
+  white-space: nowrap;
+  padding: 0 10px;
   border-radius: var(--radius-sm);
   display: inline-flex;
   align-items: center;
@@ -5267,7 +5092,7 @@ onBeforeUnmount(() => {
 }
 
 .empty-hero-name {
-  font-size: 22px;
+  font-size: 30px;
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1;

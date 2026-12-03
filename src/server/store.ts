@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { fail, type Data, type Event, type ModelSelection, type Status, type StoredSession } from './protocol.js';
 
 type EventRow = Omit<Event, 'data'> & { data: string };
-const currentSchema = 6;
+const currentSchema = 7;
 
 function backupBeforeMigration(db: DatabaseSync, dir: string, version: number) {
   const backups = path.join(dir, 'backups');
@@ -101,6 +101,15 @@ export class Store {
         'CREATE TABLE market_local_sources(id TEXT PRIMARY KEY,directory TEXT NOT NULL UNIQUE)',
         'CREATE TABLE market_local_versions(sourceId TEXT NOT NULL REFERENCES market_local_sources(id),name TEXT NOT NULL,revision TEXT NOT NULL,source TEXT NOT NULL,PRIMARY KEY(sourceId,name,revision))',
         'PRAGMA user_version=6',
+        'COMMIT',
+      ].join(';'));
+    if (version < 7)
+      this.db.exec([
+        'BEGIN IMMEDIATE',
+        'CREATE TABLE team_runs(id TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,data TEXT NOT NULL,updatedAt INTEGER NOT NULL)',
+        'CREATE INDEX team_recent ON team_runs(updatedAt DESC)',
+        'CREATE TABLE team_commands(runId TEXT NOT NULL REFERENCES team_runs(id),requestId TEXT NOT NULL,fingerprint TEXT NOT NULL,PRIMARY KEY(runId,requestId))',
+        'PRAGMA user_version=7',
         'COMMIT',
       ].join(';'));
   }

@@ -322,7 +322,8 @@ export class SkillMarket {
     const doc = await textResource(root, 'SKILL.md');
     const body = frontmatter(doc).body;
     const resources = (JSON.parse(row.resources) as string[]).filter((s) => s !== 'SKILL.md');
-    const intro = `User-assigned skill: ${row.name} (${row.source}). Apply the following method within the session’s existing tool permissions.\n${body}`;
+    const provenance = localId.test(row.repository) ? 'local skill, SHA-256 ' + row.revision : row.source;
+    const intro = `User-assigned skill: ${row.name} (${provenance}). Apply the following method within the session’s existing tool permissions.\n${body}`;
     if (supportsResourceTool) {
       return {
         instructions:

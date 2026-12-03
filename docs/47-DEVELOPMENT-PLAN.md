@@ -20,8 +20,8 @@ Shift 是一个开源桌面 Agent Harness。用户直接向 AI 交代目标，�
 
 | 负责人 | 具体交付 |
 | --- | --- |
-| Codex | 负责总规划和全部后端。根据用户要求、v6 和成熟产品的实物决定优先级、依赖及验收。技术交付包括本地服务、SQLite、模型循环、订阅连接、工具授权、Git、事件和恢复。给 Gemini 提供可调用的契约、真实响应与错误语义。 |
-| Gemini Carbon High | 独立负责全部前端设计、实现和修订，包括 Electron 窗口、Vue 组件、桌面调用桥的客户端、键盘交互和动效。沿用 DSH 的交互、Google Antigravity 与 AX Studio 的工作台参考，以及 v6 中的 Emil、LobeHub 等 skills。市场调研和主要文案由 Gemini 承担。推广文案在已有可用产品后启动。 |
+| Codex | 负责总规划和全部后端。根据用户要求、v6 和成熟产品的实物决定优先级、依赖及验收。技术交付包括本地服务、SQLite、模型循环、订阅连接、工具授权、Git、事件和恢复。维护渲染层契约，负责前后端联调与打包，按当前分工共同实现前端。 |
+| Gemini Carbon High | 负责桌面视觉设计及独立前端任务，Codex 可按用户要求接手界面实现和联调，包括 Electron 窗口、Vue 组件、桌面调用桥的客户端、键盘交互和动效。沿用 DSH 的交互、Google Antigravity 与 AX Studio 的工作台参考，以及 v6 中的 Emil、LobeHub 等 skills。市场调研和主要文案由 Gemini 承担。推广文案在已有可用产品后启动。 |
 | 用户或指定验收者 | 在真实 Windows 环境走完整流程，核对界面动作、Git 状态、工具输出、退出恢复及安装包表现。源码审查、构建、真实运行和发布验收分别留证。 |
 
 Shift 自身的源码、规划和版本使用 `F:\aes\repos\shift` 已有的 Git 仓库管理。依赖缓存、构建和交付都在 F 盘。Git 版本、构建产物和操作记录相互对应。当前规划直接复用 Gemini 已交付的调研。开发期的 Gemini 额度优先用于前端，每次围绕可验收的一项交互或一个改动，提供本次所需的资料与接口。沿用已经验证的 Carbon High。超时先凭会话 ID、已有文件和写入记录找回原请求，再决定是否需要继续调用。[Gemini 任务书](../GEMINI-BRIEF.md) · [Google CLI 官方调用说明](https://antigravity.google/docs/cli/headless/)

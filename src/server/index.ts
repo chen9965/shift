@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -9,12 +9,14 @@ import { z } from 'zod';
 import { Store } from './store.js';
 import { Connections } from './connections.js';
 import { Engine } from './engine.js';
+import { Teams } from './teams.js';
+import { openWorkSession } from './work-session.js';
 import { legacySessions } from './legacy.js';
 import { activity, activityKinds } from './activity.js';
 import { inspectConnection } from './account.js';
 import { ModelCatalogs } from './models.js';
 import { SkillMarket } from './market.js';
-import { diff, isolate, apply, resolveReviewBase } from './git.js';
+import { diff, apply, resolveReviewBase } from './git.js';
 import { Transcripts } from './transcript-library.js';
 import { viewState } from './view-state.js';
 import { writtenArtifact } from './artifacts.js';
@@ -100,6 +102,10 @@ export async function startShift(options: ServiceOptions) {
     cookies = new Set<string>();
   const ws = new WebSocketServer({ noServer: true, maxPayload: 4096, perMessageDeflate: false });
   const sessions = new Map<WebSocket, string>();
+  const teams = new Teams(engine, (teamId) => {
+    for (const [socket, scope] of sessions) if (scope === '@activity')
+      deliver(socket, { kind: 'team.changed', teamId, seq: 0 });
+  });
   let origin = '',
     host = '',
     closing = false;
@@ -186,6 +192,10 @@ export async function startShift(options: ServiceOptions) {
       let data: unknown;
       if (route === '/api/state' && !post)
         data = { sessions: store.list().map(publicSession), connections: connections.list(), skills: market.available() };
+      else if (route === '/api/teams')
+        data = post ? await teams.create(input, workspace) : teams.list();
+      else if (resource[0] === 'teams' && resource[1] && resource.length === 2)
+        data = post ? teams.act(resource[1], input) : teams.get(resource[1]);
       else if (resource[0] === 'market' && resource.length === 2) {
         const params = u.searchParams, refresh = params.get('refresh') === '1';
         const repo = params.get('repository') || '', name = params.get('name') || '', revision = params.get('revision');
@@ -233,37 +243,15 @@ export async function startShift(options: ServiceOptions) {
         const file = await options.selectTranscript();
         data = file ? publicSession(await transcripts.import(file)) : null;
       } else if (route === '/api/sessions' && post) {
-        const a = createSession.parse(input),
-          id = randomUUID();
+        const a = createSession.parse(input);
         const profile = connections.get(a.connectionId);
         if (a.skillId && !market.available().some((s) => s.id === a.skillId))
           fail(400, 'invalid_skill', '未知专家技能。');
         const p = a.workspacePath ? await workspace(a.workspacePath) : null;
-        if (a.mode === 'isolated' && !p) fail(409, 'git_required', '隔离模式需要选择 Git 工作区。');
-        const layout =
-          a.mode === 'isolated' ? await isolate(p!, id) : { executionPath: p, baseline: null };
-        data = store.atomic(() => {
-          const s = store.create({
-            id,
-            title: '新会话',
-            connectionId: a.connectionId,
-            model: a.model ?? (profile.model || null),
-            workspacePath: p,
-            skillId: a.skillId || null,
-            mode: a.mode,
-            status: 'idle',
-            updatedAt: Date.now(),
-            executionPath: layout.executionPath,
-            baseline: layout.baseline,
-            applied: null,
-          });
-          if ('originalRef' in layout)
-            store.db
-              .prepare('INSERT INTO git_intents(sessionId,originalRef) VALUES(?,?)')
-              .run(id, String(layout.originalRef));
-          store.event(id, null, 'session.created', { workspacePath: p });
-          return publicSession(s);
-        });
+        data = publicSession(await openWorkSession(store, {
+          connectionId: a.connectionId, model: a.model ?? (profile.model || null),
+          workspacePath: p, skillId: a.skillId || null, mode: a.mode,
+        }));
       } else if (route === '/api/sessions' && !post) data = store.list().map(publicSession);
       else if (resource[0] === 'sessions' && resource[1]) {
         const id = resource[1],
@@ -419,7 +407,7 @@ export async function startShift(options: ServiceOptions) {
         sessions.set(peer, overview ? '@activity' : id);
         if (overview) {
           const revision = Number(store.db.prepare('SELECT MAX(seq) AS n FROM events').get()?.n || 0);
-          if (revision > after) deliver(peer, { kind: 'activity.changed', seq: revision });
+          deliver(peer, { kind: 'activity.snapshot', seq: revision });
         } else for (const event of store.events(id, after)) deliver(peer, event);
       });
     } catch {
@@ -452,11 +440,13 @@ export async function startShift(options: ServiceOptions) {
   function close() {
     return (stopping ??= (async () => {
       closing = true;
+      teams.prepareClose();
       for (const socket of sessions.keys()) socket.terminate();
       ws.close();
       const closed = new Promise<void>((resolve) => server.close(() => resolve()));
       server.closeIdleConnections();
       await Promise.all([engine.close(), catalogs.close(), market.close()]);
+      await teams.drain();
       await transcripts.close();
       await closed;
       store.close();

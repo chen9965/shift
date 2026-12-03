@@ -3,15 +3,14 @@ import type { ShiftEvent } from '@/types/protocol';
 
 export type WsConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'closed';
 
-export interface SessionStreamOptions {
-  sessionId: string;
+export type SessionStreamOptions = ({ sessionId: string } | { scope: 'activity' }) & {
   getLastSeq: () => number;
   onEvents: (events: ShiftEvent[]) => void;
   onStateChange?: (state: WsConnectionState) => void;
 }
 
 export class SessionEventStream {
-  private readonly sessionId: string;
+  private readonly scope: { sessionId: string } | { scope: 'activity' };
   private readonly getLastSeq: () => number;
   private readonly onEvents: (events: ShiftEvent[]) => void;
   private readonly onStateChange?: (state: WsConnectionState) => void;
@@ -34,7 +33,7 @@ export class SessionEventStream {
   };
 
   constructor(options: SessionStreamOptions) {
-    this.sessionId = options.sessionId;
+    this.scope = 'sessionId' in options ? { sessionId: options.sessionId } : { scope: options.scope };
     this.getLastSeq = options.getLastSeq;
     this.onEvents = options.onEvents;
     this.onStateChange = options.onStateChange;
@@ -49,7 +48,7 @@ export class SessionEventStream {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const after = Math.max(0, Math.floor(this.getLastSeq() || 0));
     const params = new URLSearchParams({
-      sessionId: this.sessionId,
+      ...this.scope,
       after: String(after),
     });
     return `${protocol}//${window.location.host}/ws?${params.toString()}`;

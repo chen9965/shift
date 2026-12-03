@@ -65,8 +65,8 @@
   --state-pressed: 0.12;
 
   /* Typography (<= 4 console sizes: 12 / 13 / 14 / 16, weights 400 / 500 / 600) */
-  --font-sans: "Google Sans Flex", "Microsoft YaHei UI", "PingFang SC", "Segoe UI Variable Text", system-ui, sans-serif;
-  --font-mono: "Cascadia Mono", "Consolas", "JetBrains Mono", ui-monospace, monospace;
+  --font-sans: "Noto Sans SC Variable", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans SC Variable", ui-monospace, monospace;
 
   /* Motion (Antigravity + AX Studio + Emil: fast <=240ms, zero ease-in, transform/opacity only) */
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);

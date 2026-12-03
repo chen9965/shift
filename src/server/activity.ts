@@ -20,6 +20,8 @@ export const activityKinds = new Set([
   'plan.updated',
   'usage',
   'agent.activity',
+  'team.assigned',
+  'team.link',
   'assistant.message',
   'user.message',
 ]);
@@ -28,6 +30,7 @@ interface Actor {
   sessionId: string;
   title: string;
   provider: string;
+  providerKind?: string;
   model: string | null;
   status: string;
   tool: string | null;
@@ -63,6 +66,7 @@ export function activity(store: Store, connections: Connections) {
     "SELECT data,at FROM events WHERE sessionId=? AND kind='agent.activity' ORDER BY seq",
   );
   const list = store.list();
+  const teamLinks = store.db.prepare("SELECT data,at FROM events WHERE sessionId=? AND kind='team.link'");
   const recent = list.filter((s) => s.status === 'running' || s.status === 'awaiting_approval');
   const ids = new Set(recent.map((s) => s.id));
   for (const s of list) {
@@ -92,6 +96,7 @@ export function activity(store: Store, connections: Connections) {
       sessionId: s.id,
       title: s.title,
       provider: source,
+      providerKind: p?.kind,
       model: typeof modelEvent.model === 'string' ? modelEvent.model : s.model || p?.model || null,
       status: s.status,
       tool: active ? String(pending.get(s.id, s.id)?.name ?? '') || null : null,
@@ -106,6 +111,10 @@ export function activity(store: Store, connections: Connections) {
       skillId: s.skillId,
     };
     nodes.push(node);
+    for (const link of teamLinks.all(s.id)) {
+      const { from, kind } = JSON.parse(String(link.data));
+      edges.push({ from, to: s.id, kind, at: Number(link.at) });
+    }
     const children = new Map<string, Actor>(),
       relations = new Map<string, (typeof edges)[number]>();
     const reports = subagents.all(s.id).map((row) => ({
@@ -123,6 +132,7 @@ export function activity(store: Store, connections: Connections) {
         ...node,
         id,
         provider: r.connectionId ? connections.get(r.connectionId).label : String(r.source || 'Codex'),
+        providerKind: r.connectionId ? connections.get(r.connectionId).kind : undefined,
         title: r.title || '子 Agent',
         plan: null,
         tokensPerSecond: null,

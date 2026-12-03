@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { Check, Search, X } from '@lucide/vue';
+import ProviderGlyph from '@/components/ProviderGlyph.vue';
 import { computed, nextTick, ref, watch } from 'vue';
 import AnchoredPopover from '@/components/AnchoredPopover.vue';
 import type {
@@ -424,8 +426,8 @@ watch(
     :open="open"
     :anchor-el="anchorEl"
     align="end"
-    :width="324"
-    :preferred-max-height="396"
+    :width="408"
+    :preferred-max-height="442"
     role="dialog"
     aria-label="选择模型与来源"
     @close="(restoreFocus) => emit('close', restoreFocus)"
@@ -465,71 +467,10 @@ watch(
             @click="switchBrowsedSource(conn.id, false)"
           >
             <!-- Provider Glyph (14px consistent stroke) -->
-            <svg
-              v-if="conn.kind === 'codex'"
-              class="source-icon"
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              aria-hidden="true"
-            >
-              <rect x="2" y="2.5" width="12" height="11" rx="2.5" stroke="currentColor" stroke-width="1.4" />
-              <path
-                d="M5 6L7.3 8L5 10M8.5 10H11"
-                stroke="currentColor"
-                stroke-width="1.4"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-            <svg
-              v-else-if="conn.kind === 'claude'"
-              class="source-icon"
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              aria-hidden="true"
-            >
-              <path
-                d="M8 2.3L9.65 6.35L13.7 8L9.65 9.65L8 13.7L6.35 9.65L2.3 8L6.35 6.35L8 2.3Z"
-                stroke="currentColor"
-                stroke-width="1.4"
-                stroke-linejoin="round"
-              />
-            </svg>
-            <svg
-              v-else-if="conn.kind === 'antigravity'"
-              class="source-icon"
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              aria-hidden="true"
-            >
-              <circle cx="8" cy="8" r="4.6" stroke="currentColor" stroke-width="1.4" />
-              <path
-                d="M2.2 8.5C4.3 6.7 11.7 6.7 13.8 8.5"
-                stroke="currentColor"
-                stroke-width="1.4"
-                stroke-linecap="round"
-              />
-            </svg>
-            <svg
-              v-else
-              class="source-icon"
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              aria-hidden="true"
-            >
-              <circle cx="5" cy="8" r="2" stroke="currentColor" stroke-width="1.4" />
-              <circle cx="11.5" cy="5" r="1.8" stroke="currentColor" stroke-width="1.4" />
-              <circle cx="11.5" cy="11" r="1.8" stroke="currentColor" stroke-width="1.4" />
-              <path d="M6.8 7.2L9.8 5.8M6.8 8.8L9.8 10.2" stroke="currentColor" stroke-width="1.35" />
-            </svg>
+            <ProviderGlyph :kind="conn.kind" :size="16" />
+            
+            
+            
             <span class="source-pill-label">{{ conn.label }}</span>
             <span
               v-if="selectedConnectionId === conn.id && selectedModel"
@@ -541,24 +482,14 @@ watch(
 
         <!-- Search / Custom Model ID Input (zero placeholder examples) -->
         <div v-if="showSearchOrCustomBar" class="model-search-row">
-          <svg
-            class="model-search-icon"
-            width="14"
-            height="14"
-            viewBox="0 0 16 16"
-            fill="none"
-            aria-hidden="true"
-          >
-            <circle cx="7.2" cy="7.2" r="4.5" stroke="currentColor" stroke-width="1.4" />
-            <path d="M10.6 10.6L13.5 13.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-          </svg>
+          <Search class="model-search-icon" :size="17" aria-hidden="true" />
           <input
             ref="filterInputRef"
             v-model="filterQuery"
             type="text"
             class="model-search-input"
             :class="{ 'model-search-input--mono': canCustomModel && baseModelRows.length === 0 }"
-            placeholder=""
+            :placeholder="inputAriaLabel"
             autocomplete="off"
             spellcheck="false"
             :aria-label="inputAriaLabel"
@@ -581,7 +512,7 @@ watch(
               focusPrimaryControl();
             "
           >
-            ×
+            <X :size="15" aria-hidden="true" />
           </button>
         </div>
 
@@ -635,21 +566,7 @@ watch(
               @click="commitRow(row, false)"
             >
               <span class="model-opt-check" aria-hidden="true">
-                <svg
-                  v-if="isRowCommitted(row)"
-                  width="14"
-                  height="14"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                >
-                  <path
-                    d="M3.5 8.3L6.5 11.3L12.6 4.8"
-                    stroke="currentColor"
-                    stroke-width="1.5"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  />
-                </svg>
+                <Check :size="16" aria-hidden="true" />
               </span>
 
               <span class="model-opt-main">
@@ -724,11 +641,13 @@ watch(
 
 .source-strip {
   display: flex;
+  flex-wrap: wrap;
+  max-height: 88px;
   align-items: center;
   gap: 4px;
   padding: 6px 6px 5px;
   border-bottom: 1px solid var(--line);
-  overflow-x: auto;
+  overflow-y: auto;
   flex-shrink: 0;
 }
 
@@ -877,10 +796,11 @@ watch(
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 4px;
+  padding: 5px;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
+  scrollbar-width: thin;
 }
 
 .model-skeleton-wrap {
@@ -900,15 +820,14 @@ watch(
 .model-option {
   width: 100%;
   min-height: 32px;
-  padding: 6px 8px;
+  padding: 7px 10px;
   border-radius: var(--radius-md);
   display: flex;
   align-items: center;
   gap: 8px;
   text-align: left;
   color: var(--muted);
-  content-visibility: auto;
-  contain-intrinsic-size: auto 32px;
+  flex: 0 0 auto;
   transition:
     background-color var(--dur-1) var(--ease-out),
     color var(--dur-1) var(--ease-out);
@@ -946,7 +865,7 @@ watch(
 }
 
 .model-opt-label {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 400;
   line-height: 1.35;
   overflow: hidden;
@@ -955,7 +874,7 @@ watch(
 }
 
 .model-opt-id {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--faint);
   line-height: 1.25;
   overflow: hidden;

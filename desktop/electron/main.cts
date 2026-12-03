@@ -337,36 +337,9 @@ function focusMainWindow(): void {
   mainWindow.focus();
 }
 
-function createTrayIcon(): NativeImage {
-  const size = 16;
-  const buf = Buffer.alloc(size * size * 4, 0);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const idx = (y * size + x) * 4;
-      const inOuter = x >= 1 && x <= 14 && y >= 1 && y <= 14;
-      const inGlyph =
-        (y >= 4 && y <= 5 && x >= 5 && x <= 11) ||
-        (y >= 6 && y <= 7 && x >= 4 && x <= 6) ||
-        (y >= 7 && y <= 8 && x >= 5 && x <= 10) ||
-        (y >= 9 && y <= 10 && x >= 9 && x <= 11) ||
-        (y >= 11 && y <= 12 && x >= 4 && x <= 10);
-
-      if (inGlyph) {
-        // BGRA sky/white crisp S mark
-        buf[idx] = 249;
-        buf[idx + 1] = 244;
-        buf[idx + 2] = 238;
-        buf[idx + 3] = 255;
-      } else if (inOuter) {
-        // BGRA deep slate #0F1722
-        buf[idx] = 34;
-        buf[idx + 1] = 23;
-        buf[idx + 2] = 15;
-        buf[idx + 3] = 255;
-      }
-    }
-  }
-  return nativeImage.createFromBitmap(buf, { width: size, height: size });
+function brandIcon(): NativeImage {
+  const file = app.isPackaged ? path.join(process.resourcesPath, "brand", "shift.png") : path.join(__dirname, "../build/shift.png");
+  return nativeImage.createFromPath(file);
 }
 
 function setupSystemTray(): void {
@@ -374,7 +347,7 @@ function setupSystemTray(): void {
     return;
   }
   try {
-    tray = new Tray(createTrayIcon());
+    tray = new Tray(brandIcon().resize({ width: 32, height: 32 }));
     tray.setToolTip('Shift');
     const contextMenu = Menu.buildFromTemplate([
       {
@@ -403,6 +376,7 @@ function createMainWindow(launchUrl: string): BrowserWindow {
     width: saved.width,
     height: saved.height,
     ...(typeof saved.x === 'number' && typeof saved.y === 'number' ? { x: saved.x, y: saved.y } : {}),
+    icon: brandIcon(),
     minWidth: 780,
     minHeight: 540,
     show: false,

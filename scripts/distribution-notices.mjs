@@ -25,6 +25,9 @@ async function addPackage(dir) {
 for (const [dir, item] of Object.entries(lock.packages)) {
   if (dir && !item.dev && !item.link) await addPackage(path.join(desktop, dir));
 }
+for (const name of ['@fontsource-variable/noto-sans-sc', '@fontsource/ibm-plex-mono', '@lucide/vue']) {
+  await addPackage(path.join(desktop, 'node_modules', name));
+}
 const backendPackages = JSON.parse(await readFile(path.join(root, 'dist/backend-package-paths.json'), 'utf8'));
 for (const dir of backendPackages) await addPackage(path.join(root, dir));
 for (const name of await readdir(path.join(root, 'licenses'))) {

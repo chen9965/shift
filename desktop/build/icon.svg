@@ -1,20 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" fill="none">
-  <!-- Outer crisp Windows squircle silhouette (clear contrast at 16px, 32px, and 256px) -->
-  <rect x="16" y="16" width="224" height="224" rx="52" fill="#0E1621" />
-  <rect x="20" y="20" width="216" height="216" rx="48" stroke="#26374B" stroke-width="4" />
-
-  <!-- Subtle inner studio frame echoing the workspace header mark -->
-  <rect x="44" y="44" width="168" height="168" rx="34" fill="#131E2C" stroke="#2F445C" stroke-width="3" />
-
-  <!-- Bold Shift geometric S-track symbol matching the app brand mark -->
-  <path
-    d="M88 88H168M88 88L76 128H180L168 168H88"
-    stroke="#EEF4F9"
-    stroke-width="22"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-  />
-
-  <!-- Single sky-blue handoff node accent -->
-  <circle cx="172" cy="88" r="11" fill="#38BDF8" />
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 64 64">
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="#365ABA"/>
+  <path fill="#fff" d="M32 11 51 31H40v9H24v-9H13L32 11Z"/>
+  <rect x="24" y="44" width="16" height="6" rx="1.5" fill="#DDE7FF"/>
 </svg>

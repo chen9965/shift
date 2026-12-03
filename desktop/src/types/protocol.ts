@@ -242,6 +242,7 @@ export interface ActivityNode {
   sessionId: string;
   title: string;
   provider: string;
+  providerKind?: string;
   model: string | null;
   status: ActivityNodeStatus;
   tool: string | null;
