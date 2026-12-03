@@ -2,7 +2,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, readdir, realpath, rename } from 'node:fs/promises';
-import { installSkills, resolveSource } from 'skills';
+import { installSkills } from 'skills';
 import { type Store } from './store.js';
 import { fail } from './protocol.js';
 import {
@@ -28,7 +28,7 @@ export async function fileList(base: string, at = ''): Promise<string[]> {
   }
   return list.sort();
 }
-async function treeHash(root: string, signal: AbortSignal) {
+export async function treeHash(root: string, signal: AbortSignal) {
   const tree = createHash('sha256');
   for (const file of await fileList(root)) {
     const sha = createHash('sha256');
@@ -47,39 +47,30 @@ export async function stageSkill<T>(
   signal: AbortSignal,
   use: (stage: string, local: string) => Promise<T>,
 ) {
-  const source = await resolveSource(sourceRoot, {
-    cwd: sourceRoot,
-    signal,
-    fullDepth: true,
-    config: { telemetry: false },
-  });
+  await mkdir(parent, { recursive: true });
+  const stage = await mkdtemp(path.join(parent, '.stage-'));
   try {
-    await mkdir(parent, { recursive: true });
-    const stage = await mkdtemp(path.join(parent, '.stage-'));
-    try {
-      const result = await installSkills(source, {
-        cwd: stage,
-        skills: [name],
-        agents: ['universal'],
-        scope: 'project',
-        mode: 'copy',
-        lockfile: false,
-        telemetry: false,
-        duplicates: 'error',
-        symlinks: 'reject',
-        signal,
-      });
-      const target = result.installed[0];
-      if (result.failed.length || !target) fail(422, 'skill_install', '无法读取所选技能目录。');
-      const local = contentPath(stage, path.relative(stage, target.path));
-      if (frontmatter(await textResource(local, 'SKILL.md')).data.name !== name)
-        fail(422, 'skill_changed', '技能名称与请求不符。');
-      return await use(stage, local);
-    } finally {
-      await discardStage(parent, stage);
-    }
+    const result = await installSkills(sourceRoot, {
+      fullDepth: true,
+      cwd: stage,
+      skills: [name],
+      agents: ['universal'],
+      scope: 'project',
+      mode: 'copy',
+      lockfile: false,
+      telemetry: false,
+      duplicates: 'error',
+      symlinks: 'reject',
+      signal,
+    });
+    const target = result.installed[0];
+    if (result.failed.length || !target) fail(422, 'skill_install', '无法读取所选技能目录。');
+    const local = contentPath(stage, path.relative(stage, target.path));
+    if (frontmatter(await textResource(local, 'SKILL.md')).data.name !== name)
+      fail(422, 'skill_changed', '技能名称与请求不符。');
+    return await use(stage, local);
   } finally {
-    await source.dispose();
+    await discardStage(parent, stage);
   }
 }
 

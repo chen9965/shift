@@ -175,9 +175,24 @@ export class Engine {
         if (!file) fail(404,'handoff_missing','未向此任务交接该文件。');
         return readHandoff(this.store, file, offset);
       };
-      const assigned = await this.market.execution(session.skillId, !!p.baseUrl || p.kind === 'routing-group' || p.kind === 'codex');
+      const dynamic = !!p.baseUrl || p.kind === 'routing-group' || p.kind === 'codex';
+      const assigned = await this.market.execution(session.skillId, dynamic);
       ctx.readSkillResource = assigned.read;
-      const skill = [assigned.instructions, goal].filter(Boolean).join('\n\n');
+      const catalog = dynamic ? this.market.findEnabled('', 12) : [];
+      if (catalog.length) {
+        ctx.findSkills = (query) => this.market.findEnabled(query);
+        const loaded = new Set<string>();
+        ctx.useSkill = async (id, resource) => {
+          const result = await this.market.useInstalled(id, resource);
+          if (!loaded.has(id)) {
+            ctx.emit('skill.activated', { id });
+            loaded.add(id);
+          }
+          return result;
+        };
+      }
+      const inventory = catalog.length ? 'Installed skills relevant to user tasks may be loaded with use_skill; find_skills searches the full collection. Listed entries are metadata.\n' + JSON.stringify(catalog) : '';
+      const skill = [assigned.instructions, inventory, goal].filter(Boolean).join('\n\n');
       signal.throwIfAborted();
       await dispatch(ctx, this.connections, p, events, skill, this.store.dir);
       signal.throwIfAborted();

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { fail, type Data, type Event, type ModelSelection, type Status, type StoredSession } from './protocol.js';
 
 type EventRow = Omit<Event, 'data'> & { data: string };
-const currentSchema = 8;
+const currentSchema = 9;
 
 function backupBeforeMigration(db: DatabaseSync, dir: string, version: number) {
   const backups = path.join(dir, 'backups');
@@ -125,6 +125,14 @@ export class Store {
         "CREATE INDEX event_turn ON events(sessionId,turnId,seq)",
         "CREATE INDEX model_context ON events(sessionId,seq) WHERE kind IN ('user.message','assistant.message','goal.continuation','tool.result')",
         'PRAGMA user_version=8',
+        'COMMIT',
+      ].join(';'));
+    if (version < 9)
+      this.db.exec([
+        'BEGIN IMMEDIATE',
+        'ALTER TABLE connection_models ADD COLUMN defaultModel TEXT',
+        "ALTER TABLE connection_models ADD COLUMN details TEXT NOT NULL DEFAULT '[]'",
+        'PRAGMA user_version=9',
         'COMMIT',
       ].join(';'));
   }

@@ -3,15 +3,12 @@ import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
-import { Connections, executable, runnerEnv, type Profile, type Runner } from './connections.js';
+import { Connections, executable, runnerEnv, type Profile, type Runner, type CatalogModel as Model } from './connections.js';
+import { publicProfile } from './provider-directory.js';
 import { ApiError, fail, modelId } from './protocol.js';
 import { clientInfo, Lines, Rpc, type Wire } from './runner-transport.js';
 import { httpFailure, endpointHeaders } from './provider-endpoints.js';
 
-interface Model {
-  id: string;
-  label: string;
-}
 interface Catalog {
   connectionId: string;
   models: Model[];
@@ -27,11 +24,11 @@ function rows(value: unknown): Wire[] {
 }
 function distinct(items: Model[]) {
   const models = new Map<string, Model>();
-  for (const { id, label } of items) {
+  for (const { id, label, ...metadata } of items) {
     const parsed = modelId.safeParse(id);
     if (!parsed.success || models.has(parsed.data)) continue;
     const name = typeof label === 'string' ? label.trim() : '';
-    models.set(parsed.data, { id: parsed.data, label: name || parsed.data });
+    models.set(parsed.data, { id: parsed.data, label: name || parsed.data, ...metadata });
   }
   return [...models.values()];
 }
@@ -105,7 +102,7 @@ export class ModelCatalogs {
     if (current) return current;
     const work = this.read(p).then((result) => {
       if (this.pending.get(id) !== work) fail(409, 'connection_changed', '连接配置已改变，请重新读取目录。');
-      this.connections.recordCatalog(id, ['连接配置', '账户组配置'].includes(result.source) ? 'manual' : 'discovered', result.detail ?? null, result.models.map((m) => m.id));
+      this.connections.recordCatalog(id, ['连接配置', '账户组配置', 'Models.dev'].includes(result.source) ? 'manual' : 'discovered', result.detail ?? null, result.models, result.defaultModel);
       return result;
     }).catch((e) => {
       if (!this.shutdown.signal.aborted && this.pending.get(id) === work) this.connections.recordCatalog(id, 'failed', e instanceof Error ? e.message : '无法读取目录。');
@@ -154,20 +151,30 @@ export class ModelCatalogs {
     const headers = { Accept: 'application/json', ...endpointHeaders(p.kind, key) };
     const models: Model[] = [];
     const seen = new Set<string>();
+    let preferred: string | null = null;
     do {
       const res = await fetch(url, { signal, redirect: 'error', headers });
       if (!res.ok) {
         const failure = await httpFailure(res, key);
-        if (!seen.size && [404, 405, 501].includes(res.status))
+        if (!seen.size && [404, 405, 501].includes(res.status)) {
+          const profile = publicProfile(p.kind, p.baseUrl!);
+          if (profile) return { models: profile.models.map(id => ({ id, label: id })), defaultModel: p.model || null, source: 'Models.dev', detail: '服务未公开账户目录。所列模型来自 Models.dev，账户权限由提供方决定。' };
           return { models: p.model ? [{ id: p.model, label: p.model }] : [], defaultModel: p.model || null, source: '连接配置',
             detail: '模型目录返回 HTTP ' + res.status + '。可核对 API 根地址，或手动填写模型 ID。' };
+        }
         fail(502, 'endpoint_model_catalog', failure.message);
       }
       const data = await res.json() as Wire;
+      if (typeof data.default_model === 'string') preferred = data.default_model;
       for (const m of rows(google ? data.models ?? [] : data.data)) {
+        if (Array.isArray(m.modalities?.output) && !m.modalities.output.includes('text')) continue;
         if (google && Array.isArray(m.supportedGenerationMethods) && !m.supportedGenerationMethods.includes('generateContent')) continue;
         const id = google ? String(m.name || '').replace(/^models\//, '') : m.id;
-        models.push({ id, label: m.displayName || m.display_name || id });
+        if (m.is_default === true) preferred = id;
+        const credits = typeof m.credits === 'string' ? /^x(\d+(?:\.\d+)?)$/i.exec(m.credits.trim()) : null;
+        models.push({ id, label: m.displayName || m.display_name || m.name || id,
+          ...(typeof m.supports_tool_call === 'boolean' ? { toolCall: m.supports_tool_call } : {}),
+          ...(credits && Number.isFinite(Number(credits[1])) ? { multiplier: Number(credits[1]) } : {}) });
       }
       const cursor = google ? data.nextPageToken : anthropic && data.has_more ? data.last_id : null;
       if (!cursor) break;
@@ -176,7 +183,7 @@ export class ModelCatalogs {
       seen.add(cursor);
       url.searchParams.set(google ? 'pageToken' : 'after_id', cursor);
     } while (true);
-    return { models, defaultModel: null, source: google ? 'Gemini · models.list' : anthropic ? 'Anthropic · /models' : 'API · /models' };
+    return { models, defaultModel: models.some(m => m.id === preferred) ? preferred : null, source: google ? 'Gemini · models.list' : anthropic ? 'Anthropic · /models' : 'API · /models' };
   }
   private async client(p: Profile, signal: AbortSignal) {
     const bin = executable(p.kind as Runner);

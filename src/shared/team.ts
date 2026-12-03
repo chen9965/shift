@@ -44,6 +44,7 @@ export interface TeamTask extends Assignment {
 }
 
 export interface TeamRun {
+  automatic?: boolean;
   attention?: Record<string, { approval: boolean; tool: string | null }>;
   id: string;
   goal: string;

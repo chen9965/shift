@@ -131,6 +131,7 @@ export interface SecretStorage {
   decrypt(bytes: Buffer): string;
 }
 export interface ServiceOptions {
+  marketFetch?: import('./market-network.js').PublicFetch;
   dataDir: string;
   webRoot?: string;
   selectDirectory?: (purpose?:'workspace'|'skill'|'profile') => Promise<string | null>;

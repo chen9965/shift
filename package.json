@@ -1,6 +1,6 @@
 {
   "name": "@shift-run/cli",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Local service for the Shift desktop agent harness.",
   "keywords": [
     "ai",
@@ -31,7 +31,7 @@
     "build": "tsc -p tsconfig.json && node scripts/build-service.mjs",
     "build:desktop": "npm run build && npm --prefix desktop run build",
     "desktop": "npm --prefix desktop start",
-    "package:win": "npm run build:desktop && node desktop/node_modules/electron/install.js && node scripts/distribution-notices.mjs && node desktop/node_modules/electron-builder/cli.js --projectDir desktop --config.electronDist=node_modules/electron/dist --win nsis --x64",
+    "package:win": "npm run build:desktop && node desktop/node_modules/electron/install.js && node scripts/distribution-notices.mjs && node desktop/node_modules/electron-builder/cli.js --projectDir desktop --config.electronDist=node_modules/electron/dist --win nsis --x64 && node scripts/release-assets.mjs",
     "watch": "tsc -p tsconfig.json --watch",
     "dev": "node --enable-source-maps dist/cli.js",
     "prepublishOnly": "npm run build"
@@ -53,6 +53,7 @@
     "@ai-sdk/google": "4.0.130",
     "ai": "7.0.188",
     "playwright": "^1.65.1",
+    "tar": "7.5.24",
     "skills": "1.10.0",
     "ws": "^8.18.0",
     "yaml": "2.9.1",

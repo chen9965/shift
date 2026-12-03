@@ -38,6 +38,12 @@ export const createTeam = z
   })
   .strict();
 const command = z.object({ requestId: z.uuid() });
+export const automaticTeam = createTeam.pick({ id: true, goal: true }).extend({
+  automatic: z.literal(true),
+  selection: selected.optional(),
+  mode: mode.default('ask'),
+  workspacePath: z.string().max(4096).nullable().default(null),
+}).strict();
 export const teamAction = z.discriminatedUnion('action', [
   command
     .extend({ action: z.literal('start'), tasks: assignments, revision: z.number().int().positive() })
@@ -71,7 +77,7 @@ export function validatePlan(tasks: Assignment[], workers: Worker[]): TeamTask[]
   return tasks.map((t) => ({ ...t, status: 'queued', attempts: [] }));
 }
 
-export function readProposal(text: string, workers: Worker[]) {
+function proposal(text: string): unknown {
   const fenced = text.trim().match(/^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i);
   let raw: unknown;
   try {
@@ -79,16 +85,47 @@ export function readProposal(text: string, workers: Worker[]) {
   } catch {
     fail(422, 'plan_json', '规划模型未返回有效的 JSON 任务表。可以查看原文、重新规划或自行分工。');
   }
-  const parsed = z.object({ tasks: assignments }).safeParse(raw);
+  return raw;
+}
+export function readProposal(text: string, workers: Worker[]) {
+  const parsed = z.object({ tasks: assignments }).safeParse(proposal(text));
   if (!parsed.success)
     fail(422, 'plan_format', '规划结果缺少有效的任务编号、执行席位、指令或前置任务。');
   return validatePlan(parsed.data.tasks, workers);
+}
+
+export function automaticProposal(text: string, selection: Worker['model'], connectionId: string) {
+  const parsed = z.object({ tasks: z.array(assignments.element.omit({ workerId: true })).min(1).max(64) }).safeParse(proposal(text));
+  if (!parsed.success) fail(422, 'plan_format', '规划结果缺少有效的任务编号、交付指令或前置任务。');
+  const worker = (index: number): Worker => ({ id: 'worker-' + (index + 1), name: '', skillId: null, model: selection, connectionId });
+  const tasks = validatePlan(parsed.data.tasks.map(t => ({ ...t, workerId: 'worker-1' })), [worker(0)]);
+  const byId = new Map(tasks.map(t => [t.id, t]));
+  const depth = new Map<string, number>();
+  function level(id: string): number {
+    if (!depth.has(id)) depth.set(id, Math.max(-1, ...byId.get(id)!.dependsOn.map(level)) + 1);
+    return depth.get(id)!;
+  }
+  const lanes = new Map<number, number>();
+  let count = 1;
+  for (const task of tasks) {
+    const tier = level(task.id), index = lanes.get(tier) ?? 0;
+    lanes.set(tier, index + 1);
+    const slot = index % 4;
+    count = Math.max(count, slot + 1);
+    task.workerId = worker(slot).id;
+  }
+  return { tasks, workers: Array.from({ length: count }, (_, i) => worker(i)) };
 }
 
 export function plannerPrompt(
   run: TeamRun,
   skills: { id: string; name: string; description: string }[],
 ) {
+  if (run.automatic) return [
+    '把用户目标拆为最少的可交付任务。若一个任务即可完成，只派一个。独立工作可以并行；只有需要消费上游产物时才声明依赖。需要综合上游结果时，把最终交付列为依赖它们的任务。',
+    '仅返回 JSON 对象，tasks 为数组。每项包含 id（唯一字母、数字或下划线编号）、instruction（具体工作与交付要求）、dependsOn（直接依赖的任务编号数组）。',
+    run.goal,
+  ].join('\n\n');
   const available = run.workers.map(({ id, name, model, skillId }) => {
     const s = skills.find((s) => s.id === skillId);
     return { id, name, model, ...(s ? { skill: s.name, expertise: s.description.slice(0, 800) } : {}) };

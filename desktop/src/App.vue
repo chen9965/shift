@@ -4,6 +4,7 @@ import ProviderGlyph from '@/components/ProviderGlyph.vue';
 import shiftMark from '../build/icon.svg';
 import {
   computed,
+  defineAsyncComponent,
   nextTick,
   onBeforeUnmount,
   onMounted,
@@ -13,11 +14,10 @@ import {
 } from 'vue';
 import ConnectionsModal from '@/components/ConnectionsModal.vue';
 import InlineMarkdown from '@/components/InlineMarkdown.vue';
+import ComposerPlusMenu from '@/components/ComposerPlusMenu.vue';
 import ModelPickerMenu from '@/components/ModelPickerMenu.vue';
 import SessionGoalBar from '@/components/SessionGoalBar.vue';
-import TeamWorkbench from '@/components/TeamWorkbench.vue';
 import '@/styles/team.css';
-import SkillMarket from '@/components/SkillMarket.vue';
 import { ensureBootstrapped, ShiftApiError, shiftApi } from '@/services/api';
 import { viewStateSync } from '@/services/viewState';
 import { SessionEventStream, type WsConnectionState } from '@/services/ws';
@@ -28,6 +28,7 @@ import type {
   AggregatedUsage,
   Connection,
   ConnectionCatalogState,
+  ConnectProviderResult,
   GoalAction,
   MessageIntent,
   ModelSelection,
@@ -66,6 +67,9 @@ import {
   isLiveActivityStatus,
 } from '@/utils/format';
 import { parseMarkdownBlocks, type MarkdownNode } from '@/utils/markdown';
+
+const TeamWorkbench = defineAsyncComponent(() => import('@/components/TeamWorkbench.vue'));
+const SkillMarket = defineAsyncComponent(() => import('@/components/SkillMarket.vue'));
 
 // ── Spatial Graph Presentation Models ──────────────────────────────────────
 
@@ -107,7 +111,7 @@ interface ToastItem {
 
 type MainStageMode = 'conversation' | 'team';
 type InspectorTab = 'diff' | 'plan';
-type PopupMenuKind = 'connection' | 'mode' | 'skill' | null;
+type PopupMenuKind = 'connection' | 'plus' | null;
 
 // ── Reactive Application State ──────────────────────────────────────────────
 
@@ -152,8 +156,6 @@ const revealingArtifactSeq = ref<number | null>(null);
 // Composer & New Draft State
 const draftText = ref('');
 const draftIntent = ref<MessageIntent>('normal');
-const draftGoalCompletion = ref('');
-const draftGoalMaxTurns = ref<string | number>('');
 const selections = reactive<Record<string,ModelSelection|null|undefined>>({});
 const catalogs = reactive<Record<string,ConnectionCatalogState|undefined>>({});
 const initialBrowseId = ref('');
@@ -165,7 +167,11 @@ const sendError = ref<string | null>(null);
 const isSending = ref(false);
 const isCancelling = ref(false);
 const activePopup = ref<PopupMenuKind>(null);
-const skillFilter = ref('');
+const defaultModel = ref<ModelSelection | null>(null);
+const teamInitialGoal = ref('');
+const teamInitialWorkspace = ref<string | null>(null);
+const teamInitialSelection = ref<ModelSelection | null>(null);
+const teamInitialMode = ref<SessionMode>('ask');
 
 // Inspector (Diff / Plan)
 const inspectorOpen = ref(false);
@@ -198,7 +204,8 @@ async function assignEmployee(id:string) {
   await refreshStateAndActivityQuietly();
   if(!skills.value.some(s=>s.id===id)){pushToast('这项技能已停用或移除','fail');return;}
   showMarket.value=false;
-  startNewDraft({skillId:id});
+  if (isContinuingSession.value || stageMode.value === 'team') startNewDraft({ skillId: id });
+  else { draftSkillId.value=id; nextTick(()=>composerTextareaRef.value?.focus()); }
 }
 
 // Toast Host
@@ -208,8 +215,7 @@ const toasts = ref<ToastItem[]>([]);
 const composerTextareaRef = ref<HTMLTextAreaElement | null>(null);
 const transcriptScrollRef = ref<HTMLElement | null>(null);
 const connectionTriggerRef = ref<HTMLButtonElement | null>(null);
-const modeTriggerRef = ref<HTMLButtonElement | null>(null);
-const skillTriggerRef = ref<HTMLButtonElement | null>(null);
+const plusTriggerRef = ref<HTMLButtonElement | null>(null);
 const stickToBottom = ref(true);
 const unreadBelow = ref(false);
 
@@ -223,6 +229,7 @@ let openDeltaEntryKey: string | null = null;
 let toolEntryIndexById = new Map<string, number>();
 let approvalEntryIndexById = new Map<string, number>();
 let routeEntryIndexByTurn = new Map<string, number>();
+let unsubscribeConnections: (() => void) | undefined;
 let unsubscribeActivateSession: (() => void) | null = null;
 
 // Cross-port SQLite View-State Persistence & Recovery Guards
@@ -270,7 +277,7 @@ const selectedModel = computed<ModelSelection|null>(() => {
   const explicit=selections[selectionKey.value];
   if(explicit) return explicit;
   const current=isContinuingSession.value ? activeSession.value : null;
-  return current ? {connectionId:current.connectionId,model:current.model} : null;
+  return current ? {connectionId:current.connectionId,model:current.model} : defaultModel.value;
 });
 const effectiveConnection = computed<Connection | null>(() => {
   const targetId = selectedModel.value?.connectionId;
@@ -343,18 +350,6 @@ const effectiveSkill = computed<Skill | null>(() => {
   return skills.value.find((s) => s.id === id) ?? null;
 });
 
-const filteredSkills = computed(() => {
-  const q = skillFilter.value.trim().toLowerCase();
-  if (!q) {
-    return skills.value;
-  }
-  return skills.value.filter(
-    (s) =>
-      s.name.toLowerCase().includes(q) ||
-      s.author.toLowerCase().includes(q) ||
-      s.description.toLowerCase().includes(q),
-  );
-});
 
 const isSessionBusy = computed(() => {
   const st = activeSession.value?.status;
@@ -1607,7 +1602,31 @@ function openTeamGoalFromSidebar(teamId: string | null | undefined): void {
   stageMode.value = 'team';
 }
 
-function startNewTeamGoal(): void {
+function closePlus(restoreFocus: boolean) {
+  activePopup.value = null;
+  if (restoreFocus) nextTick(() => plusTriggerRef.value?.focus());
+}
+function setIntent(intent: Exclude<MessageIntent, 'normal'>) {
+  draftIntent.value = draftIntent.value === intent ? 'normal' : intent;
+  closePlus(false);
+  nextTick(() => composerTextareaRef.value?.focus());
+}
+function startParallelFromComposer() {
+  teamInitialMode.value = effectiveMode.value;
+  teamInitialGoal.value = draftText.value;
+  teamInitialWorkspace.value = effectiveWorkspacePath.value;
+  teamInitialSelection.value = selectedModel.value;
+  closePlus(false);
+  showNewTeam();
+}
+function startNewTeamGoal() {
+  teamInitialMode.value = 'ask';
+  teamInitialGoal.value = '';
+  teamInitialWorkspace.value = null;
+  teamInitialSelection.value = defaultModel.value;
+  showNewTeam();
+}
+function showNewTeam(): void {
   activeTeamRunId.value = null;
   teamPane.value = 'tasks';
   stageMode.value = 'team';
@@ -1620,6 +1639,7 @@ async function refreshStateAndActivityQuietly(): Promise<void> {
     sessions.value = stateSnap.sessions ?? [];
     connections.value = stateSnap.connections ?? [];
     skills.value = stateSnap.skills ?? [];
+    defaultModel.value = stateSnap.selection ?? null;
     if (Array.isArray(stateSnap.teams)) {
       teams.value = stateSnap.teams;
     }
@@ -1645,6 +1665,7 @@ async function initializeWorkbench(): Promise<void> {
     sessions.value = stateSnap.sessions ?? [];
     connections.value = stateSnap.connections ?? [];
     skills.value = stateSnap.skills ?? [];
+    defaultModel.value = stateSnap.selection ?? null;
     if (Array.isArray(stateSnap.teams)) {
       teams.value = stateSnap.teams;
     }
@@ -1850,8 +1871,6 @@ function startNewDraft(options?: { workspacePath?: string | null; skillId?: stri
   activeSessionId.value = null;
   activeGoal.value = null;
   draftIntent.value = 'normal';
-  draftGoalCompletion.value = '';
-  draftGoalMaxTurns.value = '';
   resetTimelineAccumulator();
   diffData.value = null;
   selectedDiffFile.value = null;
@@ -1905,6 +1924,7 @@ async function handlePickOrAttachWorkspace(): Promise<void> {
 function clearDraftWorkspace(): void {
   if (!isContinuingSession.value) {
     draftWorkspacePath.value = null;
+    if (draftMode.value === 'isolated') draftMode.value = 'ask';
   }
 }
 
@@ -1924,17 +1944,6 @@ async function submitMessage(isRetry = false, forceInterrupt = false): Promise<v
     openModelPicker();
     return;
   }
-  let parsedMaxTurns: number | undefined;
-  const maxTurnsStr = String(draftGoalMaxTurns.value ?? '').trim();
-  if (!isRetry && draftIntent.value === 'goal' && maxTurnsStr.length > 0) {
-    const rawTurns = Number(maxTurnsStr);
-    if (!Number.isInteger(rawTurns) || rawTurns < 1 || rawTurns > 100) {
-      sendError.value = '最大轮次请填写 1 到 100 之间的整数';
-      return;
-    }
-    parsedMaxTurns = rawTurns;
-  }
-
   const submission: SendMessageInput & ModelSelection =
     isRetry && pendingSubmission.value
       ? pendingSubmission.value
@@ -1945,12 +1954,6 @@ async function submitMessage(isRetry = false, forceInterrupt = false): Promise<v
           model: choice.model,
           ...(shouldInterrupt ? { interrupt: true } : {}),
           ...(draftIntent.value !== 'normal' ? { intent: draftIntent.value } : {}),
-          ...(draftIntent.value === 'goal' && draftGoalCompletion.value.trim()
-            ? { completion: draftGoalCompletion.value.trim() }
-            : {}),
-          ...(draftIntent.value === 'goal' && parsedMaxTurns !== undefined
-            ? { maxTurns: parsedMaxTurns }
-            : {}),
         };
 
   if (!submission.text) {
@@ -2029,8 +2032,6 @@ async function submitMessage(isRetry = false, forceInterrupt = false): Promise<v
 
     pendingSubmission.value = null;
     if (submission.intent === 'goal') {
-      draftGoalCompletion.value = '';
-      draftGoalMaxTurns.value = '';
       draftIntent.value = 'normal';
       void fetchSessionGoal(targetSession.id);
     }
@@ -2266,6 +2267,19 @@ function handleConnectionSaved(saved: Connection): void {
   void refreshStateAndActivityQuietly();
 }
 
+function receiveConnection(result: ConnectProviderResult) {
+  showConnectionsModal.value = false;
+  const match = connections.value.findIndex(c => c.id === result.connection.id);
+  if (match < 0) connections.value.push(result.connection);
+  else connections.value[match] = result.connection;
+  if (result.selection) {
+    defaultModel.value = result.selection;
+    selections['selection:new'] = result.selection;
+    if (!isContinuingSession.value) chooseModel(result.selection, false);
+  } else openModelPicker(result.connection.id);
+  void refreshStateAndActivityQuietly();
+}
+
 function handleSelectConnectionFromModal(connectionId: string): void {
   showConnectionsModal.value = false;
   if (stageMode.value === 'conversation' && !isExternalSession.value) {
@@ -2403,10 +2417,8 @@ function closeActivePopupAndRestoreFocus(): void {
   activePopup.value = null;
   if (closed === 'connection') {
     connectionTriggerRef.value?.focus();
-  } else if (closed === 'mode') {
-    modeTriggerRef.value?.focus();
-  } else if (closed === 'skill') {
-    skillTriggerRef.value?.focus();
+  } else if (closed === 'plus') {
+    plusTriggerRef.value?.focus();
   }
 }
 
@@ -2451,16 +2463,6 @@ function handleGlobalKeydown(e: KeyboardEvent): void {
   } else if (mod && e.shiftKey && e.key.toLowerCase() === 'm') {
     e.preventDefault();
     stageMode.value = stageMode.value === 'team' ? 'conversation' : 'team';
-  }
-}
-
-function handleGlobalPointerDown(e: MouseEvent): void {
-  if (!activePopup.value) {
-    return;
-  }
-  const target = e.target as HTMLElement | null;
-  if (activePopup.value!=='connection' && target && !target.closest('.popup-anchor')) {
-    activePopup.value = null;
   }
 }
 
@@ -2527,7 +2529,6 @@ onMounted(() => {
   applyTheme(savedTheme ?? (prefersDark ? 'dark' : 'light'), false);
 
   window.addEventListener('keydown', handleGlobalKeydown);
-  window.addEventListener('pointerdown', handleGlobalPointerDown);
   window.addEventListener('blur', flushAllPersistedStateNow);
   window.addEventListener('pagehide', flushAllPersistedStateNow);
   document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -2538,6 +2539,10 @@ onMounted(() => {
     });
   }
 
+  unsubscribeConnections = window.shiftDesktop?.onConnectionsChanged?.(async () => {
+    await refreshStateAndActivityQuietly();
+    if (!viewStateSync.hasDirty("selection:new")) selections["selection:new"] = defaultModel.value;
+  });
   void initializeWorkbench();
 
   overviewStream = new SessionEventStream({
@@ -2560,12 +2565,12 @@ onBeforeUnmount(() => {
   disconnectActiveStream();
   overviewStream?.dispose();
   if (overviewTimer) clearTimeout(overviewTimer);
+  unsubscribeConnections?.();
   if (unsubscribeActivateSession) {
     unsubscribeActivateSession();
     unsubscribeActivateSession = null;
   }
   window.removeEventListener('keydown', handleGlobalKeydown);
-  window.removeEventListener('pointerdown', handleGlobalPointerDown);
   window.removeEventListener('blur', flushAllPersistedStateNow);
   window.removeEventListener('pagehide', flushAllPersistedStateNow);
   document.removeEventListener('visibilitychange', handleVisibilityChange);
@@ -2990,6 +2995,7 @@ onBeforeUnmount(() => {
               :catalogs="catalogs"
               :selected-run-id="activeTeamRunId"
               :create-nonce="teamCreateNonce"
+              :initial-mode="teamInitialMode" :initial-goal="teamInitialGoal" :initial-workspace="teamInitialWorkspace" :selection="teamInitialSelection ?? defaultModel"
               @catalog="loadCatalog"
               @settings="showConnectionsModal = true"
               @session="selectSession"
@@ -3693,84 +3699,21 @@ onBeforeUnmount(() => {
         <!-- ── Persistent Composer Stack (Centered on New Session, Bottom-Docked After) ── -->
         <footer v-if="stageMode==='conversation'" key="persistent-composer-dock" class="composer-dock" aria-label="输入区">
           <div class="composer-frame">
-            <!-- Top Context Row above Composer (Workspace & Mode, matching DeepSeek Harness) -->
-            <div
-              v-if="!(isExternalSession && stageMode === 'conversation')"
-              class="composer-context-bar"
-            >
-              <div class="folder-inline-group">
-                <button
-                  type="button"
-                  class="context-trigger interactive"
-                  :title="effectiveWorkspacePath || '选择目录'"
-                  @click="handlePickOrAttachWorkspace"
-                >
-                  <FolderOpen :size="18" aria-hidden="true" />
-                  <span>
-                    {{
-                      effectiveWorkspacePath
-                        ? getPathBasename(effectiveWorkspacePath)
-                        : '选择目录'
-                    }}
-                  </span>
-                </button>
-                <button
-                  v-if="!isContinuingSession && draftWorkspacePath"
-                  type="button"
-                  class="ctrl-chip-clear interactive"
-                  title="移除目录"
-                  aria-label="移除目录"
-                  @click="clearDraftWorkspace"
-                >
-                  <X :size="14" aria-hidden="true" />
-                </button>
-              </div>
-
-              <div class="popup-anchor">
-                <button
-                  ref="modeTriggerRef"
-                  type="button"
-                  class="context-trigger interactive"
-                  :disabled="Boolean(activeSession && stageMode === 'conversation')"
-                  :title="getModeMeta(effectiveMode).description"
-                  aria-haspopup="listbox"
-                  :aria-expanded="activePopup === 'mode'"
-                  @click="
-                    !(activeSession && stageMode === 'conversation') && togglePopup('mode')
-                  "
-                >
-                  <span>{{ getModeMeta(effectiveMode).label }}</span>
-                  <ChevronDown v-if="!(activeSession && stageMode === 'conversation')" :size="15" aria-hidden="true" />
-                </button>
-
-                <Transition name="anchored-popup">
-                  <div
-                    v-if="activePopup === 'mode'"
-                    class="anchored-menu"
-                    role="listbox"
-                    aria-label="执行模式"
-                  >
-                    <button
-                      v-for="m in (['ask', 'isolated'] as SessionMode[])"
-                      :key="m"
-                      type="button"
-                      role="option"
-                      :aria-selected="draftMode === m"
-                      class="menu-option interactive"
-                      :class="{ 'menu-option--selected': draftMode === m }"
-                      @click="
-                        draftMode = m;
-                        activePopup = null;
-                      "
-                    >
-                      <span class="menu-opt-body">
-                        <span class="menu-opt-title">{{ getModeMeta(m).label }}</span>
-                        <span class="menu-opt-sub">{{ getModeMeta(m).description }}</span>
-                      </span>
-                    </button>
-                  </div>
-                </Transition>
-              </div>
+            <div v-if="!isExternalSession && (effectiveWorkspacePath || effectiveSkill || effectiveMode === 'isolated' || draftIntent !== 'normal')"
+              class="composer-context-bar" aria-label="当前任务选项">
+              <button v-if="draftIntent !== 'normal'" type="button" class="context-trigger interactive" @click="draftIntent='normal'">
+                {{ getIntentMeta(draftIntent).label }} <X :size="13" aria-label="移除" />
+              </button>
+              <button v-if="effectiveWorkspacePath" type="button" class="context-trigger interactive" :title="effectiveWorkspacePath"
+                @click="isContinuingSession ? handlePickOrAttachWorkspace() : clearDraftWorkspace()">
+                <FolderOpen :size="15" />{{ getPathBasename(effectiveWorkspacePath) }}<X v-if="!isContinuingSession" :size="13" aria-label="移除目录" />
+              </button>
+              <button v-if="effectiveMode === 'isolated'" type="button" class="context-trigger interactive" :disabled="isContinuingSession" @click="draftMode='ask'">
+                {{ getModeMeta(effectiveMode).label }} <X v-if="!isContinuingSession" :size="13" aria-label="移除" />
+              </button>
+              <button v-if="effectiveSkill" type="button" class="context-trigger interactive" :disabled="isContinuingSession" @click="draftSkillId=null">
+                {{ effectiveSkill.name }} <X v-if="!isContinuingSession" :size="13" aria-label="移除技能" />
+              </button>
             </div>
 
             <!-- Docked Pending Approval Strip -->
@@ -3859,126 +3802,17 @@ onBeforeUnmount(() => {
               ></textarea>
 
               <!-- Contextual Goal Parameters (shown ONLY when intent === 'goal') -->
-              <div v-if="draftIntent === 'goal'" class="composer-goal-row">
-                <label class="composer-goal-field composer-goal-field--wide">
-                  <span class="composer-goal-label">完成条件（可选）</span>
-                  <input
-                    v-model="draftGoalCompletion"
-                    type="text"
-                    class="composer-goal-input"
-                    placeholder=""
-                    aria-label="目标完成条件（可选）"
-                  />
-                </label>
-                <label class="composer-goal-field composer-goal-field--turns">
-                  <span class="composer-goal-label">最大轮次（1-100，可选）</span>
-                  <input
-                    v-model="draftGoalMaxTurns"
-                    type="number"
-                    min="1"
-                    max="100"
-                    step="1"
-                    inputmode="numeric"
-                    class="composer-goal-input mono"
-                    placeholder=""
-                    aria-label="目标最大轮次（1到100，可选）"
-                  />
-                </label>
-              </div>
-
               <div class="composer-controls">
-                <div class="composer-controls-left">
-                  <!-- Message Intent Selector (distinct from workspace/isolation) -->
-                  <div
-                    class="intent-switch"
-                    role="group"
-                    aria-label="消息意图"
-                  >
-                    <button
-                      v-for="intentOpt in (['normal', 'plan', 'goal'] as MessageIntent[])"
-                      :key="intentOpt"
-                      type="button"
-                      class="intent-btn interactive"
-                      :class="{ 'intent-btn--active': draftIntent === intentOpt }"
-                      :aria-pressed="draftIntent === intentOpt"
-                      :title="getIntentMeta(intentOpt).description"
-                      @click="draftIntent = intentOpt"
-                    >
-                      {{ getIntentMeta(intentOpt).label }}
-                    </button>
-                  </div>
-
-                  <!-- Skill Selector (when skills exist) -->
-                  <div v-if="skills.length > 0 || effectiveSkill" class="popup-anchor">
-                    <button
-                      ref="skillTriggerRef"
-                      type="button"
-                      class="ctrl-chip interactive"
-                      :class="{ 'ctrl-chip--accent': Boolean(effectiveSkill) }"
-                      :disabled="Boolean(activeSession && stageMode === 'conversation')"
-                      aria-haspopup="listbox"
-                      :aria-expanded="activePopup === 'skill'"
-                      @click="
-                        !(activeSession && stageMode === 'conversation') && togglePopup('skill')
-                      "
-                    >
-                      <span>{{ effectiveSkill ? effectiveSkill.name : '技能' }}</span>
-                    </button>
-
-                    <Transition name="anchored-popup">
-                      <div
-                        v-if="activePopup === 'skill'"
-                        class="anchored-menu anchored-menu--wide"
-                        role="listbox"
-                        aria-label="技能列表"
-                      >
-                        <div class="menu-search-box">
-                          <input
-                            v-model="skillFilter"
-                            type="text"
-                            class="field-input menu-search-input"
-                            placeholder=""
-                            aria-label="筛选技能"
-                          />
-                        </div>
-                        <button
-                          v-if="draftSkillId"
-                          type="button"
-                          class="menu-option interactive"
-                          @click="
-                            draftSkillId = null;
-                            activePopup = null;
-                          "
-                        >
-                          <span class="menu-opt-title">不使用技能</span>
-                        </button>
-                        <button
-                          v-for="sk in filteredSkills"
-                          :key="sk.id"
-                          type="button"
-                          role="option"
-                          :aria-selected="draftSkillId === sk.id"
-                          class="menu-option interactive"
-                          :class="{ 'menu-option--selected': draftSkillId === sk.id }"
-                          @click="
-                            draftSkillId = sk.id;
-                            activePopup = null;
-                          "
-                        >
-                          <span class="menu-opt-body">
-                            <span class="menu-opt-title">
-                              {{ sk.name }}
-                              <span v-if="sk.author" class="skill-author">· {{ sk.author }}</span>
-                            </span>
-                            <span class="menu-opt-sub">
-                              {{ sk.description }}
-                            </span>
-                          </span>
-                        </button>
-                        <button type="button" class="menu-action interactive" @click="openMarket">技能市场…</button>
-                      </div>
-                    </Transition>
-                  </div>
+                <div class="composer-controls-left" v-if="!isExternalSession">
+                  <button ref="plusTriggerRef" type="button" class="context-trigger interactive composer-plus-trigger" aria-label="添加工具或任务选项"
+                    aria-haspopup="menu" :aria-expanded="activePopup==='plus'" @click="togglePopup('plus')">
+                    <Plus :size="19" aria-hidden="true" />
+                  </button>
+                  <ComposerPlusMenu :open="activePopup==='plus'" :anchor-el="plusTriggerRef" :is-continuing-session="isContinuingSession"
+                    :intent="draftIntent" :mode="effectiveMode" :workspace-path="effectiveWorkspacePath" :skills="skills" :selected-skill-id="effectiveSkill?.id ?? null"
+                    @close="closePlus" @toggle-intent="setIntent" @pick-workspace="handlePickOrAttachWorkspace" @start-parallel="startParallelFromComposer"
+                    @toggle-isolated="draftMode=draftMode==='isolated'?'ask':'isolated'; closePlus(true)"
+                    @select-skill="id=>{ draftSkillId=id; closePlus(true) }" @open-market="openMarket" />
                 </div>
 
                 <!-- Right Controls: Model/Connection Selector + Send / Steer / Stop -->
@@ -4282,9 +4116,7 @@ onBeforeUnmount(() => {
                   </span>
                   <span class="mono">
                     {{
-                      activeGoal.maxTurns !== null
-                        ? `${activeGoal.turns}/${activeGoal.maxTurns} 轮`
-                        : `第 ${activeGoal.turns} 轮`
+                      `第 ${activeGoal.turns} 轮`
                     }}
                   </span>
                 </div>
@@ -4434,6 +4266,7 @@ onBeforeUnmount(() => {
       @browse-catalog="loadCatalog"
       @retry-catalog="handleRetryCatalog"
       @connection-saved="handleConnectionSaved"
+      @provider-connected="receiveConnection"
       @groups-changed="refreshStateAndActivityQuietly"
       @toast="pushToast"
     />

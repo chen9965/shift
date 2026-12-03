@@ -2,6 +2,9 @@ import type {
   ActivitySnapshot,
   AppStateSnapshot,
   ArtifactLocation,
+  ConnectCatalogEntry,
+  ConnectProviderInput,
+  ConnectProviderResult,
   Connection,
   ConnectionConfig,
   ConnectionGroup,
@@ -180,6 +183,25 @@ export const shiftApi = {
   getConnectionProviders(): Promise<ConnectionProviderGuide[]> {
     return requestApi<ConnectionProviderGuide[]>('/api/connections/providers', {
       method: 'GET',
+    });
+  },
+
+  getConnectCatalog(): Promise<ConnectCatalogEntry[]> {
+    return requestApi<ConnectCatalogEntry[]>('/api/connect/catalog', {
+      method: 'GET',
+    });
+  },
+
+  connectProvider(input: ConnectProviderInput): Promise<ConnectProviderResult> {
+    const body: Record<string, string> = {
+      providerId: input.providerId,
+    };
+    if (typeof input.apiKey === 'string' && input.apiKey.trim().length > 0) {
+      body.apiKey = input.apiKey.trim();
+    }
+    return requestApi<ConnectProviderResult>('/api/connect', {
+      method: 'POST',
+      body: JSON.stringify(body),
     });
   },
 

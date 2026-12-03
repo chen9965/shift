@@ -1,14 +1,15 @@
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
-import { resolveSource, searchSkills } from 'skills';
+import { resolveSource } from 'skills';
+import { z } from 'zod';
+import { publicJson, unpackRepository, type PublicFetch } from './market-network.js';
 import { parse as parseYaml } from 'yaml';
 import { fail, type Data } from './protocol.js';
 
-const git = promisify(execFile);
+
 const repoName = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_.-]{1,100}$/;
+export const registryHost = /^(?!.*\.(?:localhost|local|internal|test|invalid|example)$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 export const revisionPattern = /^[a-f0-9]{40}$/;
 export const marketHash = (text: string) => createHash('sha256').update(text).digest('hex');
 export function githubRepo(input: string) {
@@ -60,50 +61,22 @@ export async function githubSources(page: number, signal: AbortSignal) {
     source: 'GitHub',
   };
 }
-export async function findSkills(query: string, signal: AbortSignal) {
-  const result = await searchSkills(query, { limit: 40, signal, config: { telemetry: false } });
-  return {
-    skills: result.skills.flatMap((s) => {
-      const repo = s.source.slice(0, s.source.lastIndexOf('@'));
-      return repoName.test(repo)
-        ? [
-            {
-              repository: githubRepo(repo),
-              name: s.name,
-              installs: s.installs ?? null,
-              source: s.url || 'https://github.com/' + repo,
-            },
-          ]
-        : [];
-    }),
-    source: 'skills.sh',
-    observedAt: Date.now(),
-  };
+const indexed = z.object({ source: z.string(), name: z.string(), installs: z.number().nonnegative().nullish() });
+function hits(skills: z.infer<typeof indexed>[]) {
+  return skills.filter(s => (repoName.test(s.source) || registryHost.test(s.source)) && s.name.trim() && s.name.length <= 160).map(s => ({
+    repository: registryHost.test(s.source) ? s.source.toLowerCase() : githubRepo(s.source), name: s.name, installs: s.installs ?? null,
+    source: (registryHost.test(s.source) ? 'https://' : 'https://github.com/') + s.source,
+  }));
 }
-export async function gitHead(repository: string, signal: AbortSignal) {
-  const { stdout } = await git(
-    'git',
-    ['-c', 'credential.helper=', 'ls-remote', '--exit-code', 'https://github.com/' + repository + '.git', 'HEAD'],
-    gitOptions(signal),
-  );
-  const revision = stdout.split(/\s+/)[0];
-  if (!revision || !revisionPattern.test(revision))
-    fail(502, 'github_revision', 'GitHub 未报告该仓库的提交版本。');
-  return revision;
+export async function rankedSkills(net: PublicFetch, page: number, signal: AbortSignal) {
+  const data = z.object({ skills: z.array(indexed), hasMore: z.boolean() }).parse(
+    await publicJson(net, 'https://skills.sh/api/skills/all-time/' + (page - 1), signal));
+  return { skills: hits(data.skills), page, hasNext: data.hasMore, source: 'skills.sh', observedAt: Date.now() };
 }
-function gitOptions(signal: AbortSignal) {
-  return {
-    signal,
-    timeout: 90000,
-    windowsHide: true,
-    maxBuffer: 1024 * 1024,
-    env: {
-      ...process.env,
-      GIT_TERMINAL_PROMPT: '0',
-      GCM_INTERACTIVE: 'never',
-      GIT_LFS_SKIP_SMUDGE: '1',
-    },
-  };
+export async function findSkills(net: PublicFetch, query: string, signal: AbortSignal) {
+  const data = z.object({ skills: z.array(indexed) }).parse(
+    await publicJson(net, 'https://skills.sh/api/search?' + new URLSearchParams({ q: query }), signal));
+  return { skills: hits(data.skills), source: 'skills.sh', observedAt: Date.now() };
 }
 export function contentPath(parent: string, relative: string) {
   const file = path.resolve(parent, relative),
@@ -120,7 +93,7 @@ export async function discardStage(parent: string, stage: string) {
 }
 export class RepositorySnapshots {
   private pending = new Map<string, Promise<string>>();
-  constructor(private root: string) {}
+  constructor(private root: string, private net: PublicFetch) {}
   get(repository: string, revision: string, signal: AbortSignal) {
     if (!revisionPattern.test(revision)) fail(400, 'github_revision', '需要完整的 Git 提交版本。');
     const key = marketHash(repository + '@' + revision);
@@ -146,34 +119,7 @@ export class RepositorySnapshots {
     await mkdir(this.root, { recursive: true });
     const stage = await mkdtemp(path.join(this.root, '.stage-'));
     try {
-      const opts = gitOptions(signal);
-      const run = (args: string[]) =>
-        git(
-          'git',
-          [
-            '-c',
-            'core.hooksPath=' + path.join(this.root, 'disabled-hooks'),
-            '-c',
-            'credential.helper=',
-            '-C',
-            stage,
-            ...args,
-          ],
-          opts,
-        );
-      await run(['init', '-q', '--template=']);
-      await run([
-        'fetch',
-        '--quiet',
-        '--depth=1',
-        '--no-tags',
-        'https://github.com/' + repository + '.git',
-        revision,
-      ]);
-      await run(['checkout', '-q', '--detach', 'FETCH_HEAD']);
-      const head = await run(['rev-parse', 'HEAD']);
-      if (head.stdout.trim() !== revision)
-        fail(502, 'github_revision', '下载的 Git 版本与所选版本不一致。');
+      await unpackRepository(this.net, repository, revision, stage, signal);
       await rename(stage, target);
       return target;
     } finally {

@@ -49,6 +49,10 @@ const props = defineProps<{
   changed: number;
   selectedRunId?: string | null;
   createNonce?: number;
+  initialGoal?: string;
+  initialWorkspace?: string | null;
+  initialMode?: SessionMode;
+  selection?: ModelSelection | null;
 }>();
 
 const emit = defineEmits<{
@@ -77,7 +81,11 @@ const summaries = ref<TeamSummary[]>([]);
 const run = ref<TeamRun | null>(null);
 
 // Goal editor state
-const goal = ref('');
+const goal = ref(props.initialGoal ?? '');
+const custom = ref(false);
+const autoOverride = ref<ModelSelection | null>(null);
+const autoChoice = computed(() => autoOverride.value ?? props.selection ?? null);
+const autoModelButton = ref<HTMLButtonElement | null>(null);
 const planned = ref(false);
 const singleSplitOptIn = ref(false);
 const planner = ref<ModelSelection | null>(null);
@@ -85,8 +93,8 @@ const workers = ref<Worker[]>([]);
 const workerOptionsOpen = reactive<Record<string, boolean>>({});
 const manual = ref<Assignment[]>([]);
 const editing = ref<Assignment[] | null>(null);
-const workspace = ref<string | null>(null);
-const mode = ref<SessionMode>('ask');
+const workspace = ref<string | null>(props.initialWorkspace ?? null);
+const mode = ref<SessionMode>(props.initialMode ?? 'ask');
 const directTaskId = ref(createUuid());
 
 // Run inspection state
@@ -102,6 +110,7 @@ const anchor = ref<HTMLElement | null>(null);
 const editRevision = ref(0);
 
 const activeChoice = computed<ModelSelection | null>(() => {
+  if (picker.value === '@automatic') return autoChoice.value;
   if (picker.value === '@planner') {
     return planner.value;
   }
@@ -124,6 +133,7 @@ const complete = computed(() => {
   if (!goal.value.trim()) {
     return false;
   }
+  if (!custom.value) return true;
   if (workers.value.length === 0 || !workers.value.every((w) => w.connectionId && w.model)) {
     return false;
   }
@@ -305,7 +315,9 @@ function choose(s: ModelSelection): void {
   if (!s.model) {
     return;
   }
-  if (picker.value === '@planner') {
+  if (picker.value === '@automatic') {
+    autoOverride.value = s;
+  } else if (picker.value === '@planner') {
     planner.value = s;
   } else if (picker.value === '@add-worker') {
     workers.value.push({
@@ -442,6 +454,11 @@ watch(
   (nonce, prev) => {
     if (typeof nonce === 'number' && nonce > 0 && nonce !== prev) {
       beginNew();
+      goal.value = props.initialGoal ?? '';
+      workspace.value = props.initialWorkspace ?? null;
+      mode.value = props.initialMode ?? 'ask';
+      custom.value = false;
+      autoOverride.value = null;
     }
   },
 );
@@ -496,6 +513,11 @@ async function create(): Promise<void> {
     return;
   }
   const cleanGoal = goal.value.trim();
+  if (!custom.value && !autoChoice.value?.model) {
+    anchor.value = autoModelButton.value;
+    picker.value = '@automatic';
+    return;
+  }
   const useDirectSingle = isSingleDirectMode.value;
   const tasksPayload: Assignment[] | undefined = useDirectSingle
     ? [
@@ -510,7 +532,9 @@ async function create(): Promise<void> {
       ? undefined
       : manual.value;
 
-  const data = {
+  const data = !custom.value ? {
+    goal: cleanGoal, automatic: true, selection: autoChoice.value, mode: mode.value, workspacePath: workspace.value,
+  } : {
     goal: cleanGoal,
     planner: !useDirectSingle && planned.value ? planner.value : null,
     workers: workers.value,
@@ -521,6 +545,8 @@ async function create(): Promise<void> {
 
   if (await mutate('/api/teams', { ...data, id: requestFor(data) })) {
     goal.value = '';
+    custom.value = false;
+    autoOverride.value = null;
     workers.value = [];
     planned.value = false;
     singleSplitOptIn.value = false;
@@ -660,6 +686,10 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
           />
         </div>
 
+        <button type="button" class="tw-link" aria-controls="team-custom" :aria-expanded="custom" @click="custom = !custom">
+          <SlidersHorizontal :size="15" />自定义分工
+        </button>
+        <div id="team-custom" v-if="custom" class="tw-custom">
         <section class="tw-block">
           <header>
             <h3>执行模型</h3>
@@ -809,12 +839,16 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
           :workers="workers"
         />
 
+        </div>
         <div class="tw-actions">
-          <button type="button" class="tw-link tw-folder" @click="pickFolder">
+          <button v-if="!custom" ref="autoModelButton" type="button" class="tw-link" @click="openPicker('@automatic', $event)">
+            {{ autoChoice?.model || '选择模型' }} <ChevronDown :size="14" />
+          </button>
+          <button v-if="custom" type="button" class="tw-link tw-folder" @click="pickFolder">
             <FolderOpen :size="16" />{{ workspace || '选择文件夹' }}
           </button>
           <button
-            v-if="workspace"
+            v-if="custom && workspace"
             type="button"
             class="tw-icon"
             aria-label="移除文件夹"
@@ -825,17 +859,17 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
           >
             <X :size="14" />
           </button>
-          <select v-model="mode" aria-label="工作方式">
+          <select v-if="custom" v-model="mode" aria-label="工作方式">
             <option value="ask">交互执行</option>
             <option value="plan">只读</option>
             <option v-if="workspace" value="isolated">Git 隔离</option>
           </select>
           <button type="submit" class="tw-primary" :disabled="busy || !complete">
-            {{ !isSingleDirectMode && planned ? '生成分工' : '开始执行' }}
+            {{ custom && !isSingleDirectMode && planned ? '生成分工' : '开始' }}
           </button>
         </div>
 
-        <small v-if="workspace && workers.length > 1" class="tw-note">
+        <small v-if="custom && workspace && workers.length > 1" class="tw-note">
           {{
             mode === 'ask'
               ? '同一目录中的写入任务依次执行。'

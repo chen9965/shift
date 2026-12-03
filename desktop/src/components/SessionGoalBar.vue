@@ -23,12 +23,7 @@ const expanded = ref(false);
 
 const statusMeta = computed(() => getGoalStatusMeta(props.goal.status));
 
-const turnsLabel = computed(() => {
-  if (props.goal.maxTurns !== null && props.goal.maxTurns > 0) {
-    return `${props.goal.turns}/${props.goal.maxTurns} 轮`;
-  }
-  return `第 ${props.goal.turns} 轮`;
-});
+const turnsLabel = computed(() => `第 ${props.goal.turns} 轮`);
 
 const hasDetails = computed(
   () =>

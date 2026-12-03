@@ -8,6 +8,14 @@ import { withMutation } from './workspace-access.js';
 
 const shortPath = z.string().min(1).max(2048);
 const specs = {
+  find_skills: {
+    description: 'Find enabled, locally installed skills by name, author or description. Returns identifiers for use_skill.',
+    schema: z.object({ query: z.string().max(300).default('') }),
+  },
+  use_skill: {
+    description: 'Load an installed skill by its identifier. With path, read one of its bundled text resources.',
+    schema: z.object({ id: z.string().max(160), path: shortPath.optional() }),
+  },
   read_handoff: {
     description: 'Read a verified file written by a direct dependency in this team run. Use the receipt seq from the assignment and nextOffset to read further.',
     schema: z.object({ seq: z.number().int().positive(), offset: z.number().int().nonnegative().default(0) }),
@@ -68,6 +76,8 @@ export interface Context {
   pendingTools: Set<Promise<string>>;
   responseStarted?: () => void;
   readSkillResource?: (path: string) => Promise<string>;
+  findSkills?: (query: string) => unknown;
+  useSkill?: (id: string, path?: string) => Promise<string>;
   readHandoff?: (seq: number, offset: number) => Promise<unknown>;
   emit(kind: string, data: Data): void;
   approve(name: string, detail: string): Promise<boolean>;
@@ -75,6 +85,8 @@ export interface Context {
 export function toolsFor(ctx: Context) {
   return toolSpecs.filter(
     (t) => t.function.name === 'read_handoff' ? !!ctx.readHandoff :
+      t.function.name === 'find_skills' ? !!ctx.findSkills :
+      t.function.name === 'use_skill' ? !!ctx.useSkill :
       t.function.name === 'read_skill_resource' ? !!ctx.readSkillResource :
       t.function.name === 'set_plan' ||
       (ctx.session.executionPath &&
@@ -240,7 +252,12 @@ export async function runTool(
   try {
     let result: unknown;
     const root = ctx.session.executionPath;
-    if (name === 'read_handoff') {
+    if (name === 'find_skills' && ctx.findSkills) {
+      result = ctx.findSkills(specs.find_skills.schema.parse(input).query);
+    } else if (name === 'use_skill' && ctx.useSkill) {
+      const args = specs.use_skill.schema.parse(input);
+      result = await ctx.useSkill(args.id, args.path);
+    } else if (name === 'read_handoff') {
       if (!ctx.readHandoff) throw new Error('此任务没有已授权的上游文件。');
       const { seq, offset } = specs.read_handoff.schema.parse(input);
       result = await ctx.readHandoff(seq, offset);

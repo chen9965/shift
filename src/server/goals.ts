@@ -25,6 +25,7 @@ interface Goal extends ModelSelection {
 const checkpoint = z.object({
   status: z.enum(['continue', 'completed', 'blocked']),
   summary: z.string().trim().min(1).max(2000),
+  delivered: z.string().trim().min(1).max(4000).optional(),
 });
 export const goalAction = z
   .object({ action: z.enum(['pause', 'resume', 'stop']), requestId: z.uuid() })
@@ -79,12 +80,18 @@ export class GoalOutput {
     return lines.slice(0, -1).join('\n').trimEnd();
   }
 }
-function observed(events: Event[]) {
+function observed(events: Event[], delivered?: string) {
   const evidence: string[] = [],
     changes: string[] = [];
   for (const e of events) {
     const d: Data = e.data;
-    if (e.kind === 'assistant.message' && String(d.text ?? '').trim()) evidence.push('回复 #' + e.seq);
+    if (e.kind === 'assistant.message' && String(d.text ?? '').trim()) {
+      const text = String(d.text).trim().replace(/\s+/g, ' ');
+      evidence.push('回复 #' + e.seq);
+      const excerpt = delivered?.replace(/\s+/g, ' ');
+      if (excerpt && text.includes(excerpt))
+        changes.push(createHash('sha256').update('reply:' + excerpt).digest('hex'));
+    }
     if (e.kind === 'tool.result' && d.ok === true && d.name !== 'set_plan') {
       const value = String(d.output ?? '');
       let file = '';
@@ -189,6 +196,7 @@ export class Goals {
       g.completion ? '用户给出的完成条件：' + g.completion : '',
       g.summary ? '上轮进度：' + g.summary : '',
       '正常给出本轮交付或进展。在回复的最后单独一行写 SHIFT_GOAL 后接 JSON，包含 status（completed、continue 或 blocked）与 summary（具体进展、证据或需要用户做的决定）。达到目标时交付结果。有获准的下一步且本轮取得进展才继续。缺少条件时说明阻碍。',
+      '纯文字任务若需要跨轮继续，在 JSON 的 delivered 字段逐字引用本轮交付给用户的一段新内容。已完成时直接返回 completed。',
     ]
       .filter(Boolean)
       .join('\n');
@@ -196,7 +204,7 @@ export class Goals {
   finish(id: string, turnId: string, state: Status, error: string, output: GoalOutput) {
     const g = this.read(id);
     if (!g || g.turnId !== turnId) return;
-    const receipt = observed(this.store.turnEvents(id, turnId));
+    const receipt = observed(this.store.turnEvents(id, turnId), output.verdict?.delivered);
     const novel = receipt.changes.filter((x) => !g.progress.includes(x));
     g.evidence = [...g.evidence, ...receipt.evidence].slice(-120);
     g.progress = [...new Set([...g.progress, ...novel])].slice(-300);
@@ -207,7 +215,8 @@ export class Goals {
     const verdict = output.verdict;
     g.summary = error || verdict?.summary || '模型未返回目标进度，已保留本轮记录。';
     if (state !== 'completed') g.status = state === 'failed' ? 'blocked' : 'paused';
-    else if (!verdict || verdict.status === 'blocked') g.status = 'blocked';
+    else if (!verdict) g.status = 'paused';
+    else if (verdict.status === 'blocked') g.status = 'blocked';
     else if (verdict.status === 'completed' && receipt.evidence.length) g.status = 'completed';
     else if (verdict.status === 'completed') {
       g.status = 'blocked';
@@ -217,7 +226,7 @@ export class Goals {
       g.summary += ' 已达到轮数上限。';
     } else if (!novel.length) {
       g.status = 'paused';
-      g.summary += ' 本轮没有新的工具或计划进度。';
+      g.summary += ' 本轮没有产生新的回复、工具结果或已完成的计划项。';
     }
     this.save(id, g);
     return g.status === 'active' ? g.id : undefined;

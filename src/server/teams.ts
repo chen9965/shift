@@ -10,6 +10,8 @@ import { pathsOverlap } from './workspace-access.js';
 import {
   captureReceipt,
   createTeam,
+  automaticTeam,
+  automaticProposal,
   plannerPrompt,
   readProposal,
   teamAction,
@@ -116,16 +118,22 @@ export class Teams {
   }
 
   async create(raw: unknown, grant: (p: string) => Promise<string>) {
-    const data = createTeam.parse(raw);
-    const fingerprint = signature(data);
+    const intent = raw && typeof raw === 'object' && 'automatic' in raw ? automaticTeam.parse(raw) : createTeam.parse(raw);
+    const fingerprint = signature(intent);
     const existing = () => {
-      const prior = this.store.db.prepare('SELECT fingerprint FROM team_runs WHERE id=?').get(data.id);
+      const prior = this.store.db.prepare('SELECT fingerprint FROM team_runs WHERE id=?').get(intent.id);
       if (!prior) return null;
       if (prior.fingerprint !== fingerprint) fail(409, 'team_conflict', '该请求已用于不同的任务。');
-      return this.get(data.id);
+      return this.get(intent.id);
     };
     const prior = existing();
     if (prior) return prior;
+    const automatic = 'automatic' in intent;
+    const planner = automatic ? intent.selection || this.engine.connections.defaultSelection() : intent.planner;
+    if (automatic && !planner) fail(409, 'select_model', '请选择一个已连接的模型。');
+    const data = automatic
+      ? { id: intent.id, goal: intent.goal, automatic: true, planner, workers: [], workspacePath: intent.workspacePath, mode: intent.mode, tasks: undefined }
+      : intent;
     if (new Set(data.workers.map((w) => w.id)).size !== data.workers.length)
       fail(400, 'worker_duplicate', '执行席位编号重复。');
     if (data.planner) this.engine.connections.selection(data.planner.connectionId, data.planner.model);
@@ -434,8 +442,17 @@ export class Teams {
     } else if (run.status !== 'cancelled') {
       if (status === 'completed') {
         try {
-          run.tasks = readProposal(a.result, run.workers);
-          run.status = 'review';
+          if (run.automatic && run.planner) {
+            const { connectionId, model } = run.planner;
+            const selection = this.engine.connections.chooseModel(connectionId, true) || model;
+            const plan = automaticProposal(a.result, selection, connectionId);
+            run.tasks = plan.tasks;
+            run.workers = plan.workers;
+            run.status = 'running';
+          } else {
+            run.tasks = readProposal(a.result, run.workers);
+            run.status = 'review';
+          }
         } catch (e) {
           a.status = 'failed';
           a.error = reason(e);

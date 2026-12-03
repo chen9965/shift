@@ -203,6 +203,32 @@ export interface ModelSelection {
   model: string | null;
 }
 
+export interface ConcreteModelSelection {
+  connectionId: string;
+  model: string;
+}
+
+export interface ConnectCatalogEntry {
+  id: string;
+  label: string;
+  kind: ConnectionKind;
+  requiresKey: boolean;
+  configured: boolean;
+  modelCount: number;
+}
+
+export interface ConnectProviderInput {
+  providerId: string;
+  apiKey?: string;
+}
+
+export interface ConnectProviderResult {
+  connection: Connection;
+  selection: ConcreteModelSelection | null;
+  modelCount: number;
+  detail?: string;
+}
+
 export interface Skill {
   id: string;
   name: string;
@@ -216,6 +242,7 @@ export interface AppStateSnapshot {
   connections: Connection[];
   skills: Skill[];
   teams?: TeamSummary[];
+  selection?: ConcreteModelSelection | null;
 }
 
 export interface CreateSessionInput {

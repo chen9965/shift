@@ -13,6 +13,7 @@ export interface ShiftDesktopBridge {
   revealInFolder(targetPath: string): Promise<boolean>;
   notifyAttention(payload: ShiftNotificationPayload): Promise<boolean>;
   onActivateSession(listener: (sessionId: string) => void): () => void;
+  onConnectionsChanged(listener: () => void): () => void;
 }
 
 const platform = typeof process !== 'undefined' && typeof process.platform === 'string'
@@ -21,6 +22,11 @@ const platform = typeof process !== 'undefined' && typeof process.platform === '
 
 const bridge: ShiftDesktopBridge = {
   platform,
+  onConnectionsChanged(listener) {
+    const handler = () => listener();
+    ipcRenderer.on('shift:connection-changed', handler);
+    return () => { ipcRenderer.removeListener('shift:connection-changed', handler); };
+  },
   openExternal: (address) => ipcRenderer.invoke('shift:open-provider-guide', address),
 
   setTheme(theme: 'light' | 'dark'): Promise<void> {

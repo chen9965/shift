@@ -1,6 +1,6 @@
 {
   "name": "@shift-run/desktop",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "description": "Shift Windows desktop client",
   "license": "MIT",
@@ -58,9 +58,10 @@
       }
     ],
     "directories": {
-      "output": "release"
+      "output": "release/${version}"
     },
     "win": {
+      "artifactName": "Shift-Setup-${version}-${arch}.${ext}",
       "target": [
         {
           "target": "nsis",

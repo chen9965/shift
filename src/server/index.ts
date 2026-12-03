@@ -17,6 +17,7 @@ import { legacySessions } from './legacy.js';
 import { activity, activityKinds } from './activity.js';
 import { inspectConnection } from './account.js';
 import { ModelCatalogs } from './models.js';
+import { Connect } from './connect.js';
 import { SkillMarket } from './market.js';
 import { diff, apply, resolveReviewBase } from './git.js';
 import { Transcripts } from './transcript-library.js';
@@ -94,7 +95,8 @@ export async function startShift(options: ServiceOptions) {
   }
   const connections = new Connections(store, options.secrets),
     catalogs = new ModelCatalogs(connections, dir),
-    market = new SkillMarket(store),
+    connect = new Connect(store, connections, catalogs),
+    market = new SkillMarket(store, options.marketFetch),
     engine = new Engine(store, connections, market),
     transcripts = new Transcripts(store);
   const workspaceGrants = new Set<string>(),
@@ -193,7 +195,9 @@ export async function startShift(options: ServiceOptions) {
       const resource = route.split('/').slice(2);
       let data: unknown;
       if (route === '/api/state' && !post)
-        data = { sessions: store.list().map(publicSession), connections: connections.list(), skills: market.available(), teams: teams.list() };
+        data = { sessions: store.list().map(publicSession), selection: connections.defaultSelection(), connections: connections.list(), skills: market.available(), teams: teams.list() };
+      else if (!post && route === '/api/connect/catalog') data = connect.catalog();
+      else if (post && route === '/api/connect') data = await connect.configure(input);
       else if (route === '/api/teams')
         data = post ? await teams.create(input, workspace) : teams.list();
       else if (resource[0] === 'teams' && resource[1] && resource.length === 2)
@@ -201,7 +205,10 @@ export async function startShift(options: ServiceOptions) {
       else if (resource[0] === 'market' && resource.length === 2) {
         const params = u.searchParams, refresh = params.get('refresh') === '1';
         const repo = params.get('repository') || '', name = params.get('name') || '', revision = params.get('revision');
-        if (!post && resource[1] === 'sources') data = await market.sources(Number(params.get('page') || '1'), refresh);
+        if (!post && resource[1] === 'discover') data = await market.discover(Number(params.get('page') || '1'), refresh);
+        else if (!post && resource[1] === 'installed-detail') data = await market.installedDetail(params.get('id') || '');
+        else if (!post && resource[1] === 'update') data = await market.updateInfo(params.get('id') || '');
+        else if (!post && resource[1] === 'sources') data = await market.sources(Number(params.get('page') || '1'), refresh);
         else if (!post && resource[1] === 'search') data = await market.search(params.get('q') || '', refresh);
         else if (!post && resource[1] === 'repository') data = await market.repository(repo, refresh, revision);
         else if (!post && resource[1] === 'detail') data = await market.detail(repo, name, revision);
@@ -472,6 +479,6 @@ export async function startShift(options: ServiceOptions) {
       lock.close();
     })());
   }
-  return { origin, launchUrl: newLaunchUrl(), newLaunchUrl, close,
+  return { origin, launchUrl: newLaunchUrl(), newLaunchUrl, close, configure: (input: unknown) => connect.configure(input),
     isProviderGuide: (address: string) => providerGuides.some((provider) => provider.docs === address) };
 }

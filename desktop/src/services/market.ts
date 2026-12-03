@@ -14,6 +14,18 @@ export interface Hit {
   installs: number | null;
   source: string;
 }
+export interface DiscoverPage {
+  skills: Hit[];
+  page: number;
+  hasNext: boolean;
+  observedAt: number;
+  source: string;
+}
+export interface SearchPage {
+  skills: Hit[];
+  observedAt: number;
+  source?: string;
+}
 export interface Collection extends Source {
   revision: string | null;
   skills: { name: string; description: string; ambiguous: boolean }[];
@@ -24,7 +36,7 @@ export interface Employee extends Skill {
   repository: string;
   state: InstallState;
   license: string | null;
-  origin: 'github' | 'local';
+  origin: 'github' | 'local' | 'registry';
 }
 export interface Detail extends Omit<Employee, 'version'> {
   revision: string;
@@ -41,26 +53,43 @@ export interface WorkRecord {
   acceptedPatches: number;
   tasks: Session[];
 }
-function get<T>(route: string, fields: Record<string, string> = {}) {
-  return requestApi<T>('/api/market/' + route + '?' + new URLSearchParams(fields));
+export interface UpdateCheck {
+  current: string;
+  latest: string;
+  detail: Detail | null;
 }
+
+function get<T>(route: string, fields: Record<string, string> = {}) {
+  const params = new URLSearchParams(fields).toString();
+  return requestApi<T>('/api/market/' + route + (params ? '?' + params : ''));
+}
+
 function post<T>(route: string, input: object) {
   return requestApi<T>('/api/market/' + route, { method: 'POST', body: JSON.stringify(input) });
 }
+
 export const marketApi = {
+  discover: (page = 1) => get<DiscoverPage>('discover', { page: String(page) }),
   installed: () => get<Employee[]>('installed'),
+  installedDetail: (id: string) => get<Detail>('installed-detail', { id }),
+  update: (id: string) => get<UpdateCheck>('update', { id }),
   localSources: () => get<Source[]>('local-sources'),
   sources: (page: number) =>
     get<{ sources: Source[]; hasNext: boolean; observedAt: number }>('sources', {
       page: String(page),
     }),
-  search: (q: string) => get<{ skills: Hit[]; observedAt: number }>('search', { q }),
+  search: (q: string) => get<SearchPage>('search', { q }),
   collection: (repository: string) => get<Collection>('repository', { repository }),
   detail: (repository: string, name: string, revision?: string | null) =>
     get<Detail>('detail', { repository, name, ...(revision ? { revision } : {}) }),
   pick: () => post<Collection | null>('pick-local', {}),
-  install: (d: Detail) =>
-    post<Employee>('install', { repository: d.repository, name: d.name, revision: d.revision }),
+  install: (d: Detail, replacesId?: string) =>
+    post<Employee>('install', {
+      repository: d.repository,
+      name: d.name,
+      revision: d.revision,
+      ...(replacesId ? { replacesId } : {}),
+    }),
   state: (id: string, state: InstallState) => post<Employee>('state', { id, state }),
   report: (id: string) => get<WorkRecord>('report', { id }),
 };

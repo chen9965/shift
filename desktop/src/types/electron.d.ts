@@ -7,6 +7,7 @@ export interface ShiftNotificationPayload {
 }
 
 export interface ShiftDesktopBridge {
+  onConnectionsChanged?(listener: () => void): () => void;
   readonly platform: string;
   setTheme(theme: 'light' | 'dark'): Promise<void>;
   revealInFolder(targetPath: string): Promise<boolean>;

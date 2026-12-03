@@ -1,111 +1,20 @@
 # Contributing
 
-> 两个前提：这个项目由**一个人**维护，并且**零运行时依赖**是硬约束。
-> 下面每一条都是为了让你的一次贡献能真的被合进来。
+Shift 是面向 Windows 的桌面 Agent Harness。桌面界面使用 Vue，Electron 负责操作系统集成，本机服务负责模型连接、会话、技能和并行任务。
 
----
+## 设计和实现
 
-## 最有价值的贡献：一份可复现的失败记录
+开发重要功能时，先沿用户的实际操作走一遍 Shift，再看同领域中已经被广泛使用的产品。Mobbin 的产品流程可用来比较操作顺序、状态切换、动效和返回路径。实现协议、调度和存储时，直接阅读成熟开源项目的维护方源码、文档和错误处理。选择与当前问题相符的做法，并说明哪里需要适配 Shift。
 
-比 PR 更有用的是：**一次 shift 跑挂了，你把现场留下来了。**
+复用库、源码或资源时保留相应许可和署名。桌面包中的第三方说明由 `scripts/distribution-notices.mjs` 生成。在 PR 中说明用户能完成什么操作、参照了哪些实现，以及已经核对了什么。日常修复可以直接沿用项目已有机制。
 
-开 issue 时带上这三样：
+## 报告问题
 
-```
-1. .shift/config.json          （把 token 和路径脱敏，见 docs/14-PUBLIC-DATA-SPEC.md）
-2. .shift/sessions/<id>/session.json
-3. 出问题那个 worker 的 log.txt 最后 100 行
-```
-
-有了这三样，绝大多数问题不用复现就能定位。
-没有这三样，我只能回你"信息不够"。
-
----
-
-## 提 PR 的规则
-
-### 会合的
-
-- 一个 PR 只做**一个行为**
-- 行为可测的地方带测试（`split` / `guard` / `churn` 这三个纯函数必须有）
-- `npm run smoke` 通过
-- 中文或英文都行，代码注释用英文
-
-### 不会合的（请不要浪费时间）
-
-| 类型 | 为什么 |
-|---|---|
-| **引入任何运行时依赖** | 零依赖是产品承诺。`npm ls --omit=dev` 必须只有自己 |
-| **加 Web UI / 桌面端** | 明确不在范围内。TUI 是终点 |
-| **调用模型 API** | shift 只驱动用户已有的 harness。加 API 调用会改变产品性质 |
-| **改 `HourBucket` 的字段** | 那是实验数据格式。改了历史数据就对不上 |
-| **把"越界即丢弃"改成"警告"** | 那是产品的核心差异点。想讨论可以开 issue，但不要直接提 PR |
-| **加遥测 / 分析 / 崩溃上报** | shift 不联网。这是卖点 |
-| **改 license** | MIT 是承诺 |
-
-### 关于"能不能加个 X"
-
-先开 issue 问。很多看起来合理的功能，会因为"零依赖"或"不联网"被拒。
-
-**拒绝通常不是因为不想要，是因为它会让某个更重要的承诺失效。**
-
----
-
-## 代码规范
-
-### 硬约束
-
-```bash
-npm ls --omit=dev     # 必须只有 @shift-run/cli 自己
-```
-
-只能用 Node 标准库：`node:child_process` / `node:fs/promises` / `node:path` / `node:util`。
-
-ANSI 颜色、表格、进度条全部手写在 `src/util/ansi.ts` 里。
-
-### 错误处理
-
-```ts
-// 用户能自己解决的
-throw new ShiftError('worktree path too long', 'Move the repo to C:\\s\\ or set worktreeRoot.');
-// 我们的 bug —— 让它抛上去
-```
-
-**不要 `try {} catch { console.log('error') }`。** 那是把 bug 藏起来。
-
-### 注释
-
-只写"为什么"，不写"是什么"。
-
-```ts
-// ✅ Windows 上 detached 会给子进程造一个关不掉的独立控制台
-// ❌ spawn a detached process
-```
-
-### 平台
-
-三个平台都要考虑。Windows 不是二等公民 —— 大部分用户在那儿。
-
-已知的 Windows 坑见 `docs/15-FIELD-NOTES.md`。
-
----
+请附上 Shift 版本、实际操作步骤、观察到的结果和相关错误提示。模型连接问题请注明提供方、协议，以及问题发生在读取目录还是执行任务时。并行问题请注明受影响的任务和依赖关系。分享日志或截图前移除密钥、账户信息和私有任务内容。
 
 ## 本地开发
 
-```bash
-npm install
-npm run build
-node dist/cli.js --help
-
-# 用假 agent 跑全流程，不烧钱
-npm run smoke
-```
-
-**不要用真实 agent 跑测试。** 那是烧钱，而且慢。
-
-`scripts/fake-agent.mjs` 可以模拟五种行为（正常 / 越界 / 撞 locked / 挂掉 / 空转）。
-
----
+使用 Node.js 24。安装、构建和启动命令见 [README](README.md)。后端在 `src/server`，团队运行的数据结构在 `src/shared`，界面在 `desktop/src`，Windows 集成在 `desktop/electron`。数据库迁移需要照顾已有的本地数据。
 
 ## 文档贡献
 

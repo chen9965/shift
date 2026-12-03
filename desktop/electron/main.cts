@@ -5,6 +5,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  net,
   Notification,
   safeStorage,
   screen,
@@ -44,6 +45,7 @@ interface ShiftSecretsAdapter {
 }
 
 interface StartShiftOptions {
+  marketFetch?: (url: string, options: { signal: AbortSignal; redirect: 'follow'; credentials: 'omit' }) => Promise<Response>;
   dataDir: string;
   webRoot: string;
   selectDirectory?: (purpose?: 'workspace'|'skill'|'profile') => Promise<string | null>;
@@ -53,6 +55,7 @@ interface StartShiftOptions {
 
 interface StartedShiftService {
   origin: string;
+  configure(input: unknown): Promise<unknown>;
   isProviderGuide(address: string): boolean;
   launchUrl: string;
   close(): Promise<void> | void;
@@ -476,13 +479,69 @@ async function shutdownService(): Promise<void> {
   }
 }
 
+interface Setup { id: string; input?: unknown; error?: string }
+const validSetupId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
+function readSetup(): Setup | undefined {
+  if (!process.argv.includes('--connect-stdin')) return;
+  const id = process.argv.find(a => a.startsWith('--setup-id='))?.slice(11);
+  if (!id || !validSetupId.test(id)) throw new Error('配置请求需要有效的 --setup-id。');
+  try {
+    const buffer = Buffer.alloc(16385);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const n = fs.readSync(0, buffer, offset, buffer.length - offset, null);
+      if (!n) break;
+      offset += n;
+    }
+    if (!offset || offset === buffer.length) throw new Error();
+    try { return { id, input: JSON.parse(buffer.toString('utf8', 0, offset)) }; }
+    finally { buffer.fill(0); }
+  } catch { return { id, error: '无法读取配置。请通过标准输入传入 UTF-8 JSON。' }; }
+}
+async function applySetup(setup: Setup) {
+  if (!validSetupId.test(setup.id)) return;
+  const dir = path.join(resolveDataDir(), 'setup-results');
+  fs.mkdirSync(dir, { recursive: true });
+  const receipt = path.join(dir, setup.id + '.json');
+  if (fs.existsSync(receipt)) return;
+  let result: unknown;
+  try {
+    if (setup.error) throw new Error(setup.error);
+    if (!activeService) throw new Error('Shift 服务尚未就绪。');
+    const configured = await activeService.configure(setup.input);
+    result = { ok: true, configured };
+    mainWindow?.webContents.send('shift:connection-changed');
+  } catch (error) {
+    // Validation diagnostics may quote an unrecognised input. Only send known service errors to the caller.
+    const e = error as { statusCode?: number; message?: string };
+    result = { ok: false, error: setup.error || (e.statusCode && e.message) || '配置失败，请检查输入的连接类型、字段和模型。' };
+  } finally { delete setup.input; }
+  const stage = receipt + '.tmp';
+  fs.writeFileSync(stage, JSON.stringify(result), { mode: 0o600 });
+  fs.renameSync(stage, receipt);
+}
+const initialSetup = readSetup();
+const pendingSetups: Setup[] = [];
+if (initialSetup) pendingSetups.push(initialSetup);
+let setupQueue = Promise.resolve();
+function flushSetups() {
+  if (!activeService) return setupQueue;
+  for (const item of pendingSetups.splice(0)) setupQueue = setupQueue.then(() => applySetup(item)).catch(() => {});
+  return setupQueue;
+}
 const allowMultiInstance = process.env.SHIFT_MULTI_INSTANCE === '1';
-const hasSingleInstanceLock = allowMultiInstance ? true : app.requestSingleInstanceLock();
+const hasSingleInstanceLock = allowMultiInstance || app.requestSingleInstanceLock(initialSetup ? { shiftSetup: initialSetup } : {});
 
 if (!hasSingleInstanceLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, _argv, _directory, extra) => {
+    const setup = extra && typeof extra === 'object' && 'shiftSetup' in extra ? extra.shiftSetup as Setup : undefined;
+    if (setup && validSetupId.test(setup.id)) {
+      pendingSetups.push(setup);
+      void flushSetups();
+      return;
+    }
     focusMainWindow();
   });
 
@@ -549,11 +608,18 @@ if (!hasSingleInstanceLock) {
         webRoot,
         selectDirectory,
         selectTranscript,
+        marketFetch: (url, options) => net.fetch(url, options),
         ...(secrets ? { secrets } : {}),
       });
 
       activeService = started;
       backendOrigin = new URL(started.origin).origin;
+      await flushSetups();
+      if (initialSetup && process.argv.includes('--setup-only')) {
+        await shutdownService();
+        app.quit();
+        return;
+      }
 
       configureSessionSecurity();
       registerIpcHandlers();

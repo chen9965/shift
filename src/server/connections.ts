@@ -4,6 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { connectionInput, groupInput, fail, type Kind, type Connection, type ConnectionGroup, type Readiness, type SecretStorage } from './protocol.js';
 import { apiRoot } from './provider-endpoints.js';
 import type { Store } from './store.js';
+import { viewState } from './view-state.js';
+import { publicProfile } from './provider-directory.js';
+export interface CatalogModel { id: string; label: string; toolCall?: boolean; multiplier?: number }
 const names = { codex: 'Codex', claude: 'Claude Code', antigravity: 'Google Antigravity', opencode: 'OpenCode' } as const;
 export type Runner = keyof typeof names;
 export interface Profile {
@@ -142,14 +145,42 @@ export class Connections {
       fail(400, 'group_model', '此账户组只运行已授权的模型 ' + p.model + '。');
     return p;
   }
-  recordCatalog(id: string, state: Readiness['catalog'], error: string | null = null, models?: string[]) {
+  chooseModel(id: string, workers = false): string | null {
+    const p = this.get(id);
+    const row = this.store.db.prepare('SELECT models,details,defaultModel FROM connection_models WHERE id=?').get(id);
+    if (!workers && (p.model || row?.defaultModel)) return p.model || String(row!.defaultModel);
+    const models: CatalogModel[] = row ? JSON.parse(String(row.details)) : [];
+    const priced = models.filter(m => m.toolCall === true && m.multiplier !== undefined).sort((a,b) => a.multiplier! - b.multiplier!);
+    if (priced.length) return priced[0]!.id;
+    if (workers) return null;
+    const supportsTools = models.find(m => m.toolCall === true);
+    if (supportsTools) return supportsTools.id;
+    const ids: string[] = row ? JSON.parse(String(row.models)) : [];
+    const published = p.baseUrl ? publicProfile(p.kind, p.baseUrl) : null;
+    return (published ? ids.find(id => published.models.includes(id)) : ids[0]) || null;
+  }
+  defaultSelection() {
+    const saved = viewState(this.store, 'selection:new');
+    const current = saved.value;
+    const all = this.list();
+    if (current && all.some(c => c.id === current.connectionId && c.available)) {
+      const model = current.model || this.chooseModel(current.connectionId);
+      return model ? { connectionId: String(current.connectionId), model: String(model) } : null;
+    }
+    if (saved.revision) return null;
+    const usable = all.filter(c => c.available && (c.readiness.catalog === 'discovered' || c.readiness.lastSuccessAt !== null || c.model));
+    if (usable.length !== 1) return null;
+    const model = this.chooseModel(usable[0]!.id);
+    return model ? { connectionId: usable[0]!.id, model } : null;
+  }
+  recordCatalog(id: string, state: Readiness['catalog'], error: string | null = null, models?: CatalogModel[], defaultModel?: string | null) {
     this.store.atomic(() => {
       this.store.db.prepare('INSERT INTO connection_health(id,catalog,catalogError) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET catalog=excluded.catalog,catalogError=excluded.catalogError')
         .run(id, state, error);
-      if (state === 'discovered' && models)
-        this.store.db.prepare('INSERT INTO connection_models VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET models=excluded.models,observedAt=excluded.observedAt')
-          .run(id, JSON.stringify(models), Date.now());
-      if (state === 'manual') this.store.db.prepare('DELETE FROM connection_models WHERE id=?').run(id);
+      if (models?.length || (state === 'discovered' && models))
+        this.store.db.prepare('INSERT OR REPLACE INTO connection_models(id,models,observedAt,defaultModel,details) VALUES(?,?,?,?,?)')
+          .run(id, JSON.stringify(models.map(m => m.id)), Date.now(), defaultModel || null, JSON.stringify(models));
+      else if (state === 'manual') this.store.db.prepare('DELETE FROM connection_models WHERE id=?').run(id);
     });
   }
   recordSuccess(id: string, model: string | null) {
