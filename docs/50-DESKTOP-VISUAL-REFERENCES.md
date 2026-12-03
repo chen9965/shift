@@ -21,7 +21,7 @@
 
 本机运行 DeepSeek Harness 0.2.2-rc.5，在 1240×820 的窗口关闭预览说明和账号提示后，新会话编辑区的顶部在 y=411，宽 708 像素。编辑器位于对话列中央。维护方的布局让同一个编辑器在开始对话后停靠底部，工作区和工具通过旁边的控件选择。Shift 的首屏验收从空数据目录启动，在编辑器输入并发送第一条消息，检查焦点和位置变化。[同版会话布局](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css)
 
-并行工作视图在侧栏有清晰入口，呈现真实的代理身份、当前模型、负责事项、最近工具、进度或待审批动作。选中一个代理应回到对应会话。仅当运行器报告父子调用或交接时才绘制对应的连接。单人、已结束和首次空白状态各自可以使用。
+主对话的分工链接和页头按钮展开右侧并行面板。看板显示按时间排列的任务分配和交付，成员页保留真实模型及当前会话，任务详情显示当前工具和待审批动作。选中一个代理应回到对应会话。仅当运行器报告父子调用或交接时才绘制对应的连接。单人、已结束和首次空白状态各自可以使用。
 
 2026 年 12 月 3 日核对维护方仓库及源码。星数为该次 GitHub API 读取值。
 
@@ -46,3 +46,5 @@ Google Fonts 公开发布了 Google Sans Flex。项目的 `assets/fonts/google-s
 
 同目录的 `material-symbols-rounded-shift.woff2` 来自 Google Fonts 官方 Material Symbols Rounded 子集服务，光学尺寸 20，字重 400，填充轴范围 0–1。该文件 3,832 字节，SHA-256 为 `e44e738b32c3f52bd912243786862163c6a4d90b2c2137f5784f75741adc08b9`。Apache 2.0 许可保存在 `licenses/material-symbols-Apache-2.0.txt`。[Material Symbols 官方说明](https://developers.google.com/fonts/docs/material_symbols)
 
+
+本轮使用 Craft Anything 0.6.1 的 core-text-read 读取安装包前端样式（CSS 13573–13600），并用 runtime-ui-read 读取本机 Antigravity 窗口的控件层级。并行运行中的主对话与侧面板位置对照 [Google 官方 Swarm 桌面截图](https://antigravity.google/assets/image/docs/swarm/swarm-app-board-v4.png)。

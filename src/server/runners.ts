@@ -2,7 +2,7 @@ import path from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { executable, runnerEnv, type Profile, type Runner } from './connections.js';
 import { history, instructions } from './api-model.js';
-import { toolsFor, runTool, type Context } from './tools.js';
+import { workspaceFile, toolsFor, runTool, type Context } from './tools.js';
 import { clientInfo, Lines, Rpc, type Wire } from './runner-transport.js';
 import type { Event } from './protocol.js';
 import { StreamSample } from './stream-metrics.js';
@@ -162,6 +162,7 @@ async function codexTurn(io: Lines, ctx: Context, p: Profile, cwd: string, promp
         ctx.emit('tool.result', {
           id: item.id,
           name: item.type,
+          ...(item.type==='fileChange' && Array.isArray(item.changes) ? {fileChanges:item.changes.map((c:any)=>({path:c.path,kind:c.kind}))} : {}),
           output: summary(item.aggregatedOutput ?? item.result ?? item.changes ?? item.status),
           ok:
             !['failed', 'declined'].includes(item.status) &&
@@ -276,6 +277,7 @@ async function acpTurn(io: Lines, ctx: Context, p: Profile, cwd: string, prompt:
       ctx.emit('tool.start', {
         id: u.toolCallId,
         name: u.title || u.kind,
+        fileKind:u.kind, paths:(u.locations ?? []).map((loc:any)=>loc.path),
         detail: summary(u.rawInput || u.locations),
       });
     }
@@ -368,10 +370,12 @@ async function claudeTurn(io: Lines, ctx: Context, p: Profile, prompt: string) {
           return;
         }
         const eligible = ctx.session.mode !== 'plan' || ['Read', 'Glob', 'Grep'].includes(r.tool_name);
+        const read = r.tool_name === 'Read' && ctx.session.executionPath && typeof r.input?.file_path === 'string'
+          && await workspaceFile(ctx.session.executionPath,r.input.file_path).then(()=>true,()=>false);
         const allow =
           eligible &&
           !!ctx.session.executionPath &&
-          (await ctx.approve(r.tool_name, JSON.stringify(r.input)));
+          (read || await ctx.approve(r.tool_name, JSON.stringify(r.input)));
         io.send({
           type: 'control_response',
           response: {
@@ -405,7 +409,7 @@ async function claudeTurn(io: Lines, ctx: Context, p: Profile, prompt: string) {
           ctx.emit('assistant.message', { text: b.text });
         }
         if (b.type === 'tool_use') {
-          ctx.emit('tool.start', { id: b.id, name: b.name, detail: summary(b.input) });
+          ctx.emit('tool.start', { id: b.id, name: b.name, ...(typeof b.input?.file_path==='string' ? {filePath:b.input.file_path} : {}), detail: summary(b.input) });
           if (b.name === 'TodoWrite' && Array.isArray(b.input?.todos)) publicPlan(ctx, b.input.todos);
         }
       }

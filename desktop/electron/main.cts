@@ -48,6 +48,7 @@ interface StartShiftOptions {
   marketFetch?: (url: string, options: { signal: AbortSignal; redirect: 'follow'; credentials: 'omit' }) => Promise<Response>;
   dataDir: string;
   webRoot: string;
+  openDocument?: (path:string)=>Promise<void>;
   selectDirectory?: (purpose?: 'workspace'|'skill'|'profile') => Promise<string | null>;
   selectTranscript?: () => Promise<string | null>;
   secrets?: ShiftSecretsAdapter;
@@ -607,6 +608,7 @@ if (!hasSingleInstanceLock) {
         dataDir,
         webRoot,
         selectDirectory,
+        openDocument: async p => { const error=await shell.openPath(p); if (error) throw new Error(error); },
         selectTranscript,
         marketFetch: (url, options) => net.fetch(url, options),
         ...(secrets ? { secrets } : {}),

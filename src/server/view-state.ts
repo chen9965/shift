@@ -20,7 +20,8 @@ export function viewState(store: Store, encodedKey: string, input?: unknown) {
     fail(400, 'invalid_view_key', '无效的界面状态名称。');
   }
   let schema: z.ZodType = view;
-  if (key !== 'view') {
+  if (key === 'execution-mode') schema = z.enum(['normal','plan']);
+  else if (key !== 'view') {
     const [kind, id, extra] = key.split(':');
     if ((kind !== 'draft' && kind !== 'position' && kind !== 'selection') || !id || extra !== undefined)
       fail(400, 'invalid_view_key', '无效的界面状态名称。');

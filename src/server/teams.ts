@@ -340,7 +340,7 @@ export class Teams {
       id: e.id, employeeId: e.id, name: e.name, skillId: e.skillId, connectionId: planner.connectionId,
       model: workerModel!,
     })) : [];
-    const parent = caller ?? (automatic && intent.parentSessionId ? this.store.session(intent.parentSessionId) : null);
+    const parent = caller ?? (intent.parentSessionId ? this.store.session(intent.parentSessionId) : null);
     if (parent && (parent.connectionId === 'external' || parent.workspacePath !== intent.workspacePath || parent.mode !== intent.mode))
       fail(409, 'parent_context', '父会话的工作目录或权限已改变，请重新打开会话。');
     const data = automatic
@@ -368,7 +368,7 @@ export class Teams {
     const parentId = parent?.id ?? randomUUID();
     const executionPath = parent ? await executionDirectory(this.store, parent) : workspacePath ?? await sessionFiles(this.store, parentId);
     const nativeWriter = automatic && planner ? this.nativeWrites(planner) : !!caller && data.workers.some(w => this.nativeWrites(w));
-    const worktreeEligible = !!(nativeWriter && workspacePath && data.mode === 'ask' && await canIsolate(workspacePath));
+    const worktreeEligible = !!(!intent.readOnly && nativeWriter && workspacePath && data.mode === 'ask' && await canIsolate(workspacePath));
     return this.store.atomic(() => {
       signal?.throwIfAborted();
       const concurrent = existing();
@@ -386,6 +386,7 @@ export class Teams {
       if (!caller) this.store.event(parentSession.id, data.id, 'user.message', { text: data.goal, teamRunId: data.id });
       const run: TeamRun = {
         ...data,
+        mode: intent.readOnly ? 'plan' : data.mode,
         parentSessionId: parentSession.id,
         ...(caller ? { dispatched:true, conversationModel:{ requestedModel:caller.model, reportedModel:this.reportedModel(caller.id, data.id) } } : {}),
         ...(worktreeEligible ? {worktreeEligible:true} : {}),

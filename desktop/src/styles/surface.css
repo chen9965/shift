@@ -3,8 +3,8 @@
 :root {
   --shift-hairline-top: inset 0 1px 0 rgba(255, 255, 255, 0.88);
   --shift-hairline-subtle: inset 0 1px 0 rgba(255, 255, 255, 0.62);
-  --shift-composer-halo: rgba(226, 233, 242, 0.56);
-  --shift-composer-halo-focus: rgba(212, 223, 236, 0.82);
+  --shift-composer-halo: #f9f9f9;
+  --shift-composer-halo-focus: #f4f4f5;
   --shift-shadow-card:
     0 1px 2px rgba(15, 23, 36, 0.045),
     0 6px 16px -6px rgba(15, 23, 36, 0.075);
@@ -408,6 +408,7 @@ body .modal-backdrop .icon-btn:not(:disabled):active {
 
 #app .composer-frame {
   min-width: 0;
+  --ease-composer:cubic-bezier(.22,1,.36,1);
 }
 
 #app .composer-context-bar {
@@ -462,7 +463,7 @@ body .modal-backdrop .icon-btn:not(:disabled):active {
 /* Antigravity CSS 13581 tactile composer surface:
    backdrop-filter off, 4px same-tone outer halo, crisp hairline, inner top specular, short soft shadow */
 #app .tactile-composer {
-  border-radius: var(--radius-xl);
+  border-radius: 20px;
   background: var(--surface);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;

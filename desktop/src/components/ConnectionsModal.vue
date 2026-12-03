@@ -48,6 +48,8 @@ defineOptions({
 
 const props = defineProps<{
   open: boolean;
+  page:'execution'|'connections';
+  executionMode:'normal'|'plan';
   connections: Connection[];
   selectedModel: ModelSelection | null;
   catalogs: Record<string, ConnectionCatalogState | undefined>;
@@ -55,6 +57,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: [];
+  page:[page:'execution'|'connections'];
+  executionMode:[mode:'normal'|'plan'];
   'select-connection': [connectionId: string];
   'browse-catalog': [connectionId: string];
   'retry-catalog': [connectionId: string];
@@ -856,7 +860,7 @@ async function submitGroupForm(): Promise<void> {
 }
 
 watch(
-  () => props.open,
+  () => props.open && props.page==='connections',
   (isOpen) => {
     if (!isOpen) {
       return;
@@ -892,18 +896,29 @@ watch(advancedOpen, (isOpen) => {
       >
         <div class="modal-card connections-modal">
           <div class="modal-head">
-            <h2 id="conn-modal-title" class="modal-title">连接模型来源</h2>
+            <h2 id="conn-modal-title" class="modal-title">设置</h2>
             <button
               type="button"
               class="icon-btn interactive"
-              aria-label="关闭连接管理"
+              aria-label="关闭设置"
               @click="emit('close')"
             >
               <X :size="18" aria-hidden="true" />
             </button>
           </div>
 
-          <div class="modal-body">
+          <nav class="settings-tabs" aria-label="设置分类">
+            <button type="button" :aria-pressed="page==='execution'" @click="emit('page','execution')">执行</button>
+            <button type="button" :aria-pressed="page==='connections'" @click="emit('page','connections')">模型与连接</button>
+          </nav>
+          <div v-if="page==='execution'" class="modal-body execution-settings">
+            <label for="execution-mode">执行模式</label>
+            <select id="execution-mode" :value="executionMode" @change="emit('executionMode',($event.target as HTMLSelectElement).value as 'normal'|'plan')">
+              <option value="normal">执行任务</option><option value="plan">只读规划</option>
+            </select>
+            <p>应用到下一次提交的对话或并行任务。</p>
+          </div>
+          <div v-else class="modal-body">
             <!-- ── 1. Primary Compact Searchable Provider Picker ──────── -->
             <section class="connect-picker" aria-label="快速连接服务商">
               <div class="connect-search-bar">
@@ -1936,6 +1951,12 @@ watch(advancedOpen, (isOpen) => {
 </template>
 
 <style scoped>
+.settings-tabs {display:flex;gap:16px;padding:0 24px;border-bottom:1px solid var(--line)}
+.settings-tabs button {font:inherit;color:var(--muted);background:none;border:0;border-bottom:2px solid transparent;padding:10px 0;cursor:pointer}
+.settings-tabs button[aria-pressed=true] {color:var(--ink);border-color:currentColor}
+.execution-settings {display:grid;grid-template-columns:1fr auto;gap:12px;align-content:start}
+.execution-settings p {grid-column:1/-1;color:var(--muted);margin:0}
+
 .mono {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;

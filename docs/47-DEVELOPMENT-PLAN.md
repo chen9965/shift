@@ -65,6 +65,8 @@ Shift 的源码和 Git 仓库位于 `F:\aes\repos\shift`，依赖缓存和交付
 
 ## 产品特色与项目方研究
 
+首发员工演示沿用技能市场路线。用户给一个真实项目挑选角色，例如用比尔·盖茨公开的产品思路做需求取舍，由程序员技能实现、评审技能审阅同一份改动。录制从选人、选模型到打开交付物的全过程。角色取材和技能作者在详情中说明，实际运行模型单独显示。
+
 **GitHub 技能市场与员工。** 接入公开 Agent Skills 生态的检索、GitHub 仓库发现以及用户指定的上游仓库。可检索范围随上游目录变化。点开一个结果查看来源、提交版本、作者和技能内容，安装后才会出现在自己的可选技能中，派活时再选具体员工和模型。禁用、移除和升级要保留历史任务的原版本。界面参照 DeepSeek Harness 的插件管理与发现流程，入口留在相关操作处。排名展示真实来源及观测时间，实际完成率来自用户自己的任务。沿用[技能市场与员工系统](23-SKILL-MARKET.md)的原方案。
 
 **传播功能的开发顺序。** 首批用员工真实交付、并行工作回放、可核验的速度和任务进度来呈现工作过程。小模型团队的分数与合格交付成本按下方同题研究取证。其余员工生命周期、回放、协作、分享和竞技功能仍按[原有传播功能清单](24-HYPE-SYSTEM.md)逐项开发，在对应操作、数据和截图具备后标记完成。产品与调研追踪 GitHub Star 转化时保留实际观测时间与来源。
@@ -120,3 +122,5 @@ Shift 的源码和 Git 仓库位于 `F:\aes\repos\shift`，依赖缓存和交付
 | DeepSeek Harness 区分发起者和工作会话，Codex 的等待工具订阅实际子代理状态。[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/subagent.md) · [Codex 源码](https://github.com/openai/codex/blob/ec746e0366ab26dae37f3a24d46fc081238e4c05/codex-rs/core/src/tools/handlers/multi_agents/wait.rs) | 主模型可以等待全部交付、取回一项已完成工作，或先继续独立工作。子代理的完成事件唤醒等待者。 |
 
 产品效果按上文同题实验核对。记录所选模型与服务方报告的模型、独立任务实际重叠、端到端耗时、完整执行与重试的用量及结果质量。缺失的账单保留为未知。文献中的成绩仅适用于原实验。
+
+并行工作沿用 Antigravity 的桌面操作路径。主对话保留输入框，回复中的看板链接打开右栏，成员使用独立会话。看板展示 Shift 实际记录的分工、交付与失败，依赖图使用任务的前置关系。参考 [Google Antigravity Swarm](https://antigravity.google/docs/swarm/) 和 [DeepSeek Harness 文件引用](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/client/ui-primitives/src/client/markdown/file-link.ts)。

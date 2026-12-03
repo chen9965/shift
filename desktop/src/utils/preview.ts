@@ -1,5 +1,6 @@
 export type PreviewTarget =
   | { sessionId: string; seq: number; path?: string }
+  | {sessionId:string; turnId:string; anchor:number; path:string; line?:number}
   | { sessionId: string; baseline: string; path: string }
   | { title: string; text: string; language: string };
 

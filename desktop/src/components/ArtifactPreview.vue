@@ -22,12 +22,15 @@ watch(() => props.target, async (target, _, onCleanup) => {
   if ('text' in target) { content.value = target; return; }
   try {
     const action = 'seq' in target ? 'artifacts/' + target.seq + '/preview'
-      : 'changes/preview?' + new URLSearchParams({path:target.path,baseline:target.baseline});
+      : 'turnId' in target ? 'file-references/open' : 'changes/preview?' + new URLSearchParams({path:target.path,baseline:target.baseline});
     const file = await requestApi<{ path: string; text?: string; image?: string }>(
-      '/api/sessions/' + encodeURIComponent(target.sessionId) + '/' + action, { signal: abort.signal });
+      '/api/sessions/' + encodeURIComponent(target.sessionId) + '/' + action, { signal: abort.signal, ...('turnId' in target ? {method:'POST',body:JSON.stringify({path:target.path,turnId:target.turnId,seq:target.anchor})} : {}) });
+    if (!abort.signal.aborted && 'line' in target && target.line) source.value=true;
     if (!abort.signal.aborted) content.value = { title:file.path,text:file.text ?? '',language:file.path,image:file.image };
   } catch (e) { if (!abort.signal.aborted) error.value = e instanceof Error ? e.message : String(e); }
 }, { immediate: true });
+const lineNode=ref<HTMLElement|null>(null);
+watch(lineNode, el=>el?.scrollIntoView({block:'center'}),{flush:'post'});
 const formatted = computed(() => {
   const text = content.value?.text ?? '';
   if (!source.value && kind.value === 'json') {
@@ -61,6 +64,7 @@ onMounted(() => { void nextTick(() => dialog.value?.showModal()); });
     <div v-else-if="content.image" class="preview-image"><img :src="content.image" :alt="content.title" /></div>
     <iframe v-else-if="!source && kind === 'visual'" title="交付物静态预览" sandbox="" referrerpolicy="no-referrer" :srcdoc="documentHtml" />
     <div v-else-if="!source && kind === 'markdown'" class="preview-paper"><ResultDocument :text="content.text" @preview="target => emit('preview',target)" /></div>
+    <pre v-else-if="'line' in target && target.line" class="preview-source" tabindex="0"><template v-for="(row,i) in formatted.split('\n')" :key="i"><mark v-if="i+1===target.line" :ref="el=>{lineNode=el as HTMLElement}">{{ row }}</mark><template v-else>{{ row }}</template>{{ '\n' }}</template></pre>
     <pre v-else class="preview-source" tabindex="0">{{ formatted }}</pre></div>
   </dialog>
 </template>

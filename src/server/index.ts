@@ -22,7 +22,7 @@ import { SkillMarket } from './market.js';
 import { diff, apply, previewChange, resolveReviewBase } from './git.js';
 import { Transcripts } from './transcript-library.js';
 import { viewState } from './view-state.js';
-import { writtenArtifact, previewArtifact } from './artifacts.js';
+import { writtenArtifact, previewArtifact, resolveFileReferences, openFileReference } from './artifacts.js';
 import {
   ApiError,
   approval,
@@ -285,6 +285,8 @@ export async function startShift(options: ServiceOptions) {
           action = resource.slice(2).join('/');
         if (!post && action === '') data = { session: publicSession(s), events: store.events(id) };
         else if (!post && action === 'files-directory') data = { path:await executionDirectory(store, s) };
+        else if (post && action === 'file-references') data = await resolveFileReferences(store,s,input);
+        else if (post && action === 'file-references/open') data = await openFileReference(store,s,input,options.openDocument);
         else if (action === 'goal') data = post ? engine.goalCommand(id, input) : engine.goals.public(id);
         else if (post && action === 'messages') {
           if (busy.has(id)) fail(409, 'session_busy', '此会话正在更新。');
@@ -297,6 +299,13 @@ export async function startShift(options: ServiceOptions) {
         else if (post && action === 'cancel') data = engine.cancel(id);
         else if (post && resource.length === 4 && resource[2] === 'approvals')
           data = engine.decide(id, resource[3]!, approval.parse(input).allow);
+        else if (post && resource.length===5 && resource[2]==='artifacts' && resource[4]==='open') {
+          const file = await writtenArtifact(store,s,resource[3]!);
+          if (!/\.html?$/i.test(file.relativePath) || !file.matchesReceipt) fail(409,'artifact_changed','当前文件和交付时的版本不同。');
+          if (!options.openDocument) fail(409,'desktop_required','请在桌面版打开此文件。');
+          await options.openDocument(file.path);
+          data={opened:true};
+        }
         else if (!post && resource.length === 5 && resource[2] === 'artifacts' && resource[4] === 'preview')
           data = await previewArtifact(store, s, resource[3]!);
         else if (!post && resource.length === 4 && resource[2] === 'artifacts')

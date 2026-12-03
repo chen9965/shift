@@ -134,6 +134,7 @@ export interface ServiceOptions {
   marketFetch?: import('./market-network.js').PublicFetch;
   dataDir: string;
   webRoot?: string;
+  openDocument?: (path:string)=>Promise<void>;
   selectDirectory?: (purpose?:'workspace'|'skill'|'profile') => Promise<string | null>;
   selectTranscript?: () => Promise<string | null>;
   secrets?: SecretStorage;

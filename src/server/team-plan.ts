@@ -26,6 +26,8 @@ export const createTeam = z
   .object({
     id: z.uuid(),
     goal: z.string().trim().min(1).max(120000),
+    parentSessionId: z.uuid().optional(),
+    readOnly: z.boolean().optional(),
     planner: selected.nullable(),
     workers: z
       .array(
@@ -44,7 +46,7 @@ export const createTeam = z
   })
   .strict();
 const command = z.object({ requestId: z.uuid() });
-export const automaticTeam = createTeam.pick({ id: true, goal: true }).extend({
+export const automaticTeam = createTeam.pick({ id: true, goal: true, readOnly:true }).extend({
   automatic: z.literal(true),
   selection: selected.optional(),
   parentSessionId: z.uuid().optional(),

@@ -15,7 +15,7 @@ export type MarkdownNode =
   | { type: 'hr' };
 
 const INLINE_TOKEN_RE =
-  /(`[^`\n]+`)|(\*\*(?!\s)(?:(?!\*\*)[^\n])+?\*\*)|(__[^\n]+?__)|(\*(?!\s)(?:(?!\*)[^\n])+?\*)|(\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\))/g;
+  /(`[^`\n]+`)|(\*\*(?!\s)(?:(?!\*\*)[^\n])+?\*\*)|(__[^\n]+?__)|(\*(?!\s)(?:(?!\*)[^\n])+?\*)|(\[([^\]\n]+)\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\))/g;
 
 export function parseInline(input: string, depth = 0): InlineSpan[] {
   if (!input) {
@@ -43,7 +43,7 @@ export function parseInline(input: string, depth = 0): InlineSpan[] {
       spans.push({
         type: 'link',
         children: parseInline(match[6], depth + 1),
-        href: match[7],
+        href: match[7].trim().replace(/^<(.+)>$/,'$1'),
       });
     } else {
       spans.push({ type: 'text', text: full });

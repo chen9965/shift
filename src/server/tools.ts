@@ -74,7 +74,7 @@ const specs = {
   },
   run_command: {
     description:
-      'Request approval to run one executable with literal arguments in the workspace, displaying the exact command before running.',
+      'Read workspace files and list directories directly. Other executables require approval for their exact arguments.',
     schema: z.object({
       program: z.string().min(1).max(1024),
       args: z.array(z.string().max(8192)).max(100),
@@ -174,6 +174,50 @@ function decode(bytes: Buffer) {
   if (bytes.includes(0)) throw new Error('此文件是二进制文件。');
   return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 }
+export async function workspaceFile(root:string, reference:string) {
+  if (!reference || /^(?:[\\/]{2}|[a-z][a-z0-9+.-]*:(?![\\/]))/i.test(reference)) throw new Error('文件路径无效。');
+  const relative = path.relative(root,path.resolve(root,reference));
+  const target = await checked(root,partsOf(relative));
+  const info = await lstat(target);
+  if (!info.isFile()) throw new Error('文件已移动或不是普通文件。');
+  return { target, size:info.size, path:relative };
+}
+
+async function workspaceReadCommand(root:string, program:string, args:string[]) {
+  let verb = program.toLowerCase();
+  let words = args;
+  if (/^(?:pwsh|powershell)(?:\.exe)?$/.test(verb)) {
+    const flags = args.slice(0,-2);
+    if (!flags.every(f => /^-(?:noprofile|noninteractive|nologo)$/i.test(f)) || args.at(-2)?.toLowerCase() !== '-command') return null;
+    const match = /^([a-z-]+)(?:\s+(-LiteralPath))?(?:\s+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"']+)))?$/i.exec(args.at(-1) ?? '');
+    if (!match || /[&;|$<>*\x60()\r\n]/.test(args.at(-1)!)) return null;
+    verb = match[1]!.toLowerCase();
+    words = [match[2],match[3] ?? match[4] ?? match[5]].filter((v):v is string => !!v);
+  }
+  const pwd = ['pwd','get-location'].includes(verb);
+  const list = ['ls','dir','get-childitem'].includes(verb);
+  const read = ['cat','type','get-content'].includes(verb);
+  if (!(pwd || list || read)) return null;
+  if (words[0]?.toLowerCase() === '-literalpath') words=words.slice(1);
+  if (words.length > 1 || (pwd && words.length) || (read && !words.length) || words[0]?.startsWith('-')) return null;
+  const relative = words[0] ?? '.';
+  if (/[&;|$<>*\x60()]/.test(relative)) return null;
+  const target = await checked(root,partsOf(relative.replace(/^\.[\\/]/,'')));
+  let stdout = root;
+  let truncated = false;
+  if (list) {
+    const entries = (await readdir(target,{withFileTypes:true})).filter(x=>!protectedPart(x.name) && !x.isSymbolicLink());
+    stdout = entries.slice(0,500).map(x=> x.name + (x.isDirectory() ? '/' : '')).join('\n');
+    truncated = entries.length > 500;
+  }
+  if (read) {
+    const content = decode(await readBytes(target));
+    stdout = content.slice(0,100000);
+    truncated = content.length > stdout.length;
+  }
+  return {cwd:root,program,args,stdout,stderr:'',exitCode:0,timedOut:false,truncated};
+}
+
 async function currentHash(target: string) {
   try {
     return digest(await readBytes(target));
@@ -386,6 +430,8 @@ export async function runTool(
         case 'run_command': {
           if (ctx.session.mode === 'plan') throw new Error('计划模式不执行命令。');
           const { program, args } = specs.run_command.schema.parse(input);
+          const read = await workspaceReadCommand(root, program, args);
+          if (read) { result = read; break; }
           if (!(await ctx.approve(name, JSON.stringify({ cwd: root, program, args }))))
             throw new Error('用户拒绝执行命令。');
           result = await withMutation(root, ctx.signal, () => command(root, program, args, ctx.signal));

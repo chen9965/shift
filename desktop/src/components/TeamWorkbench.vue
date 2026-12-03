@@ -1,16 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onActivated, onDeactivated, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue';
 import {
-  ArrowLeft,
   ArrowUpRight,
-  Check,
   ChevronDown,
-  CircleAlert,
-  Clock3,
-  FileText,
   FolderOpen,
-  GitBranch,
-  List,
   Plus,
   RotateCcw,
   ShieldAlert,
@@ -21,7 +14,7 @@ import {
 import ModelPickerMenu from './ModelPickerMenu.vue';
 import TeamAssignments from './TeamAssignments.vue';
 import TeamTaskGraph from './TeamTaskGraph.vue';
-import TeamRoster from './TeamRoster.vue';
+import SwarmBoard from './SwarmBoard.vue';
 import EmployeePortrait from './EmployeePortrait.vue';
 import ResultDocument from './ResultDocument.vue';
 import type { PreviewTarget } from '@/utils/preview';
@@ -36,7 +29,6 @@ import type {
   SessionMode,
   Skill,
   TeamAttempt,
-  TeamAttemptArtifact,
   TeamRun,
   TeamEmployee,
   TeamStatus,
@@ -44,18 +36,23 @@ import type {
   TeamTask,
   Worker,
 } from '@/types/protocol';
-import { createUuid, formatByteSize, getPathBasename } from '@/utils/format';
+import { createUuid, getPathBasename } from '@/utils/format';
 
 const props = defineProps<{
   connections: Connection[];
   skills: Skill[];
   employees: TeamEmployee[];
   catalogs: Record<string, ConnectionCatalogState | undefined>;
+  parentSessionId: string | null;
+  readOnly: boolean;
   active: boolean;
+  composing:boolean;
+  goalText:string;
+  currentSession?:string|null;
   changed: number;
+  returnView?: {runId:string;task:string|null;panel:'board'|'members'|'team'|'results'|'dependencies'}|null;
   selectedRunId?: string | null;
   createNonce?: number;
-  initialGoal?: string;
   initialWorkspace?: string | null;
   initialMode?: SessionMode;
   selection?: ModelSelection | null;
@@ -64,7 +61,10 @@ const props = defineProps<{
 const emit = defineEmits<{
   catalog: [id: string, refresh?: boolean];
   settings: [];
-  session: [id: string];
+  start: [];
+  configure: [];
+  created: [run:TeamRun];
+  session: [id:string, view?:{runId:string;task:string|null;panel:'board'|'members'|'team'|'results'|'dependencies'}];
   preview: [target: PreviewTarget];
   employeesChanged: [];
   changes: [id: string];
@@ -85,12 +85,13 @@ const names: Record<TeamStatus | JobStatus, string> = {
   cancelled: '已停止',
 };
 
-const screen = ref<'new' | 'list' | 'run'>('new');
-const summaries = ref<TeamSummary[]>([]);
+const screen = ref<'new' | 'run'>('new');
+let disposed = false;
+onDeactivated(()=>closePicker());
 const run = ref<TeamRun | null>(null);
 
 // Goal editor state
-const goal = ref(props.initialGoal ?? '');
+const goal=computed(()=>props.goalText);
 const custom = ref(false);
 const autoOverride = ref<ModelSelection | null>(null);
 const autoChoice = computed(() => autoOverride.value ?? props.selection ?? null);
@@ -108,8 +109,8 @@ const directTaskId = ref(createUuid());
 
 // Run inspection state
 const selectedTaskId = ref<string | null>(null);
-const panelChoice = ref<'team' | 'results' | null>(null);
-const panel = computed(() => panelChoice.value ?? (run.value?.status === 'completed' ? 'results' : 'team'));
+const panelChoice = ref<'board'|'members'|'team'|'results'|'dependencies'|null>(null);
+const panel = computed(() => panelChoice.value ?? 'board');
 const latestOutputs = computed(() => {
   const delivered = (run.value?.tasks ?? []).filter(t => t.attempts.some(a => a.status === 'completed'));
   const consumed = new Set(delivered.flatMap(t => t.dependsOn));
@@ -140,12 +141,8 @@ function assignMember(e: TeamEmployee, event: MouseEvent) {
     if (workers.value.length > 1 && autoChoice.value) {planner.value ??= autoChoice.value; planned.value=true;}
   } else {openPicker('@add-worker',event); pendingEmployee.value=e;}
 }
-function showOutput(sessionId: string, file: TeamAttemptArtifact) {
-  emit('preview',{sessionId,seq:file.seq,path:file.path});
-}
-
 const inspectedAttemptIdx = reactive<Record<string, number>>({});
-const revealingArtifactKey = ref<string | null>(null);
+
 
 const busy = ref(false);
 const error = ref('');
@@ -265,20 +262,6 @@ function seatName(w: Pick<Worker, 'name'>, i: number): string {
   return w.name || ('model' in w && typeof w.model==='string' ? w.model : `执行席位 ${i + 1}`);
 }
 
-function owner(id: string): string {
-  const i = run.value?.workers.findIndex((w) => w.id === id) ?? -1;
-  return i < 0 ? '' : seatName(run.value!.workers[i], i);
-}
-
-function workerModelFor(id: string): string {
-  return run.value?.workers.find((w) => w.id === id)?.model ?? '';
-}
-
-function workerConnLabelFor(id: string): string {
-  const w = run.value?.workers.find((item) => item.id === id);
-  return w ? direct(w.connectionId)?.label ?? '' : '';
-}
-
 function skillNameById(skillId: string | null): string {
   if (!skillId) {
     return '';
@@ -317,8 +300,18 @@ function pickDefaultTaskId(targetRun: TeamRun | null): string | null {
   return targetRun.tasks[0]?.id ?? null;
 }
 
+function viewSession(id:string) {
+  emit('session',id,run.value ? {runId:run.value.id,task:selectedTaskId.value,panel:panel.value} : undefined);
+}
+
 function syncSelectedTask(nextRun: TeamRun | null, isRunChanged: boolean): void {
-  if (isRunChanged) panelChoice.value=null;
+  if (isRunChanged) {
+    const back = props.returnView;
+    if (back && nextRun?.id === back.runId) {
+      panelChoice.value=back.panel;
+      if(nextRun.tasks.some(t=>t.id===back.task)) {selectedTaskId.value=back.task;return;}
+    } else panelChoice.value=null;
+  }
   if (!nextRun || nextRun.tasks.length === 0) {
     selectedTaskId.value = null;
     return;
@@ -388,15 +381,11 @@ function choose(s: ModelSelection): void {
 }
 
 function beginNew(): void {
+  selection++;
+  run.value=null;
   screen.value = 'new';
   editing.value = null;
   error.value = '';
-  emit('update:selectedRunId', null);
-}
-
-function openListScreen(): void {
-  screen.value = 'list';
-  editing.value = null;
   emit('update:selectedRunId', null);
 }
 
@@ -426,7 +415,7 @@ async function openRun(id: string): Promise<void> {
   const version = ++selection;
   try {
     const next = await requestApi<TeamRun>('/api/teams/' + encodeURIComponent(id));
-    if (version !== selection) {
+    if (disposed || version !== selection || next.parentSessionId !== props.parentSessionId) {
       return;
     }
     const isRunChanged = run.value?.id !== next.id;
@@ -463,7 +452,7 @@ async function refresh(): Promise<void> {
         requestApi<TeamSummary[]>('/api/teams'),
         selected ? requestApi<TeamRun>('/api/teams/' + encodeURIComponent(selected)) : null,
       ]);
-      summaries.value = list;
+      if (disposed) return;
       emit('teams-loaded', list);
       if (detail && screen.value === 'run' && run.value?.id === selected) {
         applyRun(detail);
@@ -504,7 +493,7 @@ watch(
   (nonce, prev) => {
     if (typeof nonce === 'number' && nonce > 0 && nonce !== prev) {
       beginNew();
-      goal.value = props.initialGoal ?? '';
+      workers.value=[]; planner.value=null; manual.value=[]; planned.value=false; singleSplitOptIn.value=false;
       workspace.value = props.initialWorkspace ?? null;
       mode.value = props.initialMode ?? 'ask';
       custom.value = false;
@@ -513,14 +502,7 @@ watch(
   },
 );
 
-onDeactivated(() => closePicker());
-onActivated(() => {
-  if (props.selectedRunId && (screen.value !== 'run' || run.value?.id !== props.selectedRunId)) {
-    void openRun(props.selectedRunId);
-  } else {
-    void refresh();
-  }
-});
+onBeforeUnmount(() => { disposed = true; selection++; closePicker(); });
 
 const requests = new Map<string, string>();
 
@@ -542,8 +524,10 @@ async function mutate(url: string, body: object): Promise<boolean> {
   error.value = '';
   try {
     const next = await requestApi<TeamRun>(url, { method: 'POST', body: JSON.stringify(body) });
+    if (disposed || !props.active) return false;
     selection++;
     applyRun(next);
+    if (url === '/api/teams') emit('created',next);
     screen.value = 'run';
     editing.value = null;
     requests.clear();
@@ -551,7 +535,7 @@ async function mutate(url: string, body: object): Promise<boolean> {
     void refresh();
     return true;
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
+    emit('configure');error.value = e instanceof Error ? e.message : String(e);
     return false;
   } finally {
     busy.value = false;
@@ -560,10 +544,11 @@ async function mutate(url: string, body: object): Promise<boolean> {
 
 async function create(): Promise<void> {
   if (!complete.value) {
-    return;
+    emit('configure');error.value='请补全所选模型的分工。';return;
   }
   const cleanGoal = goal.value.trim();
   if (!custom.value && !autoChoice.value?.model) {
+    emit('configure');
     anchor.value = autoModelButton.value;
     picker.value = '@automatic';
     return;
@@ -582,10 +567,13 @@ async function create(): Promise<void> {
       ? undefined
       : manual.value;
 
+  const context = { ...(props.parentSessionId ? {parentSessionId:props.parentSessionId} : {}), ...(props.readOnly ? {readOnly:true} : {}) };
   const data = !custom.value ? {
+    ...context,
     goal: cleanGoal, automatic: true, selection: autoChoice.value, mode: mode.value, workspacePath: workspace.value,
   } : {
     goal: cleanGoal,
+    ...context,
     planner: !useDirectSingle && planned.value ? planner.value : null,
     workers: workers.value,
     mode: mode.value,
@@ -594,7 +582,6 @@ async function create(): Promise<void> {
   };
 
   if (await mutate('/api/teams', { ...data, id: requestFor(data) })) {
-    goal.value = '';
     custom.value = false;
     autoOverride.value = null;
     workers.value = [];
@@ -651,80 +638,20 @@ function start(): Promise<boolean> | undefined {
   });
 }
 
-async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttemptArtifact): Promise<void> {
-  const key = `${attempt.sessionId}:${artifact.seq}`;
-  if (revealingArtifactKey.value) {
-    return;
-  }
-  revealingArtifactKey.value = key;
-  try {
-    const loc = await shiftApi.getArtifact(attempt.sessionId, artifact.seq);
-    if (!loc?.path) {
-      emit('toast', '未找到该产物的本地文件路径', 'fail');
-      return;
-    }
-    if (!window.shiftDesktop?.revealInFolder) {
-      emit('toast', '当前环境不支持调用系统资源管理器定位文件', 'fail');
-      return;
-    }
-    const ok = await window.shiftDesktop.revealInFolder(loc.path);
-    if (!ok) {
-      emit(
-        'toast',
-        `无法在文件夹中显示：${loc.relativePath || loc.path}（文件可能已被移动或删除）`,
-        'fail',
-      );
-      return;
-    }
-    if (loc.matchesReceipt === false) {
-      emit(
-        'toast',
-        `已定位 ${loc.relativePath || getPathBasename(loc.path)}（内容在生成后已有更新）`,
-        'neutral',
-      );
-    }
-  } catch (e) {
-    emit('toast', e instanceof Error ? e.message : '打开产物失败', 'fail');
-  } finally {
-    revealingArtifactKey.value = null;
-  }
-}
+defineExpose({create});
 </script>
 
 <template>
   <section class="team-workbench" aria-label="团队目标">
     <div class="tw-inner" :class="{ 'tw-inner--wide': screen === 'run' && !editing }">
-      <div class="tw-heading">
-        <div>
-          <button
-            v-if="screen === 'run'"
-            type="button"
-            class="tw-icon"
-            aria-label="返回团队记录"
-            @click="openListScreen"
-          >
-            <ArrowLeft :size="18" />
-          </button>
-          <h2>{{ screen === 'new' ? '新建目标' : screen === 'list' ? '团队目标' : '并行工作' }}</h2>
-        </div>
-        <button
-          v-if="screen === 'new' && summaries.length"
-          type="button"
-          class="tw-link"
-          @click="openListScreen"
-        >
-          <List :size="16" />团队记录 ({{ summaries.length }})
-        </button>
-        <button v-else-if="screen !== 'new'" type="button" class="tw-link" @click="beginNew">
-          <Plus :size="16" />新建目标
-        </button>
-      </div>
-
       <p v-if="error" class="tw-error" role="alert">{{ error }}</p>
 
       <!-- ── 1. Compact First-Use Goal Editor ──────────────────────────── -->
-      <form v-if="screen === 'new'" class="tw-editor" @submit.prevent="create">
-        <details v-if="employees.length" class="my-employees"><summary>我的员工 · {{ employees.length }}</summary>
+      <p v-if="selectedRunId && run?.id !== selectedRunId && !error" class="tw-note" role="status">正在读取分工…</p>
+      <div v-else-if="screen==='new' && !selectedRunId && !composing" class="board-empty"><p>此对话还没有并行任务</p><button type="button" class="tw-link" @click="emit('start')">发起并行任务</button></div>
+      <form v-else-if="screen === 'new' && !selectedRunId && composing" class="tw-editor" @submit.prevent="create">
+        <div id="team-custom" v-if="custom" class="tw-custom">
+        <details v-if="employees.length" class="my-employees"><summary>从我的员工中选择</summary>
           <div v-for="e in employees" :key="e.id" class="staff-row"><EmployeePortrait :identity="e.id" />
             <template v-if="editingEmployee===e.id"><input v-model="employeeName" aria-label="员工名称" maxlength="100" @keydown.enter.prevent="changeEmployee(e,'rename')" />
               <button type="button" class="tw-link" :disabled="busy || !employeeName.trim()" @click="changeEmployee(e,'rename')">保存</button>
@@ -734,22 +661,6 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
               <button type="button" class="tw-link" @click="editingEmployee=e.id;employeeName=e.name">改名</button>
               <button type="button" class="tw-link" :disabled="busy" @click="changeEmployee(e,'remove')">移出团队</button></template>
           </div></details>
-        <div class="tw-goal-box">
-          <label class="tw-label" for="team-goal">目标</label>
-          <textarea
-            id="team-goal"
-            v-model="goal"
-            rows="3"
-            maxlength="24000"
-            class="tw-goal"
-            placeholder=""
-          />
-        </div>
-
-        <button type="button" class="tw-link" aria-controls="team-custom" :aria-expanded="custom" @click="custom = !custom">
-          <SlidersHorizontal :size="15" />自定义分工
-        </button>
-        <div id="team-custom" v-if="custom" class="tw-custom">
         <section class="tw-block">
           <header>
             <h3>执行模型</h3>
@@ -900,15 +811,18 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
         />
 
         </div>
-        <div class="tw-actions">
+        <div class="tw-actions tw-compose-actions">
+        <button type="button" class="tw-link" aria-controls="team-custom" :aria-expanded="custom" @click="custom = !custom">
+          <SlidersHorizontal :size="15" />配置分工
+        </button>
           <button v-if="!custom" ref="autoModelButton" type="button" class="tw-link" @click="openPicker('@automatic', $event)">
             {{ autoChoice?.model || '选择模型' }} <ChevronDown :size="14" />
           </button>
-          <button v-if="custom" type="button" class="tw-link tw-folder" @click="pickFolder">
+          <button v-if="custom && !parentSessionId" type="button" class="tw-link tw-folder" @click="pickFolder">
             <FolderOpen :size="16" />{{ workspace || '选择文件夹' }}
           </button>
           <button
-            v-if="custom && workspace"
+            v-if="custom && workspace && !parentSessionId"
             type="button"
             class="tw-icon"
             aria-label="移除文件夹"
@@ -919,14 +833,10 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
           >
             <X :size="14" />
           </button>
-          <select v-if="custom" v-model="mode" aria-label="工作方式">
+          <select v-if="custom && workspace && !parentSessionId && !readOnly" v-model="mode" aria-label="工作方式">
             <option value="ask">交互执行</option>
-            <option value="plan">只读</option>
             <option v-if="workspace" value="isolated">Git 隔离</option>
           </select>
-          <button type="submit" class="tw-primary" :disabled="busy || !complete">
-            {{ custom && !isSingleDirectMode && planned ? '生成分工' : '开始' }}
-          </button>
         </div>
 
         <small v-if="custom && workspace && workers.length > 1" class="tw-note">
@@ -940,19 +850,8 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
         </small>
       </form>
 
-      <!-- ── 2. Team Goals History List ────────────────────────────────── -->
-      <div v-else-if="screen === 'list'" class="tw-history">
-        <button v-for="r in summaries" :key="r.id" type="button" @click="openRun(r.id)">
-          <span class="tw-history-goal">{{ r.goal }}</span>
-          <small>{{ names[r.status] }} · {{ r.done }}/{{ r.total }}</small>
-          <ArrowUpRight :size="16" />
-        </button>
-        <p v-if="!summaries.length" class="tw-note">暂无团队目标记录</p>
-      </div>
-
       <!-- ── 3. Per-Run Interactive DAG + Task Detail View ─────────────── -->
-      <div v-else-if="run" class="tw-run-view">
-        <button v-if="run.parentSessionId" type="button" class="tw-link" @click="emit('session', run.parentSessionId)"><ArrowLeft :size="14" />返回主对话</button>
+      <div v-else-if="run && run.id === selectedRunId" class="tw-run-view">
         <h3 class="tw-run-goal">{{ run.goal }}</h3>
 
         <div class="tw-progress" role="status">
@@ -975,7 +874,6 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
 
         <p v-if="run.isolatedWrites" class="tw-note">写入任务各自在独立工作树执行。可在员工会话中预览并应用改动。</p>
         <div v-if="run.planner" class="tw-plan-line">
-          <GitBranch :size="15" />
           <span>
             总规划 · <b>{{ run.planner.model }}</b>
             <template v-if="direct(run.planner.connectionId)?.label">
@@ -987,7 +885,7 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
             type="button"
             class="tw-link"
             aria-label="打开规划会话"
-            @click="planAttempt && emit('session', planAttempt.sessionId)"
+            @click="planAttempt && viewSession(planAttempt.sessionId)"
           >
             规划会话<ArrowUpRight :size="14" />
           </button>
@@ -1001,27 +899,28 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
         <!-- Interactive Task Dependency Graph + Selected Task Inspector -->
         <template v-else-if="run.tasks.length > 0">
           <nav class="run-tabs" aria-label="并行工作视图">
-            <button type="button" :aria-pressed="panel==='team'" @click="panelChoice='team'">员工</button>
+            <button type="button" :aria-pressed="panel==='board'" @click="panelChoice='board'">看板</button>
+            <button type="button" :aria-pressed="panel==='members'||panel==='team'" @click="panelChoice='members'">成员 <small>{{run.workers.length+(run.planner?1:0)}}</small></button>
             <button type="button" :aria-pressed="panel==='results'" @click="panelChoice='results'">交付物</button>
+            <button v-if="run.tasks.some(t=>t.dependsOn.length)" type="button" :aria-pressed="panel==='dependencies'" @click="panelChoice='dependencies'">依赖关系</button>
           </nav>
-          <template v-if="panel==='results'">
+          <SwarmBoard v-if="panel==='board'||panel==='members'" :run="run" :members="panel==='members'" :current-session="currentSession" @session="viewSession" @task="id=>{selectedTaskId=id;panelChoice='team'}" @preview="t=>emit('preview',t)"/>
+          <template v-else-if="panel==='results'">
+
+            <p v-if="!latestOutputs.length" class="tw-note">还没有已完成的子任务。</p>
+            <section v-for="out in latestOutputs.filter(o => o.final || o.attempt.artifacts?.length)" :key="out.task.id" class="team-delivery">
+              <header><h4>{{ out.task.title || out.task.instruction }}</h4>
+                <button v-if="run.workspacePath" type="button" class="tw-link" @click="emit('changes',out.attempt.sessionId)">工作区改动</button>
+                <button type="button" class="tw-link" @click="viewSession(out.attempt.sessionId)">查看过程<ArrowUpRight :size="13" /></button></header>
+              <ResultDocument :text="out.final ? out.attempt.result : ''" :session-id="out.attempt.sessionId" :turn-id="out.attempt.turnId" @preview="target=>emit('preview',target)" />
+            </section>
             <details v-if="run.execution?.total" class="execution-receipt"><summary>执行记录</summary>
               <p>同时处于执行状态的子代理最多 {{ run.execution.peak }} 个</p>
               <p v-if="run.execution.reported">已上报用量 · 输入 {{ run.execution.input?.toLocaleString() ?? '—' }} / 输出 {{ run.execution.output?.toLocaleString() ?? '—' }} token · {{ run.execution.reported }}/{{ run.execution.total }} 次执行有记录</p>
               <p v-if="run.execution.priced">服务方报告费用 · USD {{ run.execution.usd.toLocaleString(undefined,{maximumFractionDigits:6}) }} · {{ run.execution.priced }}/{{ run.execution.total }} 次执行有记录</p>
             </details>
-            <p v-if="!latestOutputs.length" class="tw-note">员工交付后，结果会出现在这里。</p>
-            <section v-for="out in latestOutputs.filter(o => o.final || o.attempt.artifacts?.length)" :key="out.task.id" class="team-delivery">
-              <header><h4>{{ out.task.title || out.attempt.reportedModel || owner(out.task.workerId) || out.task.instruction }}</h4>
-                <button v-if="run.workspacePath" type="button" class="tw-link" @click="emit('changes',out.attempt.sessionId)">工作区改动</button>
-                <button type="button" class="tw-link" @click="emit('session',out.attempt.sessionId)">查看过程<ArrowUpRight :size="13" /></button></header>
-              <ResultDocument v-if="out.final && out.attempt.result" :text="out.attempt.result" @preview="target=>emit('preview',target)" />
-              <button v-for="f in out.attempt.artifacts" :key="f.seq" type="button" class="output-file" @click="showOutput(out.attempt.sessionId,f)"><FileText :size="16" /><span>{{ f.path }}</span><small>预览</small></button>
-            </section>
           </template>
-          <template v-else>
-          <TeamRoster :run="run" :selected="selectedTask?.id" @select="id => selectedTaskId=id" />
-          <details class="team-dependencies"><summary>依赖关系</summary>
+          <template v-else-if="panel==='dependencies'">
           <TeamTaskGraph
             :run-id="run.id"
             :tasks="run.tasks"
@@ -1029,8 +928,12 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
             :connections="connections"
             :attention="run.attention"
             :selected-task-id="selectedTask?.id ?? null"
-            @select="(id) => (selectedTaskId = id)"
-          /></details>
+            @select="id => { selectedTaskId=id;panelChoice='team' }"
+          />
+          </template>
+          <div v-else class="board-task-details">
+          <button type="button" class="tw-link" @click="panelChoice='members'">返回成员</button>
+
 
           <article
             v-if="selectedTask"
@@ -1039,27 +942,9 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
           >
             <header class="tw-detail-head">
               <div class="tw-detail-title-group">
-                <span class="tw-job-state" :data-status="selectedTask.status">
-                  <Check v-if="selectedTask.status === 'completed'" :size="15" />
-                  <CircleAlert
-                    v-else-if="['failed', 'interrupted', 'cancelled'].includes(selectedTask.status)"
-                    :size="15"
-                  />
-                  <Clock3 v-else :size="15" />
-                </span>
                 <div class="tw-detail-title-wrap">
-                  <div class="tw-detail-kicker">
-                    <span class="mono">#{{ selectedTaskIndex + 1 }}</span>
-                    <span>{{ status(selectedTask) }}</span>
-                    <span>· {{ owner(selectedTask.workerId) }}</span>
-                    <b v-if="workerModelFor(selectedTask.workerId)">
-                      · {{ workerModelFor(selectedTask.workerId) }}
-                    </b>
-                    <span v-if="workerConnLabelFor(selectedTask.workerId)">
-                      ({{ workerConnLabelFor(selectedTask.workerId) }})
-                    </span>
-                  </div>
-                  <h4>{{ selectedTask.instruction }}</h4>
+                  <h4>{{ selectedTask.title || selectedTask.instruction }}</h4>
+                  <details v-if="selectedTask.title && selectedTask.title!==selectedTask.instruction" class="assignment-brief"><summary>任务说明</summary><p>{{ selectedTask.instruction }}</p></details>
                 </div>
               </div>
 
@@ -1088,7 +973,7 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
                 v-if="selectedTaskAttempt"
                 type="button"
                 class="tw-link"
-                @click="emit('session', selectedTaskAttempt.sessionId)"
+                @click="viewSession(selectedTaskAttempt.sessionId)"
               >
                 打开会话处理<ArrowUpRight :size="14" />
               </button>
@@ -1187,7 +1072,7 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
                     v-if="selectedTaskAttempt.turnId || selectedTaskAttempt.sessionId"
                     type="button"
                     class="tw-link tw-open-session"
-                    @click="emit('session', selectedTaskAttempt.sessionId)"
+                    @click="viewSession(selectedTaskAttempt.sessionId)"
                   >
                     打开会话<ArrowUpRight :size="14" />
                   </button>
@@ -1206,44 +1091,12 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
                   {{ selectedTaskAttempt.error }}
                 </p>
 
-                <ResultDocument v-if="selectedTaskAttempt.result" :text="selectedTaskAttempt.result" @preview="target => emit('preview',target)" />
+                <ResultDocument :text="selectedTaskAttempt.result" :session-id="selectedTaskAttempt.sessionId" :turn-id="selectedTaskAttempt.turnId" @preview="target => emit('preview',target)" />
 
-                <div
-                  v-if="selectedTaskAttempt.artifacts && selectedTaskAttempt.artifacts.length > 0"
-                  class="tw-artifacts"
-                >
-                  <div class="tw-artifacts-title">
-                    产物 ({{ selectedTaskAttempt.artifacts.length }})
-                  </div>
-                  <div
-                    v-for="art in selectedTaskAttempt.artifacts"
-                    :key="`${selectedTaskAttempt.sessionId}-${art.seq}-${art.path}`"
-                    class="tw-artifact-row"
-                  >
-                    <FileText :size="14" aria-hidden="true" />
-                    <button type="button" class="tw-link tw-artifact-path" :title="art.path" @click="showOutput(selectedTaskAttempt.sessionId,art)"><b>{{ art.path }}</b> · 预览</button>
-                    <span class="tw-artifact-meta mono">
-                      {{ formatByteSize(art.bytes) }}
-                      <template v-if="art.sha256"> · {{ art.sha256.slice(0, 8) }}</template>
-                    </span>
-                    <button
-                      type="button"
-                      class="tw-link"
-                      :disabled="revealingArtifactKey === `${selectedTaskAttempt.sessionId}:${art.seq}`"
-                      @click="revealAttemptArtifact(selectedTaskAttempt, art)"
-                    >
-                      {{
-                        revealingArtifactKey === `${selectedTaskAttempt.sessionId}:${art.seq}`
-                          ? '定位中…'
-                          : '在文件夹中显示'
-                      }}
-                    </button>
-                  </div>
-                </div>
               </div>
             </div>
           </article>
-          </template>
+          </div>
         </template>
 
         <p v-else class="tw-note">

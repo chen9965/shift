@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   Check,
   ChevronRight,
-  Compass,
   Folder,
   FolderOpen,
   GitBranch,
@@ -27,6 +26,7 @@ const props = defineProps<{
   open: boolean;
   anchorEl: HTMLElement | null;
   isContinuingSession: boolean;
+  planning:boolean;
   intent: MessageIntent;
   mode: SessionMode;
   workspacePath: string | null;
@@ -245,24 +245,7 @@ watch(
       @keydown="handleRootKeydown"
     >
       <button
-        type="button"
-        role="menuitem"
-        class="plus-item interactive"
-        :class="{ 'plus-item--active': intent === 'plan' }"
-        @click="emit('toggle-intent', 'plan')"
-      >
-        <Compass :size="15" class="plus-item-icon" aria-hidden="true" />
-        <span class="plus-item-body">
-          <span class="plus-item-title">只读规划</span>
-          <span class="plus-item-sub">只读分析与规划方案，不修改文件</span>
-        </span>
-        <Check v-if="intent === 'plan'" :size="15" class="plus-item-check" aria-hidden="true" />
-      </button>
-
-      <button
-        type="button"
-        role="menuitem"
-        class="plus-item interactive"
+        v-if="!planning" type="button" role="menuitem" class="plus-item interactive"
         :class="{ 'plus-item--active': intent === 'goal' }"
         @click="emit('toggle-intent', 'goal')"
       >

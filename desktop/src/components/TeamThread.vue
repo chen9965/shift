@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { ArrowUpRight, FileText } from '@lucide/vue';
-import TeamRoster from './TeamRoster.vue';
 import { requestApi } from '@/services/api';
 import type { TeamRun } from '@/types/protocol';
 import type { PreviewTarget } from '@/utils/preview';
@@ -40,18 +39,13 @@ const files = computed(() => (run.value?.tasks ?? []).flatMap(t => {
   const a=t.attempts.at(-1);
   return (a?.artifacts ?? []).map(f => ({sessionId:a!.sessionId,seq:f.seq,path:f.path}));
 }));
-function selectChild(id: string) {
-  const a=run.value?.tasks.find(t => t.id === id)?.attempts.at(-1);
-  if (a?.turnId) emit('session',a.sessionId);
-  else emit('open',props.id);
-}
 </script>
 <template>
   <section class="team-thread" aria-label="并行工作">
-    <button type="button" class="thread-heading" @click="emit('open',id)"><b>{{ run?.tasks.length === 1 ? '子代理' : '并行工作' }}</b><span>{{ run ? getTeamStatusMeta(run.status).label : '查看分工' }}</span><ArrowUpRight :size="14" /></button>
+    <button type="button" class="thread-heading" @click="emit('open',id)"><b>查看并行看板</b><span>{{ run ? getTeamStatusMeta(run.status).label : '查看分工' }}</span><ArrowUpRight :size="14" /></button>
     <p v-if="run?.singleTaskReason" class="thread-reason">{{ run.singleTaskReason }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
-    <TeamRoster v-if="run?.tasks.length" :run="run" @select="selectChild" />
+
     <div v-if="files.length" class="thread-files"><button v-for="f in files" :key="f.sessionId+':'+f.seq" type="button" @click="emit('preview',f)"><FileText :size="14" />{{ f.path }}</button></div>
   </section>
 </template>

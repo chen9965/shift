@@ -1,3 +1,10 @@
+@font-face {
+  font-family:"Google Sans Flex";
+  src:url("../assets/fonts/google-sans-flex-latin.woff2") format("woff2");
+  font-weight:100 1000;
+  font-display:swap;
+  unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
 /* Shift · Sanctuary Design Tokens (AX Studio + DSH + Emil Motion + Lobe Anti-Slop)
    Strictly zero purple, zero gradient text, max 16px radius, 2-tier elevation,
    dual focus ring, semantic 5-tier status palette, fast <=240ms motion. */
@@ -5,20 +12,20 @@
 :root {
   color-scheme: light;
 
-  /* Surfaces (no pure #ffffff harsh glare; calm cool-slate paper hierarchy) */
-  --bg: #f8fafd;
-  --bg-subtle: #eff3f8;
-  --surface: #fcfdff;
-  --surface-2: #e7edf5;
+  /* Desktop workspace surfaces */
+  --bg: #fff;
+  --bg-subtle: #f6f6f7;
+  --surface: #fff;
+  --surface-2: #ededee;
   --surface-hover: rgba(15, 23, 42, 0.05);
-  --code-bg: #f1f5f9;
+  --code-bg: #f3f3f4;
   --term-bg: #0b1017;
 
   /* Ink & Borders */
   --ink: #141a21;
   --muted: #4b5665;
   --faint: #6e7b8b;
-  --line: #dce3ec;
+  --line: #e2e2e5;
   --line-strong: #c3cedb;
 
   /* Primary CTA (AX Studio ink-black button, high contrast) & Sky selection accent */
@@ -65,7 +72,7 @@
   --state-pressed: 0.12;
 
   /* Typography (<= 4 console sizes: 12 / 13 / 14 / 16, weights 400 / 500 / 600) */
-  --font-sans: "Noto Sans SC Variable", system-ui, sans-serif;
+  --font-sans: "Google Sans Flex", "Noto Sans SC Variable", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", "Noto Sans SC Variable", ui-monospace, monospace;
 
   /* Motion (Antigravity + AX Studio + Emil: fast <=240ms, zero ease-in, transform/opacity only) */

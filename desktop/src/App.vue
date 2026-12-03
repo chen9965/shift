@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, ArrowUp, Check, ChevronDown, Circle, CircleDot, FileDiff, FileInput, Folder, FolderOpen, Layers, ListChecks, MessageSquare, Moon, Network, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Plug, Plus, Square, Store, Sun, X } from '@lucide/vue';
+import { ArrowLeft, ArrowUp, Check, ChevronDown, Circle, CircleDot, FileDiff, FileInput, Folder, FolderOpen, Layers, ListChecks, Moon, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Settings, Plus, Square, Store, Sun, X } from '@lucide/vue';
 import ProviderGlyph from '@/components/ProviderGlyph.vue';
 import shiftMark from '../build/icon.svg';
 import {
@@ -13,6 +13,7 @@ import {
   watch,
 } from 'vue';
 import ConnectionsModal from '@/components/ConnectionsModal.vue';
+import FileReferences from '@/components/FileReferences.vue';
 import InlineMarkdown from '@/components/InlineMarkdown.vue';
 import ComposerPlusMenu from '@/components/ComposerPlusMenu.vue';
 import ModelPickerMenu from '@/components/ModelPickerMenu.vue';
@@ -45,7 +46,6 @@ import type {
   Skill,
   TeamSummary,
   TeamEmployee,
-  TeamRun,
   TimelineEntry,
 } from '@/types/protocol';
 import { getDiffStatusBadge, parseUnifiedPatch, type ParsedDiffRow } from '@/utils/diff';
@@ -65,7 +65,6 @@ import {
   getModeMeta,
   getPathBasename,
   getSessionStatusMeta,
-  getTeamStatusMeta,
   isLiveActivityStatus,
 } from '@/utils/format';
 import { previewKind, type PreviewTarget } from '@/utils/preview';
@@ -76,7 +75,8 @@ const TeamThread = defineAsyncComponent(() => import('@/components/TeamThread.vu
 const previewTarget = ref<PreviewTarget | null>(null);
 const teamRevisions = reactive<Record<string, number>>({});
 const teamReconnect = ref(0);
-const TeamWorkbench = defineAsyncComponent(() => import('@/components/TeamWorkbench.vue'));
+const loadTeamWorkbench = () => import('@/components/TeamWorkbench.vue');
+const TeamWorkbench = defineAsyncComponent(loadTeamWorkbench);
 const SkillMarket = defineAsyncComponent(() => import('@/components/SkillMarket.vue'));
 
 // ── Spatial Graph Presentation Models ──────────────────────────────────────
@@ -138,7 +138,7 @@ const sessions = ref<Session[]>([]);
 const connections = ref<Connection[]>([]);
 const skills = ref<Skill[]>([]);
 const employees = ref<TeamEmployee[]>([]);
-const parallelDraft = ref(false);
+const blankGeneration=ref(0);
 const teams = ref<TeamSummary[]>([]);
 
 const activeSessionId = ref<string | null>(null);
@@ -161,7 +161,7 @@ const expandedTools = reactive<Record<string, boolean>>({});
 const expandedRoutes = reactive<Record<string, boolean>>({});
 const submittingApprovals = reactive<Record<string, boolean>>({});
 const copiedCodeKey = ref<string | null>(null);
-const revealingArtifactSeq = ref<number | null>(null);
+
 
 // Composer & New Draft State
 const draftText = ref('');
@@ -172,16 +172,14 @@ const initialBrowseId = ref('');
 const draftMode = ref<SessionMode>('ask');
 const draftSkillId = ref<string | null>(null);
 const draftWorkspacePath = ref<string | null>(null);
-const pendingSubmission = ref<(SendMessageInput & ModelSelection & { parallel?: true }) | null>(null);
+const pendingSubmission = ref<(SendMessageInput & ModelSelection) | null>(null);
 const sendError = ref<string | null>(null);
 const isSending = ref(false);
 const isCancelling = ref(false);
 const activePopup = ref<PopupMenuKind>(null);
 const defaultModel = ref<ModelSelection | null>(null);
-const teamInitialGoal = ref('');
-const teamInitialWorkspace = ref<string | null>(null);
-const teamInitialSelection = ref<ModelSelection | null>(null);
-const teamInitialMode = ref<SessionMode>('ask');
+const parallelIntent=ref(false);
+const teamEditor=ref<{create:()=>Promise<void>}|null>(null);
 
 // Inspector (Diff / Plan)
 const inspectorOpen = ref(false);
@@ -207,6 +205,9 @@ const peekEvents = ref<TimelineEntry[]>([]);
 const peekLoading = ref(false);
 
 // Connections Modal State
+const executionMode = ref<'normal'|'plan'>('normal');
+const settingsPage = ref<'execution'|'connections'>('connections');
+function saveExecutionMode(mode:'normal'|'plan') { executionMode.value=mode; viewStateSync.scheduleWrite('execution-mode',mode,0); }
 const showConnectionsModal = ref(false);
 const showMarket=ref(false);
 function openMarket(){ activePopup.value=null;showMarket.value=true; }
@@ -246,7 +247,6 @@ let unsubscribeActivateSession: (() => void) | null = null;
 let isRestoringState = true;
 let isHydratingDraft = false;
 let isHydratingScroll = false;
-let isProgrammaticStageSwitch = false;
 let currentDraftKey = 'draft:new';
 let draftLoadSeq = 0;
 
@@ -260,10 +260,6 @@ const individualSessions = computed(() =>
   sortedSessions.value.filter((s) => !s.teamId),
 );
 
-const sortedTeams = computed(() =>
-  [...teams.value].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)),
-);
-
 const activeSession = computed<Session | null>(() => {
   if (!activeSessionId.value) {
     return null;
@@ -271,14 +267,27 @@ const activeSession = computed<Session | null>(() => {
   return sessions.value.find((s) => s.id === activeSessionId.value) ?? null;
 });
 
+const ownerId = computed(() => activeSession.value?.teamId
+  ? teams.value.find(t => t.id === activeSession.value?.teamId)?.parentSessionId ?? null
+  : activeSessionId.value);
+const sortedTeams = computed(() => teams.value.filter(t => ownerId.value && t.parentSessionId === ownerId.value)
+  .sort((a,b) => b.updatedAt - a.updatedAt));
+const scopeSessions = computed(() => {
+  const runs = new Set(sortedTeams.value.map(t => t.id));
+  return new Set(sessions.value.filter(s => s.id === ownerId.value || (s.teamId && runs.has(s.teamId))).map(s => s.id));
+});
+const teamReturnView=ref<{runId:string;task:string|null;panel:'board'|'members'|'team'|'results'|'dependencies'}|null>(null);
+const chosenRuns=new Map<string|null,string|null>();
+function selectRun(id:string|null) {chosenRuns.set(ownerId.value,id);activeTeamRunId.value=id;}
+const childOrigin = ref<{runId: string; fromTeam: boolean} | null>(null);
 const isExternalSession = computed(() => activeSession.value?.connectionId === 'external');
 
 const isContinuingSession = computed(() =>
-  Boolean(activeSession.value && stageMode.value === 'conversation'),
+  Boolean(activeSession.value),
 );
 
 const isCenteredComposer = computed(
-  () => stageMode.value === 'conversation' && !activeSession.value,
+  () => !activeSession.value,
 );
 
 const selectionKey = computed(()=>isContinuingSession.value ? 'selection:'+activeSession.value!.id : 'selection:new');
@@ -423,22 +432,9 @@ const reviewedPathsSet = computed<Set<string>>(() => {
   return set;
 });
 
-const runningAgentCount = computed(() => {
-  const fromActivity = activity.value.nodes.filter((n) => isLiveActivityStatus(n.status)).length;
-  if (fromActivity > 0) {
-    return fromActivity;
-  }
-  return sessions.value.filter((s) => isLiveActivityStatus(s.status)).length;
-});
-
-// ── Spatial Team Graph Layout (GET /api/activity) ───────────────────────────
-
-const effectiveActivityNodes = computed<ActivityNode[]>(() => {
-  if (activity.value.nodes.length === 0) {
-    return [];
-  }
-  return [...activity.value.nodes].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-});
+const effectiveActivityNodes = computed(() => activity.value.nodes.filter(n => scopeSessions.value.has(n.sessionId))
+  .sort((a,b) => b.updatedAt - a.updatedAt));
+const runningAgentCount = computed(() => effectiveActivityNodes.value.filter(n => isLiveActivityStatus(n.status)).length);
 
 const teamGraph = computed(() => {
   const nodes = effectiveActivityNodes.value;
@@ -674,7 +670,7 @@ const selectedActorRelations = computed(() => {
     byId.set(n.id, n);
   }
   return activity.value.edges
-    .filter((e) => (e.from === actor.id || e.to === actor.id) && e.from !== e.to)
+    .filter((e) => byId.has(e.from) && byId.has(e.to) && (e.from === actor.id || e.to === actor.id) && e.from !== e.to)
     .map((e, idx) => {
       const outgoing = e.from === actor.id;
       const peer = byId.get(outgoing ? e.to : e.from);
@@ -785,8 +781,8 @@ function persistGlobalView(immediate = false): void {
   viewStateSync.scheduleWrite('view', payload, immediate ? 0 : 120);
 }
 
-function getDraftKeyFor(mode: MainStageMode, sessionId: string | null): string | null {
-  if (mode === 'conversation' && sessionId) {
+function getDraftKeyFor(_mode: MainStageMode, sessionId: string | null): string | null {
+  if (sessionId) {
     const sess = sessions.value.find((s) => s.id === sessionId);
     if (sess?.connectionId === 'external') {
       return null;
@@ -801,7 +797,7 @@ function captureAndFlushScrollPosition(sessionId: string | null): void {
     return;
   }
   const el = transcriptScrollRef.value;
-  if (stageMode.value === 'conversation' && el) {
+  if (el) {
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     const pinned = distanceFromBottom <= 64;
     const pos = pinned ? null : Math.max(0, Math.round(el.scrollTop));
@@ -879,7 +875,7 @@ function flushAllPersistedStateNow(): void {
       0,
     );
   }
-  if (!isHydratingScroll && activeSessionId.value && stageMode.value === 'conversation') {
+  if (!isHydratingScroll && activeSessionId.value) {
     captureAndFlushScrollPosition(activeSessionId.value);
   }
   persistGlobalView(true);
@@ -1614,13 +1610,49 @@ async function handleGoalAction(action: GoalAction): Promise<void> {
   }
 }
 
-function openTeamGoalFromSidebar(teamId: string | null | undefined): void {
-  if (!teamId) {
-    return;
-  }
-  activeTeamRunId.value = teamId;
+async function openTeamGoalFromSidebar(teamId: string | null | undefined) {
+  if (!teamId) return;
+  const origin=activeSessionId.value;
+  const team = teams.value.find(t => t.id === teamId) ?? await requestApi<TeamSummary>('/api/teams/' + encodeURIComponent(teamId));
+  if (origin !== activeSessionId.value || !team.parentSessionId) return;
+  if (activeSessionId.value !== team.parentSessionId) await selectSession(team.parentSessionId);
+  if (activeSessionId.value !== team.parentSessionId) return;
+  selectRun(teamId);
   teamPane.value = 'tasks';
   stageMode.value = 'team';
+}
+function visitChild(id:string, runId?:string) {
+  const run = runId ?? sessions.value.find(s => s.id === id)?.teamId ?? activeTeamRunId.value;
+  childOrigin.value = run ? {runId:run, fromTeam:stageMode.value === 'team'} : null;
+  void selectSession(id,{preserveStageMode:stageMode.value==='team'});
+}
+function returnFromChild() {
+  const run = teams.value.find(t => t.id === activeSession.value?.teamId);
+  if (run?.parentSessionId && childOrigin.value?.runId === run.id && !childOrigin.value.fromTeam) void selectSession(run.parentSessionId);
+  else void openTeamGoalFromSidebar(activeSession.value?.teamId);
+}
+function enterParallel() {
+  inspectorOpen.value=false;
+  const child = activeSession.value?.teamId;
+  if (child) {selectRun(child);teamPane.value='tasks';stageMode.value='team';return;}
+  if (stageMode.value==='team' && !child) return;
+  const previous=chosenRuns.get(ownerId.value);
+  activeTeamRunId.value = previous===null ? null : sortedTeams.value.find(t=>t.id===previous)?.id ?? sortedTeams.value[0]?.id ?? null;
+  teamPane.value = 'tasks';
+  stageMode.value = 'team';
+}
+async function adoptRun(run: {id:string;goal:string; parentSessionId?:string|null}) {
+  const origin = activeSessionId.value;
+  await refreshStateAndActivityQuietly();
+  if (activeSessionId.value !== origin || !run.parentSessionId) return;
+  if (draftText.value.trim()===run.goal) {
+    draftText.value='';
+    viewStateSync.scheduleWrite('draft:'+(origin ?? 'new'),null,0);
+  }
+  parallelIntent.value=false;
+  stageMode.value='team';
+  if (!origin) await selectSession(run.parentSessionId,{preserveStageMode:true});
+  if (activeSessionId.value === run.parentSessionId) selectRun(run.id);
 }
 
 function closePlus(restoreFocus: boolean) {
@@ -1628,26 +1660,26 @@ function closePlus(restoreFocus: boolean) {
   if (restoreFocus) nextTick(() => plusTriggerRef.value?.focus());
 }
 function setIntent(intent: Exclude<MessageIntent, 'normal'>) {
-  parallelDraft.value = false;
   draftIntent.value = draftIntent.value === intent ? 'normal' : intent;
   closePlus(false);
   nextTick(() => composerTextareaRef.value?.focus());
 }
-function startParallelFromComposer() {
-  parallelDraft.value = !parallelDraft.value;
-  draftIntent.value = 'normal';
+async function startParallelFromComposer() {
+  const parent=ownerId.value;
   closePlus(false);
-  nextTick(() => composerTextareaRef.value?.focus());
+  if (parent && parent!==activeSessionId.value) {await selectSession(parent);if(activeSessionId.value!==parent)return;}
+  parallelIntent.value=true;
+  selectRun(null);
+  teamCreateNonce.value++;
+  await loadTeamWorkbench(); await nextTick();composerTextareaRef.value?.focus();
 }
 function startNewTeamGoal() {
-  teamInitialMode.value = 'ask';
-  teamInitialGoal.value = '';
-  teamInitialWorkspace.value = null;
-  teamInitialSelection.value = defaultModel.value;
+  parallelIntent.value=true;
   showNewTeam();
 }
 function showNewTeam(): void {
-  activeTeamRunId.value = null;
+  if(parallelIntent.value && !activeTeamRunId.value && stageMode.value==='team') return;
+  selectRun(null);
   teamPane.value = 'tasks';
   stageMode.value = 'team';
   teamCreateNonce.value += 1;
@@ -1677,10 +1709,11 @@ async function initializeWorkbench(): Promise<void> {
     // Exchange #bootstrap=<token> first before issuing any GET requests
     await ensureBootstrapped();
 
-    const [stateSnap, , savedView] = await Promise.all([
+    const [stateSnap, , savedView, savedMode] = await Promise.all([
       shiftApi.getState(),
       fetchActivity(),
       viewStateSync.read<PersistedGlobalView>('view').catch(() => null),
+      viewStateSync.read<'normal'|'plan'>('execution-mode'),
     ]);
 
     sessions.value = stateSnap.sessions ?? [];
@@ -1692,6 +1725,7 @@ async function initializeWorkbench(): Promise<void> {
       teams.value = stateSnap.teams;
     }
 
+    executionMode.value = savedMode ?? 'normal';
     if (savedView) {
       if (savedView.theme === 'light' || savedView.theme === 'dark') {
         applyTheme(savedView.theme, false);
@@ -1699,21 +1733,20 @@ async function initializeWorkbench(): Promise<void> {
       sidebarCollapsed.value = Boolean(savedView.sidebarCollapsed);
       const restoredMode: MainStageMode =
         savedView.stageMode === 'team' ? 'team' : 'conversation';
-      isProgrammaticStageSwitch = true;
       stageMode.value = restoredMode;
-      isProgrammaticStageSwitch = false;
 
       const matchedSession = savedView.activeSessionId
         ? (sessions.value.find((s) => s.id === savedView.activeSessionId) ?? null)
         : null;
 
-      if (matchedSession && restoredMode === 'conversation') {
+      if (matchedSession) {
         await selectSession(matchedSession.id, {
           preserveStageMode: true,
           fromRestore: true,
         });
+        if (restoredMode==='team') activeTeamRunId.value = sortedTeams.value[0]?.id ?? null;
       } else {
-        activeSessionId.value = matchedSession ? matchedSession.id : null;
+        activeSessionId.value = null;
         await switchDraftContext(restoredMode, activeSessionId.value);
       }
     } else {
@@ -1744,6 +1777,7 @@ async function selectSession(
   options?: { preserveStageMode?: boolean; fromRestore?: boolean },
 ): Promise<void> {
   activePopup.value = null;
+  if(sessionId!==activeSessionId.value) {parallelIntent.value=false;previewTarget.value=null; selectedActorNodeId.value=null; inspectorOpen.value=false;}
 
   const targetMode: MainStageMode = options?.preserveStageMode
     ? stageMode.value
@@ -1763,8 +1797,7 @@ async function selectSession(
   pendingSubmission.value = null;
 
   const prevSessionId = activeSessionId.value;
-  if (prevSessionId !== sessionId) parallelDraft.value = false;
-  if (prevSessionId && prevSessionId !== sessionId && stageMode.value === 'conversation') {
+  if (prevSessionId && prevSessionId !== sessionId) {
     captureAndFlushScrollPosition(prevSessionId);
   }
 
@@ -1772,9 +1805,7 @@ async function selectSession(
     disconnectActiveStream();
     activeSessionId.value = null;
     activeGoal.value = null;
-    isProgrammaticStageSwitch = true;
     stageMode.value = targetMode;
-    isProgrammaticStageSwitch = false;
     resetTimelineAccumulator();
     diffData.value = null;
     selectedDiffFile.value = null;
@@ -1790,9 +1821,7 @@ async function selectSession(
   disconnectActiveStream();
   activeSessionId.value = sessionId;
   activeGoal.value = null;
-  isProgrammaticStageSwitch = true;
   stageMode.value = targetMode;
-  isProgrammaticStageSwitch = false;
   loadingSessionId.value = sessionId;
   resetTimelineAccumulator();
   diffData.value = null;
@@ -1887,8 +1916,20 @@ async function selectSession(
 }
 
 function startNewDraft(options?: { workspacePath?: string | null; skillId?: string | null }): void {
-  parallelDraft.value = false;
-  if (activeSessionId.value && stageMode.value === 'conversation') {
+  activeTeamRunId.value = null;
+  childOrigin.value = null;
+  teamReturnView.value=null;
+  blankGeneration.value++;
+  chosenRuns.delete(null);
+  teamPane.value = 'tasks';
+  previewTarget.value = null;
+  selectedActorNodeId.value = null;
+  parallelIntent.value=false;
+  teamCreateNonce.value++;
+  draftWorkspacePath.value = options?.workspacePath ?? null;
+  draftSkillId.value = options?.skillId ?? null;
+  draftMode.value = 'ask';
+  if (activeSessionId.value) {
     captureAndFlushScrollPosition(activeSessionId.value);
   }
   disconnectActiveStream();
@@ -1906,9 +1947,7 @@ function startNewDraft(options?: { workspacePath?: string | null; skillId?: stri
   if (options && 'skillId' in options) {
     draftSkillId.value = options.skillId ?? null;
   }
-  isProgrammaticStageSwitch = true;
   stageMode.value = 'conversation';
-  isProgrammaticStageSwitch = false;
   persistGlobalView(true);
   void switchDraftContext('conversation', null).then(() => {
     composerTextareaRef.value?.focus();
@@ -1965,11 +2004,16 @@ function clearDraftWorkspace(): void {
 }
 
 async function submitMessage(isRetry = false, forceInterrupt = false): Promise<void> {
-  if (stageMode.value === 'team') return;
   if (isSending.value || (isContinuingSession.value && isExternalSession.value)) {
     return;
   }
 
+  const slash = /^\s*\/swarm(?:\s+|$)/i.exec(draftText.value);
+  if(!isRetry && slash && !parallelIntent.value){
+    draftText.value=draftText.value.slice(slash[0].length);
+    await startParallelFromComposer();
+    if(!draftText.value.trim())return;
+  }
   const shouldInterrupt = Boolean(
     forceInterrupt || (isContinuingSession.value && isSessionBusy.value),
   );
@@ -1980,7 +2024,13 @@ async function submitMessage(isRetry = false, forceInterrupt = false): Promise<v
     openModelPicker();
     return;
   }
-  const submission: SendMessageInput & ModelSelection & { parallel?: true } =
+  if(parallelIntent.value){
+    if(!teamEditor.value){pushToast('正在载入分工，请稍后发送。','neutral');return;}
+    isSending.value=true;
+    try { await teamEditor.value.create(); } finally {isSending.value=false;}
+    return;
+  }
+  const submission: SendMessageInput & ModelSelection =
     isRetry && pendingSubmission.value
       ? pendingSubmission.value
       : {
@@ -1988,9 +2038,8 @@ async function submitMessage(isRetry = false, forceInterrupt = false): Promise<v
           requestId: createUuid(),
           connectionId: choice.connectionId,
           model: choice.model,
-          ...(parallelDraft.value ? { parallel: true } : {}),
-          ...(shouldInterrupt && !parallelDraft.value ? { interrupt: true } : {}),
-          ...(draftIntent.value !== 'normal' ? { intent: draftIntent.value } : {}),
+          ...(shouldInterrupt ? { interrupt: true } : {}),
+          ...(executionMode.value === 'plan' ? {intent:'plan' as const} : draftIntent.value !== 'normal' ? { intent: draftIntent.value } : {}),
         };
 
   if (!submission.text) {
@@ -2016,7 +2065,7 @@ async function submitMessage(isRetry = false, forceInterrupt = false): Promise<v
       });
       upsertSessionLocal(created);
       activeSessionId.value = created.id;
-      if (stageMode.value === 'conversation') {
+      {
         currentDraftKey = `draft:${created.id}`;
       }
       persistGlobalView(true);
@@ -2044,14 +2093,7 @@ async function submitMessage(isRetry = false, forceInterrupt = false): Promise<v
       });
     }
 
-    if (submission.parallel) {
-      await requestApi<TeamRun>('/api/teams', { method: 'POST', body: JSON.stringify({
-        id: submission.requestId, automatic: true, parentSessionId: targetSession.id, goal: submission.text,
-        selection: { connectionId: submission.connectionId, model: submission.model },
-        workspacePath: targetSession.workspacePath, mode: targetSession.mode,
-      }) });
-      void refreshStateAndActivityQuietly();
-    } else await shiftApi.sendMessage(targetSession.id,submission);
+    await shiftApi.sendMessage(targetSession.id,submission);
     upsertSessionLocal({...targetSession,connectionId:submission.connectionId,model:submission.model});
 
     // Clear draft only after server accepted the message, and clear persisted draft keys
@@ -2079,7 +2121,6 @@ async function submitMessage(isRetry = false, forceInterrupt = false): Promise<v
       draftIntent.value = 'normal';
       void fetchSessionGoal(targetSession.id);
     }
-    if (submission.parallel) parallelDraft.value = false;
     else updateSessionStatusLocal(targetSession.id, 'running', Date.now());
     stickToBottom.value = true;
 
@@ -2193,6 +2234,7 @@ async function handleSetReviewBase(refValue: string | null): Promise<void> {
 }
 
 function openInspector(tab: InspectorTab): void {
+  stageMode.value='conversation';
   if (inspectorOpen.value && inspectorTab.value === tab) {
     inspectorOpen.value = false;
     return;
@@ -2252,42 +2294,18 @@ async function handleReviewDiffFile(filePath: string): Promise<void> {
 function delegatedRun(output: string | null): string {
   try { const id=JSON.parse(output || '{}').runId; return typeof id==='string' ? id : ''; } catch { return ''; }
 }
-async function handleRevealArtifact(resultSeq: number): Promise<void> {
-  if (!activeSession.value || isExternalSession.value || revealingArtifactSeq.value !== null) {
-    return;
+async function openDelivery(target:PreviewTarget) {
+  if ('seq' in target && target.path && /\.html?$/i.test(target.path) && window.shiftDesktop) {
+    try {
+      await requestApi('/api/sessions/'+encodeURIComponent(target.sessionId)+'/artifacts/'+target.seq+'/open',{method:'POST',body:'{}'});
+      return;
+    } catch (err) {pushToast(err instanceof Error?err.message:'无法打开交付文件。','fail');}
   }
-  revealingArtifactSeq.value = resultSeq;
-  try {
-    const artifact = await shiftApi.getArtifact(activeSession.value.id, resultSeq);
-    if (!artifact?.path) {
-      pushToast('未找到该工具回执对应的产物路径', 'fail');
-      return;
-    }
-    if (!window.shiftDesktop?.revealInFolder) {
-      pushToast('当前环境不支持调用系统资源管理器定位文件', 'fail');
-      return;
-    }
-    const ok = await window.shiftDesktop.revealInFolder(artifact.path);
-    if (!ok) {
-      pushToast(
-        `无法在文件夹中显示：${artifact.relativePath || artifact.path}（文件可能已被移动或删除）`,
-        'fail',
-      );
-      return;
-    }
-    if (artifact.matchesReceipt === false) {
-      pushToast(
-        `已定位 ${artifact.relativePath || getPathBasename(artifact.path)}（内容在生成后已有更新）`,
-        'neutral',
-      );
-    }
-  } catch (err) {
-    pushToast(err instanceof Error ? err.message : '查询产物路径失败', 'fail');
-  } finally {
-    revealingArtifactSeq.value = null;
-  }
+  previewTarget.value=target;
 }
-
+function receiptPath(output:string|null) {
+  try { const path=JSON.parse(output ?? '').path;return typeof path==='string' ? path : ''; } catch {return '';}
+}
 async function handleImportTranscript(): Promise<void> {
   activePopup.value = null;
   try {
@@ -2330,7 +2348,7 @@ function receiveConnection(result: ConnectProviderResult) {
 
 function handleSelectConnectionFromModal(connectionId: string): void {
   showConnectionsModal.value = false;
-  if (stageMode.value === 'conversation' && !isExternalSession.value) {
+  if (!isExternalSession.value) {
     openModelPicker(connectionId);
   }
 }
@@ -2381,7 +2399,7 @@ function handleTranscriptScroll(): void {
   if (stickToBottom.value) {
     unreadBelow.value = false;
   }
-  if (!isRestoringState && !isHydratingScroll && activeSessionId.value && stageMode.value === 'conversation') {
+  if (!isRestoringState && !isHydratingScroll && activeSessionId.value) {
     const pos = stickToBottom.value ? null : Math.max(0, Math.round(el.scrollTop));
     viewStateSync.scheduleWrite(`position:${activeSessionId.value}`, pos, 220);
   }
@@ -2424,6 +2442,9 @@ function resizeComposerTextarea(): void {
 }
 
 function handleComposerKeydown(e: KeyboardEvent): void {
+  if (!e.isComposing && e.key==='Tab' && /^\s*\/swarm\s*$/i.test(draftText.value)) {
+    e.preventDefault();draftText.value='';void startParallelFromComposer();return;
+  }
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     const shouldInterrupt = Boolean(isContinuingSession.value && isSessionBusy.value);
@@ -2490,7 +2511,7 @@ function handleGlobalKeydown(e: KeyboardEvent): void {
 
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key === '/') {
-    if (stageMode.value === 'team') return;
+    if (stageMode.value === 'team') {stageMode.value='conversation';return;}
     if (!(isContinuingSession.value && isExternalSession.value)) {
       e.preventDefault();
       if (activePopup.value === 'connection') {
@@ -2510,7 +2531,7 @@ function handleGlobalKeydown(e: KeyboardEvent): void {
     sidebarCollapsed.value = !sidebarCollapsed.value;
   } else if (mod && e.shiftKey && e.key.toLowerCase() === 'm') {
     e.preventDefault();
-    stageMode.value = stageMode.value === 'team' ? 'conversation' : 'team';
+    if (stageMode.value === 'team') stageMode.value = 'conversation'; else enterParallel();
   }
 }
 
@@ -2533,30 +2554,9 @@ watch(sidebarCollapsed, () => {
   }
 });
 
-watch(stageMode, (mode, prevMode) => {
-  if (mode === 'team') {
-    void fetchActivity();
-  }
-  if (isRestoringState || isProgrammaticStageSwitch || mode === prevMode) {
-    return;
-  }
-  if (prevMode === 'conversation' && activeSessionId.value) {
-    captureAndFlushScrollPosition(activeSessionId.value);
-  }
-  persistGlobalView(true);
-  if (
-    mode === 'conversation' &&
-    activeSessionId.value &&
-    timelineEntries.value.length === 0 &&
-    loadingSessionId.value !== activeSessionId.value
-  ) {
-    void selectSession(activeSessionId.value, {
-      preserveStageMode: true,
-      fromRestore: true,
-    });
-  } else {
-    void switchDraftContext(mode, activeSessionId.value);
-  }
+watch(stageMode,mode=>{
+  if(mode==='team') {inspectorOpen.value=false;void fetchActivity();}
+  if(!isRestoringState) persistGlobalView(true);
 });
 
 // ── Lifecycle ───────────────────────────────────────────────────────────────
@@ -2653,106 +2653,21 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <!-- Mode Switcher: Conversation vs Spatial Team -->
-      <div class="sidebar-switcher" role="tablist" aria-label="主视图切换">
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="stageMode === 'conversation'"
-          class="seg-btn interactive"
-          :class="{ 'seg-btn--active': stageMode === 'conversation' }"
-          @click="stageMode = 'conversation'"
-        >
-          <MessageSquare :size="18" aria-hidden="true" />
-          <span>对话</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="stageMode === 'team'"
-          class="seg-btn interactive"
-          :class="{ 'seg-btn--active': stageMode === 'team' }"
-          @click="stageMode = 'team'"
-        >
-          <Network :size="18" aria-hidden="true" />
-          <span>并行工作</span>
-          <span v-if="runningAgentCount > 0" class="seg-live-count">{{ runningAgentCount }}</span>
-        </button>
-      </div>
-
       <div class="sidebar-new-wrap">
         <button
-          v-if="stageMode === 'team'"
           type="button"
           class="new-session-btn interactive"
-          :class="{ 'new-session-btn--current': activeTeamRunId === null && teamPane === 'tasks' }"
-          @click="startNewTeamGoal"
-        >
-          <Plus :size="18" aria-hidden="true" />
-          <span>新建团队目标</span>
-        </button>
-        <button
-          v-else
-          type="button"
-          class="new-session-btn interactive"
-          :class="{ 'new-session-btn--current': activeSessionId === null && stageMode === 'conversation' }"
+          :class="{ 'new-session-btn--current': activeSessionId === null }"
           @click="startNewDraft()"
         >
           <Plus :size="18" aria-hidden="true" />
-          <span>新建任务</span>
+          <span>新建会话</span>
           <kbd class="kbd-hint">Ctrl+N</kbd>
         </button>
       </div>
 
-      <!-- Team Goals List in Team Mode -->
-      <div
-        v-if="stageMode === 'team'"
-        class="sessions-scroll"
-        role="list"
-        aria-label="团队目标列表"
-      >
-        <div v-if="initialLoading" class="sidebar-skeleton-list" aria-busy="true">
-          <div class="skeleton-row"></div>
-          <div class="skeleton-row"></div>
-          <div class="skeleton-row"></div>
-        </div>
-
-        <div v-else-if="sortedTeams.length === 0" class="sidebar-empty">
-          暂无团队目标
-        </div>
-
-        <button
-          v-for="team in sortedTeams"
-          :key="team.id"
-          type="button"
-          role="listitem"
-          class="session-row interactive"
-          :class="{
-            'session-row--active': activeTeamRunId === team.id && teamPane === 'tasks',
-          }"
-          @click="openTeamGoalFromSidebar(team.id)"
-        >
-          <span
-            class="session-dot"
-            :data-tone="getTeamStatusMeta(team.status).tone"
-            :class="{
-              'vital-dot--live': team.status === 'running' || team.status === 'planning',
-            }"
-            :title="getTeamStatusMeta(team.status).label"
-          ></span>
-          <span class="session-row-body">
-            <span class="session-row-title">{{ team.goal || '未命名目标' }}</span>
-            <span class="session-row-meta">
-              <span class="meta-tag">{{ getTeamStatusMeta(team.status).label }}</span>
-              <span v-if="team.total > 0" class="mono">{{ team.done }}/{{ team.total }}</span>
-              <span class="meta-time">{{ formatRelativeTime(team.updatedAt) }}</span>
-            </span>
-          </span>
-        </button>
-      </div>
-
       <!-- Persisted Individual Sessions List in Conversation Mode -->
-      <div v-else class="sessions-scroll" role="list" aria-label="会话列表">
+      <div class="sessions-scroll" role="list" aria-label="会话列表">
         <div v-if="initialLoading" class="sidebar-skeleton-list" aria-busy="true">
           <div class="skeleton-row"></div>
           <div class="skeleton-row"></div>
@@ -2770,7 +2685,7 @@ onBeforeUnmount(() => {
           role="listitem"
           class="session-row interactive"
           :class="{
-            'session-row--active': activeSessionId === sess.id && stageMode === 'conversation',
+            'session-row--active': ownerId === sess.id,
           }"
           @click="selectSession(sess.id)"
         >
@@ -2804,11 +2719,11 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="footer-action interactive"
-          title="模型与连接"
-          @click="showConnectionsModal = true"
+          title="设置"
+          @click="settingsPage='execution';showConnectionsModal = true"
         >
-          <Plug :size="18" aria-hidden="true" />
-          <span>连接</span>
+          <Settings :size="18" aria-hidden="true" />
+          <span>设置</span>
         </button>
 
         <button
@@ -2854,44 +2769,16 @@ onBeforeUnmount(() => {
             <PanelLeftOpen :size="18" aria-hidden="true" />
           </button>
 
-          <button
-            v-if="sidebarCollapsed"
-            type="button"
-            class="btn btn-ghost interactive"
-            @click="stageMode = stageMode === 'team' ? 'conversation' : 'team'"
-          >
-            {{ stageMode === 'team' ? '对话' : '并行工作' }}
-          </button>
-
-          <template v-if="stageMode === 'team'">
-            <h1 class="topbar-title">并行工作</h1>
-            <span
-              v-if="teamPane==='graph' && effectiveActivityNodes.length > 0"
-              class="status-pill"
-              :data-tone="runningAgentCount > 0 ? 'run' : 'neutral'"
-            >
-              <span
-                class="vital-dot"
-                :class="{ 'vital-dot--live': runningAgentCount > 0 }"
-              ></span>
-              {{
-                runningAgentCount > 0
-                  ? `${runningAgentCount} 运行中`
-                  : `${effectiveActivityNodes.length} 项`
-              }}
-            </span>
-          </template>
-
-          <template v-else-if="activeSession">
+          <template v-if="activeSession">
             <button
               v-if="activeSession.teamId"
               type="button"
               class="btn btn-ghost interactive topbar-team-back"
-              title="返回所属团队目标"
-              @click="openTeamGoalFromSidebar(activeSession.teamId)"
+              title="返回上一级"
+              @click="returnFromChild"
             >
               <ArrowLeft :size="15" aria-hidden="true" />
-              <span>所属团队</span>
+              <span>{{ childOrigin && !childOrigin.fromTeam ? '返回主对话' : '返回分工' }}</span>
             </button>
 
             <h1 class="topbar-title">
@@ -2925,7 +2812,6 @@ onBeforeUnmount(() => {
           <!-- Supplied Live Telemetry (never fabricated; marks estimated rate + source) -->
           <div
             v-if="
-              stageMode === 'conversation' &&
               activeSession &&
               (formatRateDisplay(sessionUsage.latestTokensPerSecond, sessionUsage.source) ||
                 formatTokenCount(sessionUsage.outputTokens))
@@ -2948,7 +2834,7 @@ onBeforeUnmount(() => {
           </div>
 
           <!-- Workspace Directory Pill in active session header -->
-          <template v-if="stageMode === 'conversation' && activeSession">
+          <template v-if="activeSession">
             <div v-if="effectiveWorkspacePath" class="workspace-chip">
               <button
                 type="button"
@@ -3007,11 +2893,7 @@ onBeforeUnmount(() => {
             </button>
           </template>
 
-          <div v-if="stageMode==='team'" class="team-view-switch" aria-label="并行视图">
-            <button :aria-pressed="teamPane==='tasks'" @click="teamPane='tasks'">团队任务</button>
-            <button :aria-pressed="teamPane==='graph'" @click="teamPane='graph';fetchActivity()">活动图</button>
-          </div>
-
+          <button v-if="!isExternalSession" type="button" class="icon-btn interactive" title="并行面板" aria-label="并行面板" :aria-expanded="stageMode==='team'" @click="stageMode==='team'?stageMode='conversation':enterParallel()"><PanelLeftOpen :size="18" style="transform:scaleX(-1)" /></button>
           <!-- Clearance spacer for Windows native caption controls -->
           <div class="win-controls-spacer" aria-hidden="true"></div>
         </div>
@@ -3034,27 +2916,595 @@ onBeforeUnmount(() => {
           <!-- ============================================================ -->
           <!-- 1. SPATIAL LIVE TEAM / PARALLEL ACTIVITY CANVAS              -->
           <!-- ============================================================ -->
-          <KeepAlive>
-            <TeamWorkbench
-              v-if="stageMode === 'team'"
+          <!-- ============================================================ -->
+          <!-- 2A. NEW SESSION BRAND MARK ABOVE CENTERED COMPOSER           -->
+          <!-- ============================================================ -->
+          <div v-if="isCenteredComposer" class="empty-hero">
+            <div class="empty-hero-brand">
+              <img class="empty-hero-mark" :src="shiftMark" width="38" height="38" alt="" />
+              <span class="empty-hero-name">Shift</span>
+            </div>
+          </div>
+
+          <!-- ============================================================ -->
+          <!-- 2B. CONVERSATION TRANSCRIPT STAGE                            -->
+          <!-- ============================================================ -->
+          <section
+            v-else
+            class="conversation-stage"
+            aria-label="对话与任务执行流"
+          >
+            <div
+              ref="transcriptScrollRef"
+              class="transcript-scroll"
+              @scroll.passive="handleTranscriptScroll"
+            >
+              <div class="transcript-column">
+                <!-- Loading Existing Session -->
+                <div
+                  v-if="
+                    activeSession &&
+                    loadingSessionId === activeSession.id &&
+                    timelineEntries.length === 0
+                  "
+                  class="session-loading"
+                >
+                  正在读取会话…
+                </div>
+
+              <!-- Active Session Goal Contextual Banner -->
+              <SessionGoalBar
+                v-if="activeSession && activeGoal"
+                :goal="activeGoal"
+                :busy="isSessionBusy"
+                :acting="goalActing"
+                :readonly="isExternalSession"
+                @action="handleGoalAction"
+              />
+
+              <!-- Live Plan Compact Banner (if plan exists) -->
+              <div
+                v-if="activeSession && planSummary"
+                class="inline-plan-bar"
+                role="status"
+              >
+                <div class="inline-plan-left">
+                  <span class="inline-plan-count">
+                    计划 {{ planSummary.completed }}/{{ planSummary.total }}
+                  </span>
+                  <span v-if="planSummary.inProgress" class="inline-plan-active">
+                    当前: {{ planSummary.inProgress }}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  class="btn btn-ghost interactive inline-plan-more"
+                  @click="openInspector('plan')"
+                >
+                  展开清单
+                </button>
+              </div>
+
+              <!-- Chronological Event Timeline -->
+              <div v-if="activeSession" class="timeline-list">
+                <template v-for="entry in timelineEntries" :key="entry.key">
+                  <!-- User Message -->
+                  <template v-if="entry.type === 'user'">
+                    <article class="msg-user"><div class="msg-user-bubble">{{ entry.text }}</div></article>
+                    <TeamThread v-if="entry.teamRunId" :id="entry.teamRunId" :revision="(teamRevisions[entry.teamRunId] || 0) + teamReconnect"
+                      @open="openTeamGoalFromSidebar" @session="id => visitChild(id,entry.teamRunId)" @preview="openDelivery" />
+                  </template>
+
+                  <!-- Assistant Message (Structured Safe Markdown) -->
+                  <article v-else-if="entry.type === 'assistant'" class="msg-assistant">
+                    <div class="md-prose"><FileReferences :session-id="activeSession.id" :turn-id="entry.turnId" :seq="entry.seq" :text="entry.text" :enabled="!entry.streaming && !isExternalSession" @preview="openDelivery">
+                      <template
+                        v-for="(block, bIdx) in renderMarkdownCached(entry.text)"
+                        :key="bIdx"
+                      >
+                        <component
+                          :is="`h${block.level + 1}`"
+                          v-if="block.type === 'heading'"
+                          class="md-heading"
+                          :data-level="block.level"
+                        >
+                          <InlineMarkdown :spans="block.spans" />
+                        </component>
+
+                        <p v-else-if="block.type === 'paragraph'" class="md-p">
+                          <InlineMarkdown :spans="block.spans" />
+                        </p>
+
+                        <div v-else-if="block.type === 'code'" class="md-code-card">
+                          <div class="md-code-bar">
+                            <span class="md-code-lang">{{ block.language || 'code' }}</span>
+                            <button v-if="block.closed && previewKind(block.language) !== 'source'" type="button" class="md-copy-btn interactive"
+                              @click="previewTarget={ title:block.language.toUpperCase(), language:block.language, text:block.code }">预览</button>
+                            <button
+                              type="button"
+                              class="md-copy-btn interactive"
+                              @click="copyCodeSnippet(block.code, `${entry.key}-${bIdx}`)"
+                            >
+                              {{ copiedCodeKey === `${entry.key}-${bIdx}` ? '已复制' : '复制' }}
+                            </button>
+                          </div>
+                          <pre class="md-pre"><code>{{ block.code }}</code></pre>
+                        </div>
+
+                        <blockquote v-else-if="block.type === 'blockquote'" class="md-quote">
+                          <p v-for="(qLine, qIdx) in block.lines" :key="qIdx" class="md-p">
+                            <InlineMarkdown :spans="qLine" />
+                          </p>
+                        </blockquote>
+
+                        <component
+                          :is="block.ordered ? 'ol' : 'ul'"
+                          v-else-if="block.type === 'list'"
+                          :start="block.ordered ? block.start : undefined"
+                          class="md-list"
+                        >
+                          <li v-for="(li, lIdx) in block.items" :key="lIdx">
+                            <InlineMarkdown :spans="li" />
+                          </li>
+                        </component>
+
+                        <div v-else-if="block.type === 'table'" class="md-table-wrap">
+                          <table class="md-table">
+                            <thead>
+                              <tr>
+                                <th v-for="(th, hIdx) in block.headers" :key="hIdx">
+                                  <InlineMarkdown :spans="th" />
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <tr v-for="(row, rIdx) in block.rows" :key="rIdx">
+                                <td v-for="(cell, cIdx) in row" :key="cIdx">
+                                  <InlineMarkdown :spans="cell" />
+                                </td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+
+                        <hr v-else-if="block.type === 'hr'" class="md-hr" />
+                      </template>
+                    </FileReferences></div>
+
+                    <div v-if="entry.streaming" class="stream-vital" aria-label="正在生成回复">
+                      <span class="vital-dot vital-dot--live"></span>
+                      <span>正在生成</span>
+                    </div>
+                    <div v-else-if="entry.interrupted" class="interrupted-tag">
+                      生成在完成前中断，已保留已接收内容
+                    </div>
+                  </article>
+
+                  <!-- Tool Execution Row -->
+                  <TeamThread v-else-if="entry.type==='tool' && entry.name==='delegate_tasks' && (entry.teamRunId || (entry.ok && delegatedRun(entry.output)))"
+                    :id="entry.teamRunId || delegatedRun(entry.output)" :revision="(teamRevisions[entry.teamRunId || delegatedRun(entry.output)] || 0) + teamReconnect" @open="openTeamGoalFromSidebar"
+                    @session="id=>visitChild(id)" @preview="openDelivery" />
+                  <div v-else-if="entry.type === 'tool'" class="tool-trace-card">
+                    <div class="tool-trace-row">
+                      <button
+                        type="button"
+                        class="tool-trace-head interactive"
+                        :aria-expanded="Boolean(expandedTools[entry.key])"
+                        @click="expandedTools[entry.key] = !expandedTools[entry.key]"
+                      >
+                        <span
+                          class="tool-state-dot"
+                          :data-state="
+                            entry.ok === null ? 'run' : entry.ok ? 'done' : 'fail'
+                          "
+                          :class="{ 'vital-dot--live': entry.ok === null }"
+                        ></span>
+                        <span class="tool-name mono">{{ entry.name }}</span>
+                        <span v-if="entry.detail" class="tool-detail mono">{{ entry.detail }}</span>
+                        <span class="tool-spacer"></span>
+                        <span
+                          v-if="
+                            entry.completedAt &&
+                            formatDurationMs(entry.completedAt - entry.at)
+                          "
+                          class="tool-dur"
+                        >
+                          {{ formatDurationMs(entry.completedAt - entry.at) }}
+                        </span>
+                        <span class="tool-status-text">
+                          {{
+                            entry.ok === null
+                              ? '运行中'
+                              : entry.ok
+                                ? '成功'
+                                : '失败'
+                          }}
+                        </span>
+                        <ChevronDown class="tool-chevron" :class="{ 'tool-chevron--open': expandedTools[entry.key] }" :size="16" aria-hidden="true" />
+                      </button>
+
+                      <button v-if="activeSession && !isExternalSession && entry.name==='write_file' && entry.ok && entry.resultSeq && receiptPath(entry.output)" type="button"
+                        class="receipt-link" @click="openDelivery({sessionId:activeSession.id,seq:entry.resultSeq,path:receiptPath(entry.output)})">{{ receiptPath(entry.output) }}</button>
+                    </div>
+                    <div v-if="expandedTools[entry.key]" class="tool-trace-body">
+                      <div v-if="entry.detail" class="tool-kv">
+                        <span class="tool-k">调用参数</span>
+                        <pre class="tool-pre">{{ entry.detail }}</pre>
+                      </div>
+                      <div v-if="entry.output !== null" class="tool-kv">
+                        <span class="tool-k">输出结果</span>
+                        <pre class="tool-pre">{{ entry.output || '(无标准输出)' }}</pre>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Approval Request Card -->
+                  <div
+                    v-else-if="entry.type === 'approval'"
+                    class="approval-card"
+                    :data-pending="entry.decision === null"
+                  >
+                    <div class="approval-head">
+                      <span class="status-pill" :data-tone="entry.decision === null ? 'wait' : entry.decision ? 'done' : 'neutral'">
+                        {{
+                          entry.decision === null
+                            ? '需要审批'
+                            : entry.decision
+                              ? '已允许'
+                              : '已拒绝'
+                        }}
+                      </span>
+                      <span class="approval-name mono">{{ entry.name }}</span>
+                      <span class="approval-time">{{ formatClockTime(entry.at) }}</span>
+                    </div>
+                    <pre v-if="entry.detail" class="approval-detail">{{ entry.detail }}</pre>
+                    <div
+                      v-if="entry.decision === null && !isExternalSession"
+                      class="approval-actions"
+                    >
+                      <button
+                        type="button"
+                        class="btn btn-approve interactive"
+                        :disabled="submittingApprovals[entry.approvalId]"
+                        @click="handleApprovalDecision(entry.approvalId, true)"
+                      >
+                        允许执行
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-danger interactive"
+                        :disabled="submittingApprovals[entry.approvalId]"
+                        @click="handleApprovalDecision(entry.approvalId, false)"
+                      >
+                        拒绝
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- Status / Error / Interruption Event -->
+                  <div
+                    v-else-if="entry.type === 'status'"
+                    class="status-notice"
+                    :data-tone="getSessionStatusMeta(entry.status).tone"
+                  >
+                    <span class="status-notice-label">
+                      {{ getSessionStatusMeta(entry.status).label }}
+                    </span>
+                    <span class="status-notice-msg">{{ entry.message }}</span>
+                  </div>
+
+                  <!-- Git File Review Event -->
+                  <div v-else-if="entry.type === 'review'" class="review-event-row">
+                    <span>已标为已审:</span>
+                    <code class="md-inline-code">{{ entry.path }}</code>
+                    <span class="review-base">基线 {{ entry.baseline.slice(0, 8) }}</span>
+                  </div>
+
+                  <!-- Grouped Request Route Attempt / Failover Trace -->
+                  <div v-else-if="entry.type === 'route'" class="route-trace-card">
+                    <button
+                      type="button"
+                      class="route-trace-head interactive"
+                      :aria-expanded="Boolean(expandedRoutes[entry.key])"
+                      @click="expandedRoutes[entry.key] = !expandedRoutes[entry.key]"
+                    >
+                      <Layers :size="14" class="route-trace-icon" aria-hidden="true" />
+                      <span class="route-trace-group">
+                        {{ entry.groupId ? resolveConnectionLabel(entry.groupId) : '路由分组' }}
+                      </span>
+                      <span class="route-trace-chain" :title="getRouteEntrySummary(entry).chain">
+                        {{ getRouteEntrySummary(entry).chain }}
+                      </span>
+                      <span
+                        v-if="getRouteEntrySummary(entry).modelText"
+                        class="route-trace-model mono"
+                      >
+                        {{ getRouteEntrySummary(entry).modelText }}
+                      </span>
+                      <span class="tool-spacer"></span>
+                      <span
+                        class="status-pill route-trace-pill"
+                        :data-tone="getRouteEntrySummary(entry).tone"
+                      >
+                        {{ getRouteEntrySummary(entry).statusLabel }}
+                      </span>
+                      <ChevronDown
+                        class="tool-chevron"
+                        :class="{ 'tool-chevron--open': expandedRoutes[entry.key] }"
+                        :size="15"
+                        aria-hidden="true"
+                      />
+                    </button>
+
+                    <div v-if="expandedRoutes[entry.key]" class="route-trace-body">
+                      <ol class="route-attempt-list">
+                        <li
+                          v-for="(att, idx) in entry.attempts"
+                          :key="`${entry.key}-${att.seq}-${idx}`"
+                          class="route-attempt-item"
+                        >
+                          <div class="route-attempt-top">
+                            <span class="route-attempt-idx mono">#{{ att.index + 1 }}</span>
+                            <span class="route-attempt-conn">
+                              {{ resolveConnectionLabel(att.connectionId) }}
+                            </span>
+                            <span class="route-attempt-model mono">
+                              {{ att.model }}
+                              <template v-if="att.actualModel && att.actualModel !== att.model">
+                                → {{ att.actualModel }}
+                              </template>
+                            </span>
+                            <span
+                              v-if="att.completedAt && formatDurationMs(att.completedAt - att.at)"
+                              class="route-attempt-dur mono"
+                            >
+                              {{ formatDurationMs(att.completedAt - att.at) }}
+                            </span>
+                            <span
+                              class="status-pill route-trace-pill"
+                              :data-tone="getRouteAttemptOutcome(att).tone"
+                            >
+                              {{ getRouteAttemptOutcome(att).label }}
+                            </span>
+                          </div>
+                          <div v-if="att.error" class="route-attempt-err">{{ att.error }}</div>
+                        </li>
+                      </ol>
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </div>
+          </div>
+
+          <!-- Jump to Latest Floating Pill -->
+          <button
+            v-if="unreadBelow"
+            type="button"
+            class="jump-bottom-pill interactive"
+            @click="scrollToBottom(false)"
+          >
+            回到底部查看最新进展 ↓
+          </button>
+        </section>
+
+        <!-- ── Persistent Composer Stack (Centered on New Session, Bottom-Docked After) ── -->
+        <footer key="persistent-composer-dock" class="composer-dock" aria-label="输入区">
+          <div class="composer-frame">
+            <div v-if="!isExternalSession && (effectiveWorkspacePath || effectiveSkill || effectiveMode === 'isolated' || draftIntent !== 'normal' || executionMode === 'plan' || parallelIntent)"
+              class="composer-context-bar" aria-label="当前任务选项">
+              <span v-if="parallelIntent" class="parallel-token"><button type="button" title="配置分工" @click="stageMode='team'">并行工作</button><button type="button" aria-label="移除并行模式" @click="parallelIntent=false"><X :size="12" /></button></span>
+              <span v-if="executionMode==='plan'" class="context-trigger">只读规划</span>
+              <button v-if="draftIntent !== 'normal'" type="button" class="context-trigger interactive" @click="draftIntent='normal'">
+                {{ getIntentMeta(draftIntent).label }} <X :size="13" aria-label="移除" />
+              </button>
+              <button v-if="effectiveWorkspacePath" type="button" class="context-trigger interactive" :title="effectiveWorkspacePath"
+                @click="isContinuingSession ? handlePickOrAttachWorkspace() : clearDraftWorkspace()">
+                <FolderOpen :size="15" />{{ getPathBasename(effectiveWorkspacePath) }}<X v-if="!isContinuingSession" :size="13" aria-label="移除目录" />
+              </button>
+              <button v-if="effectiveMode === 'isolated'" type="button" class="context-trigger interactive" :disabled="isContinuingSession" @click="draftMode='ask'">
+                {{ getModeMeta(effectiveMode).label }} <X v-if="!isContinuingSession" :size="13" aria-label="移除" />
+              </button>
+              <button v-if="effectiveSkill" type="button" class="context-trigger interactive" :disabled="isContinuingSession" @click="draftSkillId=null">
+                {{ effectiveSkill.name }} <X v-if="!isContinuingSession" :size="13" aria-label="移除技能" />
+              </button>
+            </div>
+
+            <!-- Docked Pending Approval Strip -->
+            <div
+              v-if="pendingApprovals.length > 0 && !isExternalSession"
+              class="docked-approval-strip"
+            >
+              <div class="docked-approval-info">
+                <span class="status-pill" data-tone="wait">待审批 ({{ pendingApprovals.length }})</span>
+                <span class="mono docked-approval-cmd">
+                  {{ pendingApprovals[0].name }}: {{ pendingApprovals[0].detail }}
+                </span>
+              </div>
+              <div class="docked-approval-btns">
+                <button
+                  type="button"
+                  class="btn btn-approve interactive"
+                  :disabled="submittingApprovals[pendingApprovals[0].approvalId]"
+                  @click="handleApprovalDecision(pendingApprovals[0].approvalId, true)"
+                >
+                  允许
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-danger interactive"
+                  :disabled="submittingApprovals[pendingApprovals[0].approvalId]"
+                  @click="handleApprovalDecision(pendingApprovals[0].approvalId, false)"
+                >
+                  拒绝
+                </button>
+              </div>
+            </div>
+
+            <!-- Send Failure Inline Retry Strip (preserves exact requestId) -->
+            <div v-if="sendError" class="composer-error-strip" role="alert">
+              <span>{{ sendError }}</span>
+              <button
+                v-if="pendingSubmission"
+                type="button"
+                class="btn btn-secondary interactive"
+                :disabled="isSending"
+                @click="submitMessage(true)"
+              >
+                重试发送
+              </button>
+            </div>
+
+            <!-- Read-only External Session Bar -->
+            <div v-if="isExternalSession" class="external-composer-bar">
+              <span>外部导入记录（只读）</span>
+              <div class="external-bar-actions">
+                <button
+                  v-if="!effectiveWorkspacePath"
+                  type="button"
+                  class="btn btn-secondary interactive"
+                  @click="handlePickOrAttachWorkspace"
+                >
+                  关联目录
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  class="btn btn-secondary interactive"
+                  @click="openInspector('diff')"
+                >
+                  查看差异
+                </button>
+                <button type="button" class="btn btn-primary interactive" @click="startNewDraft()">
+                  新建任务
+                </button>
+              </div>
+            </div>
+
+            <!-- Live Tactile Composer Card -->
+            <div v-else class="tactile-composer">
+              <textarea
+                ref="composerTextareaRef"
+                v-model="draftText"
+                class="composer-textarea"
+                rows="2"
+                placeholder=""
+                :aria-label="draftIntent === 'goal' ? '目标内容' : '任务输入'"
+                @input="resizeComposerTextarea"
+                @blur="handleComposerBlur"
+                @keydown="handleComposerKeydown"
+              ></textarea>
+
+              <!-- Contextual Goal Parameters (shown ONLY when intent === 'goal') -->
+              <div class="composer-controls">
+                <div class="composer-controls-left" v-if="!isExternalSession">
+                  <button ref="plusTriggerRef" type="button" class="context-trigger interactive composer-plus-trigger" aria-label="添加工具或任务选项"
+                    aria-haspopup="menu" :aria-expanded="activePopup==='plus'" @click="togglePopup('plus')">
+                    <Plus :size="19" aria-hidden="true" />
+                  </button>
+                  <ComposerPlusMenu :open="activePopup==='plus'" :anchor-el="plusTriggerRef" :is-continuing-session="isContinuingSession"
+                    :planning="executionMode==='plan' || effectiveMode==='plan'" :intent="draftIntent" :mode="effectiveMode" :workspace-path="effectiveWorkspacePath" :skills="skills" :selected-skill-id="effectiveSkill?.id ?? null"
+                    @close="closePlus" @toggle-intent="setIntent" @pick-workspace="handlePickOrAttachWorkspace" @open-files="openSessionFiles" @start-parallel="startParallelFromComposer"
+                    @toggle-isolated="draftMode=draftMode==='isolated'?'ask':'isolated'; closePlus(true)"
+                    @select-skill="id=>{ draftSkillId=id; closePlus(true) }" @open-market="openMarket" />
+                </div>
+
+                <!-- Right Controls: Model/Connection Selector + Send / Steer / Stop -->
+                <div class="composer-controls-right">
+                  <div class="popup-anchor">
+                    <button ref="connectionTriggerRef" type="button" class="ctrl-chip ctrl-chip--plain interactive"
+                      :disabled="isContinuingSession && isExternalSession" aria-haspopup="dialog"
+                      :aria-expanded="activePopup === 'connection'" :title="effectiveConnection ? effectiveConnection.label + ' · ' + (selectedModel?.model || '选择模型') : '选择模型 (Ctrl+/)'"
+                      @click="activePopup === 'connection' ? closeModelPicker(true) : openModelPicker()">
+                      <span class="model-chip-text">
+                        <span v-if="effectiveConnection && selectedModel?.model" class="model-chip-account">
+                          {{ effectiveConnection.label }} ·
+                        </span>
+                        <span>{{ selectedModelLabel }}</span>
+                      </span>
+                      <ChevronDown :size="15" aria-hidden="true" />
+                    </button>
+                    <ModelPickerMenu :open="activePopup === 'connection'" :anchor-el="connectionTriggerRef"
+                      :connections="connections" :initial-browse-id="initialBrowseId"
+                      :selected-connection-id="selectedModel?.connectionId || ''" :selected-model="selectedModel?.model ?? null"
+                      :catalog-by-connection-id="catalogs" @browse-connection="loadCatalog" @retry-catalog="id => loadCatalog(id,true)"
+                      @select="chooseModel" @close="closeModelPicker" @open-settings="activePopup=null; settingsPage='connections'; showConnectionsModal=true" />
+                  </div>
+
+                  <template v-if="isSessionBusy && isContinuingSession">
+                    <button
+                      type="button"
+                      class="btn btn-danger interactive composer-submit-btn"
+                      :disabled="isCancelling"
+                      aria-label="停止"
+                      @click="handleCancelSession"
+                    >
+                      <Square fill="currentColor" :size="13" aria-hidden="true" />
+                      <span>{{ isCancelling ? '停止中' : '停止' }}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      class="btn btn-primary interactive composer-submit-btn"
+                      :disabled="isSending || !draftText.trim()"
+                      aria-label="调整任务"
+                      @click="submitMessage(false, true)"
+                    >
+                      <span>{{ isSending ? '提交中' : '调整任务' }}</span>
+                    </button>
+                  </template>
+
+                  <button
+                    v-else
+                    type="button"
+                    class="composer-send-circle interactive"
+                    :disabled="isSending || !draftText.trim()"
+                    aria-label="发送"
+                    @click="submitMessage(false, false)"
+                  >
+                    <ArrowUp :size="22" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </footer>
+      </div>
+
+        <!-- ============================================================ -->
+        <!-- 3. RIGHT CONTEXTUAL INSPECTOR (Diff / Review / Apply / Plan) -->
+        <!-- ============================================================ -->
+        <aside v-show="stageMode==='team'" class="swarm-pane" aria-label="并行面板">
+          <header class="swarm-pane-head"><b>并行工作</b>
+            <select v-if="sortedTeams.length>1 || (sortedTeams.length && !activeTeamRunId)" aria-label="本会话的并行任务" :value="activeTeamRunId ?? ''" @change="parallelIntent=false;openTeamGoalFromSidebar(($event.target as HTMLSelectElement).value)"><option disabled value="">选择分工</option><option v-for="t in sortedTeams" :key="t.id" :value="t.id">{{ t.goal }}</option></select>
+            <button class="icon-btn interactive" aria-label="关闭并行面板" @click="stageMode='conversation'"><X :size="16" /></button></header>
+          <div v-if="stageMode==='team' && effectiveActivityNodes.some(n=>n.id!==n.sessionId)" class="team-view-switch" aria-label="并行视图">
+            <button :aria-pressed="teamPane==='tasks'" @click="teamPane='tasks'">团队任务</button>
+            <button :aria-pressed="teamPane==='graph'" @click="teamPane='graph';fetchActivity()">原生子代理</button>
+          </div>
+
+            <KeepAlive :key="ownerId ?? blankGeneration" :max="1"><TeamWorkbench
+              ref="teamEditor" v-if="(stageMode==='team' || parallelIntent) && !isExternalSession"
               v-show="teamPane === 'tasks'"
-              :active="teamPane === 'tasks' && stageMode === 'team'"
+              :active="parallelIntent || (teamPane==='tasks' && stageMode==='team')" :composing="parallelIntent" :goal-text="draftText" @configure="stageMode='team'" @start="startNewTeamGoal"
+              :key="ownerId ?? 'new'"
+              :current-session="activeSessionId" :return-view="teamReturnView" :parent-session-id="ownerId" :read-only="executionMode==='plan'" @created="adoptRun"
               :changed="teamChanged"
               :connections="connections"
               :skills="skills"
               :catalogs="catalogs"
               :selected-run-id="activeTeamRunId"
               :create-nonce="teamCreateNonce"
-              :employees="employees" @employees-changed="refreshStateAndActivityQuietly" @changes="async id => { await selectSession(id); if (activeSessionId===id) openInspector('diff'); }" @preview="target => previewTarget=target"
-              :initial-mode="teamInitialMode" :initial-goal="teamInitialGoal" :initial-workspace="teamInitialWorkspace" :selection="teamInitialSelection ?? defaultModel"
+              :employees="employees" @employees-changed="refreshStateAndActivityQuietly" @changes="async id => { await selectSession(id); if (activeSessionId===id) openInspector('diff'); }" @preview="openDelivery"
+              :initial-mode="activeSession?.mode ?? draftMode"  :initial-workspace="effectiveWorkspacePath" :selection="selectedModel ?? defaultModel"
               @catalog="loadCatalog"
-              @settings="showConnectionsModal = true"
-              @session="selectSession"
-              @update:selected-run-id="(id) => (activeTeamRunId = id)"
+              @settings="settingsPage='connections';showConnectionsModal=true"
+              @session="(id,view) => { if(view) teamReturnView=view; if(id===ownerId) selectSession(id); else visitChild(id) }"
+              @update:selected-run-id="selectRun"
               @teams-loaded="(list) => (teams = list)"
               @toast="pushToast"
-            />
-          </KeepAlive>
+            /></KeepAlive>
+          <p v-if="stageMode==='team' && isExternalSession && teamPane==='tasks'">导入记录仅供查看。</p>
           <section
             v-if="stageMode === 'team' && teamPane==='graph'"
             class="team-stage"
@@ -3370,579 +3820,9 @@ onBeforeUnmount(() => {
           </aside>
         </section>
 
-          <!-- ============================================================ -->
-          <!-- 2A. NEW SESSION BRAND MARK ABOVE CENTERED COMPOSER           -->
-          <!-- ============================================================ -->
-          <div v-else-if="isCenteredComposer" class="empty-hero">
-            <div class="empty-hero-brand">
-              <img class="empty-hero-mark" :src="shiftMark" width="38" height="38" alt="" />
-              <span class="empty-hero-name">Shift</span>
-            </div>
-          </div>
-
-          <!-- ============================================================ -->
-          <!-- 2B. CONVERSATION TRANSCRIPT STAGE                            -->
-          <!-- ============================================================ -->
-          <section
-            v-else-if="stageMode==='conversation'"
-            class="conversation-stage"
-            aria-label="对话与任务执行流"
-          >
-            <div
-              ref="transcriptScrollRef"
-              class="transcript-scroll"
-              @scroll.passive="handleTranscriptScroll"
-            >
-              <div class="transcript-column">
-                <!-- Loading Existing Session -->
-                <div
-                  v-if="
-                    activeSession &&
-                    loadingSessionId === activeSession.id &&
-                    timelineEntries.length === 0
-                  "
-                  class="session-loading"
-                >
-                  正在读取会话…
-                </div>
-
-              <!-- Active Session Goal Contextual Banner -->
-              <SessionGoalBar
-                v-if="activeSession && activeGoal"
-                :goal="activeGoal"
-                :busy="isSessionBusy"
-                :acting="goalActing"
-                :readonly="isExternalSession"
-                @action="handleGoalAction"
-              />
-
-              <!-- Live Plan Compact Banner (if plan exists) -->
-              <div
-                v-if="activeSession && planSummary"
-                class="inline-plan-bar"
-                role="status"
-              >
-                <div class="inline-plan-left">
-                  <span class="inline-plan-count">
-                    计划 {{ planSummary.completed }}/{{ planSummary.total }}
-                  </span>
-                  <span v-if="planSummary.inProgress" class="inline-plan-active">
-                    当前: {{ planSummary.inProgress }}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  class="btn btn-ghost interactive inline-plan-more"
-                  @click="openInspector('plan')"
-                >
-                  展开清单
-                </button>
-              </div>
-
-              <!-- Chronological Event Timeline -->
-              <div v-if="activeSession" class="timeline-list">
-                <template v-for="entry in timelineEntries" :key="entry.key">
-                  <!-- User Message -->
-                  <template v-if="entry.type === 'user'">
-                    <article class="msg-user"><div class="msg-user-bubble">{{ entry.text }}</div></article>
-                    <TeamThread v-if="entry.teamRunId" :id="entry.teamRunId" :revision="(teamRevisions[entry.teamRunId] || 0) + teamReconnect"
-                      @open="openTeamGoalFromSidebar" @session="id => selectSession(id)" @preview="target => previewTarget=target" />
-                  </template>
-
-                  <!-- Assistant Message (Structured Safe Markdown) -->
-                  <article v-else-if="entry.type === 'assistant'" class="msg-assistant">
-                    <div class="md-prose">
-                      <template
-                        v-for="(block, bIdx) in renderMarkdownCached(entry.text)"
-                        :key="bIdx"
-                      >
-                        <component
-                          :is="`h${block.level + 1}`"
-                          v-if="block.type === 'heading'"
-                          class="md-heading"
-                          :data-level="block.level"
-                        >
-                          <InlineMarkdown :spans="block.spans" />
-                        </component>
-
-                        <p v-else-if="block.type === 'paragraph'" class="md-p">
-                          <InlineMarkdown :spans="block.spans" />
-                        </p>
-
-                        <div v-else-if="block.type === 'code'" class="md-code-card">
-                          <div class="md-code-bar">
-                            <span class="md-code-lang">{{ block.language || 'code' }}</span>
-                            <button v-if="block.closed && previewKind(block.language) !== 'source'" type="button" class="md-copy-btn interactive"
-                              @click="previewTarget={ title:block.language.toUpperCase(), language:block.language, text:block.code }">预览</button>
-                            <button
-                              type="button"
-                              class="md-copy-btn interactive"
-                              @click="copyCodeSnippet(block.code, `${entry.key}-${bIdx}`)"
-                            >
-                              {{ copiedCodeKey === `${entry.key}-${bIdx}` ? '已复制' : '复制' }}
-                            </button>
-                          </div>
-                          <pre class="md-pre"><code>{{ block.code }}</code></pre>
-                        </div>
-
-                        <blockquote v-else-if="block.type === 'blockquote'" class="md-quote">
-                          <p v-for="(qLine, qIdx) in block.lines" :key="qIdx" class="md-p">
-                            <InlineMarkdown :spans="qLine" />
-                          </p>
-                        </blockquote>
-
-                        <component
-                          :is="block.ordered ? 'ol' : 'ul'"
-                          v-else-if="block.type === 'list'"
-                          :start="block.ordered ? block.start : undefined"
-                          class="md-list"
-                        >
-                          <li v-for="(li, lIdx) in block.items" :key="lIdx">
-                            <InlineMarkdown :spans="li" />
-                          </li>
-                        </component>
-
-                        <div v-else-if="block.type === 'table'" class="md-table-wrap">
-                          <table class="md-table">
-                            <thead>
-                              <tr>
-                                <th v-for="(th, hIdx) in block.headers" :key="hIdx">
-                                  <InlineMarkdown :spans="th" />
-                                </th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              <tr v-for="(row, rIdx) in block.rows" :key="rIdx">
-                                <td v-for="(cell, cIdx) in row" :key="cIdx">
-                                  <InlineMarkdown :spans="cell" />
-                                </td>
-                              </tr>
-                            </tbody>
-                          </table>
-                        </div>
-
-                        <hr v-else-if="block.type === 'hr'" class="md-hr" />
-                      </template>
-                    </div>
-
-                    <div v-if="entry.streaming" class="stream-vital" aria-label="正在生成回复">
-                      <span class="vital-dot vital-dot--live"></span>
-                      <span>正在生成</span>
-                    </div>
-                    <div v-else-if="entry.interrupted" class="interrupted-tag">
-                      生成在完成前中断，已保留已接收内容
-                    </div>
-                  </article>
-
-                  <!-- Tool Execution Row -->
-                  <TeamThread v-else-if="entry.type==='tool' && entry.name==='delegate_tasks' && (entry.teamRunId || (entry.ok && delegatedRun(entry.output)))"
-                    :id="entry.teamRunId || delegatedRun(entry.output)" :revision="(teamRevisions[entry.teamRunId || delegatedRun(entry.output)] || 0) + teamReconnect" @open="openTeamGoalFromSidebar"
-                    @session="id=>selectSession(id)" @preview="target=>previewTarget=target" />
-                  <div v-else-if="entry.type === 'tool'" class="tool-trace-card">
-                    <div class="tool-trace-row">
-                      <button
-                        type="button"
-                        class="tool-trace-head interactive"
-                        :aria-expanded="Boolean(expandedTools[entry.key])"
-                        @click="expandedTools[entry.key] = !expandedTools[entry.key]"
-                      >
-                        <span
-                          class="tool-state-dot"
-                          :data-state="
-                            entry.ok === null ? 'run' : entry.ok ? 'done' : 'fail'
-                          "
-                          :class="{ 'vital-dot--live': entry.ok === null }"
-                        ></span>
-                        <span class="tool-name mono">{{ entry.name }}</span>
-                        <span v-if="entry.detail" class="tool-detail mono">{{ entry.detail }}</span>
-                        <span class="tool-spacer"></span>
-                        <span
-                          v-if="
-                            entry.completedAt &&
-                            formatDurationMs(entry.completedAt - entry.at)
-                          "
-                          class="tool-dur"
-                        >
-                          {{ formatDurationMs(entry.completedAt - entry.at) }}
-                        </span>
-                        <span class="tool-status-text">
-                          {{
-                            entry.ok === null
-                              ? '运行中'
-                              : entry.ok
-                                ? '成功'
-                                : '失败'
-                          }}
-                        </span>
-                        <ChevronDown class="tool-chevron" :class="{ 'tool-chevron--open': expandedTools[entry.key] }" :size="16" aria-hidden="true" />
-                      </button>
-
-                      <button v-if="activeSession && !isExternalSession && entry.name === 'write_file' && entry.ok && entry.resultSeq !== null" type="button"
-                        class="tool-reveal-btn interactive" @click="previewTarget={sessionId:activeSession.id,seq:entry.resultSeq}">预览</button>
-                      <button
-                        v-if="
-                          !isExternalSession &&
-                          entry.name === 'write_file' &&
-                          entry.ok === true &&
-                          entry.resultSeq !== null
-                        "
-                        type="button"
-                        class="tool-reveal-btn interactive"
-                        :disabled="revealingArtifactSeq === entry.resultSeq"
-                        @click="handleRevealArtifact(entry.resultSeq)"
-                      >
-                        {{ revealingArtifactSeq === entry.resultSeq ? '定位中…' : '在文件夹中显示' }}
-                      </button>
-                    </div>
-                    <div v-if="expandedTools[entry.key]" class="tool-trace-body">
-                      <div v-if="entry.detail" class="tool-kv">
-                        <span class="tool-k">调用参数</span>
-                        <pre class="tool-pre">{{ entry.detail }}</pre>
-                      </div>
-                      <div v-if="entry.output !== null" class="tool-kv">
-                        <span class="tool-k">输出结果</span>
-                        <pre class="tool-pre">{{ entry.output || '(无标准输出)' }}</pre>
-                      </div>
-                    </div>
-                  </div>
-
-                  <!-- Approval Request Card -->
-                  <div
-                    v-else-if="entry.type === 'approval'"
-                    class="approval-card"
-                    :data-pending="entry.decision === null"
-                  >
-                    <div class="approval-head">
-                      <span class="status-pill" :data-tone="entry.decision === null ? 'wait' : entry.decision ? 'done' : 'neutral'">
-                        {{
-                          entry.decision === null
-                            ? '需要审批'
-                            : entry.decision
-                              ? '已允许'
-                              : '已拒绝'
-                        }}
-                      </span>
-                      <span class="approval-name mono">{{ entry.name }}</span>
-                      <span class="approval-time">{{ formatClockTime(entry.at) }}</span>
-                    </div>
-                    <pre v-if="entry.detail" class="approval-detail">{{ entry.detail }}</pre>
-                    <div
-                      v-if="entry.decision === null && !isExternalSession"
-                      class="approval-actions"
-                    >
-                      <button
-                        type="button"
-                        class="btn btn-approve interactive"
-                        :disabled="submittingApprovals[entry.approvalId]"
-                        @click="handleApprovalDecision(entry.approvalId, true)"
-                      >
-                        允许执行
-                      </button>
-                      <button
-                        type="button"
-                        class="btn btn-danger interactive"
-                        :disabled="submittingApprovals[entry.approvalId]"
-                        @click="handleApprovalDecision(entry.approvalId, false)"
-                      >
-                        拒绝
-                      </button>
-                    </div>
-                  </div>
-
-                  <!-- Status / Error / Interruption Event -->
-                  <div
-                    v-else-if="entry.type === 'status'"
-                    class="status-notice"
-                    :data-tone="getSessionStatusMeta(entry.status).tone"
-                  >
-                    <span class="status-notice-label">
-                      {{ getSessionStatusMeta(entry.status).label }}
-                    </span>
-                    <span class="status-notice-msg">{{ entry.message }}</span>
-                  </div>
-
-                  <!-- Git File Review Event -->
-                  <div v-else-if="entry.type === 'review'" class="review-event-row">
-                    <span>已标为已审:</span>
-                    <code class="md-inline-code">{{ entry.path }}</code>
-                    <span class="review-base">基线 {{ entry.baseline.slice(0, 8) }}</span>
-                  </div>
-
-                  <!-- Grouped Request Route Attempt / Failover Trace -->
-                  <div v-else-if="entry.type === 'route'" class="route-trace-card">
-                    <button
-                      type="button"
-                      class="route-trace-head interactive"
-                      :aria-expanded="Boolean(expandedRoutes[entry.key])"
-                      @click="expandedRoutes[entry.key] = !expandedRoutes[entry.key]"
-                    >
-                      <Layers :size="14" class="route-trace-icon" aria-hidden="true" />
-                      <span class="route-trace-group">
-                        {{ entry.groupId ? resolveConnectionLabel(entry.groupId) : '路由分组' }}
-                      </span>
-                      <span class="route-trace-chain" :title="getRouteEntrySummary(entry).chain">
-                        {{ getRouteEntrySummary(entry).chain }}
-                      </span>
-                      <span
-                        v-if="getRouteEntrySummary(entry).modelText"
-                        class="route-trace-model mono"
-                      >
-                        {{ getRouteEntrySummary(entry).modelText }}
-                      </span>
-                      <span class="tool-spacer"></span>
-                      <span
-                        class="status-pill route-trace-pill"
-                        :data-tone="getRouteEntrySummary(entry).tone"
-                      >
-                        {{ getRouteEntrySummary(entry).statusLabel }}
-                      </span>
-                      <ChevronDown
-                        class="tool-chevron"
-                        :class="{ 'tool-chevron--open': expandedRoutes[entry.key] }"
-                        :size="15"
-                        aria-hidden="true"
-                      />
-                    </button>
-
-                    <div v-if="expandedRoutes[entry.key]" class="route-trace-body">
-                      <ol class="route-attempt-list">
-                        <li
-                          v-for="(att, idx) in entry.attempts"
-                          :key="`${entry.key}-${att.seq}-${idx}`"
-                          class="route-attempt-item"
-                        >
-                          <div class="route-attempt-top">
-                            <span class="route-attempt-idx mono">#{{ att.index + 1 }}</span>
-                            <span class="route-attempt-conn">
-                              {{ resolveConnectionLabel(att.connectionId) }}
-                            </span>
-                            <span class="route-attempt-model mono">
-                              {{ att.model }}
-                              <template v-if="att.actualModel && att.actualModel !== att.model">
-                                → {{ att.actualModel }}
-                              </template>
-                            </span>
-                            <span
-                              v-if="att.completedAt && formatDurationMs(att.completedAt - att.at)"
-                              class="route-attempt-dur mono"
-                            >
-                              {{ formatDurationMs(att.completedAt - att.at) }}
-                            </span>
-                            <span
-                              class="status-pill route-trace-pill"
-                              :data-tone="getRouteAttemptOutcome(att).tone"
-                            >
-                              {{ getRouteAttemptOutcome(att).label }}
-                            </span>
-                          </div>
-                          <div v-if="att.error" class="route-attempt-err">{{ att.error }}</div>
-                        </li>
-                      </ol>
-                    </div>
-                  </div>
-                </template>
-              </div>
-            </div>
-          </div>
-
-          <!-- Jump to Latest Floating Pill -->
-          <button
-            v-if="unreadBelow"
-            type="button"
-            class="jump-bottom-pill interactive"
-            @click="scrollToBottom(false)"
-          >
-            回到底部查看最新进展 ↓
-          </button>
-        </section>
-
-        <!-- ── Persistent Composer Stack (Centered on New Session, Bottom-Docked After) ── -->
-        <footer v-if="stageMode==='conversation'" key="persistent-composer-dock" class="composer-dock" aria-label="输入区">
-          <div class="composer-frame">
-            <div v-if="!isExternalSession && (effectiveWorkspacePath || effectiveSkill || effectiveMode === 'isolated' || draftIntent !== 'normal' || parallelDraft)"
-              class="composer-context-bar" aria-label="当前任务选项">
-              <button v-if="parallelDraft" type="button" class="context-trigger interactive" @click="parallelDraft=false">并行工作 <X :size="13" aria-label="移除" /></button>
-              <button v-if="draftIntent !== 'normal'" type="button" class="context-trigger interactive" @click="draftIntent='normal'">
-                {{ getIntentMeta(draftIntent).label }} <X :size="13" aria-label="移除" />
-              </button>
-              <button v-if="effectiveWorkspacePath" type="button" class="context-trigger interactive" :title="effectiveWorkspacePath"
-                @click="isContinuingSession ? handlePickOrAttachWorkspace() : clearDraftWorkspace()">
-                <FolderOpen :size="15" />{{ getPathBasename(effectiveWorkspacePath) }}<X v-if="!isContinuingSession" :size="13" aria-label="移除目录" />
-              </button>
-              <button v-if="effectiveMode === 'isolated'" type="button" class="context-trigger interactive" :disabled="isContinuingSession" @click="draftMode='ask'">
-                {{ getModeMeta(effectiveMode).label }} <X v-if="!isContinuingSession" :size="13" aria-label="移除" />
-              </button>
-              <button v-if="effectiveSkill" type="button" class="context-trigger interactive" :disabled="isContinuingSession" @click="draftSkillId=null">
-                {{ effectiveSkill.name }} <X v-if="!isContinuingSession" :size="13" aria-label="移除技能" />
-              </button>
-            </div>
-
-            <!-- Docked Pending Approval Strip -->
-            <div
-              v-if="pendingApprovals.length > 0 && stageMode === 'conversation' && !isExternalSession"
-              class="docked-approval-strip"
-            >
-              <div class="docked-approval-info">
-                <span class="status-pill" data-tone="wait">待审批 ({{ pendingApprovals.length }})</span>
-                <span class="mono docked-approval-cmd">
-                  {{ pendingApprovals[0].name }}: {{ pendingApprovals[0].detail }}
-                </span>
-              </div>
-              <div class="docked-approval-btns">
-                <button
-                  type="button"
-                  class="btn btn-approve interactive"
-                  :disabled="submittingApprovals[pendingApprovals[0].approvalId]"
-                  @click="handleApprovalDecision(pendingApprovals[0].approvalId, true)"
-                >
-                  允许
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-danger interactive"
-                  :disabled="submittingApprovals[pendingApprovals[0].approvalId]"
-                  @click="handleApprovalDecision(pendingApprovals[0].approvalId, false)"
-                >
-                  拒绝
-                </button>
-              </div>
-            </div>
-
-            <!-- Send Failure Inline Retry Strip (preserves exact requestId) -->
-            <div v-if="sendError" class="composer-error-strip" role="alert">
-              <span>{{ sendError }}</span>
-              <button
-                v-if="pendingSubmission"
-                type="button"
-                class="btn btn-secondary interactive"
-                :disabled="isSending"
-                @click="submitMessage(true)"
-              >
-                重试发送
-              </button>
-            </div>
-
-            <!-- Read-only External Session Bar -->
-            <div v-if="isExternalSession && stageMode === 'conversation'" class="external-composer-bar">
-              <span>外部导入记录（只读）</span>
-              <div class="external-bar-actions">
-                <button
-                  v-if="!effectiveWorkspacePath"
-                  type="button"
-                  class="btn btn-secondary interactive"
-                  @click="handlePickOrAttachWorkspace"
-                >
-                  关联目录
-                </button>
-                <button
-                  v-else
-                  type="button"
-                  class="btn btn-secondary interactive"
-                  @click="openInspector('diff')"
-                >
-                  查看差异
-                </button>
-                <button type="button" class="btn btn-primary interactive" @click="startNewDraft()">
-                  新建任务
-                </button>
-              </div>
-            </div>
-
-            <!-- Live Tactile Composer Card -->
-            <div v-else class="tactile-composer">
-              <textarea
-                ref="composerTextareaRef"
-                v-model="draftText"
-                class="composer-textarea"
-                rows="2"
-                placeholder=""
-                :aria-label="draftIntent === 'goal' ? '目标内容' : '任务输入'"
-                @input="resizeComposerTextarea"
-                @blur="handleComposerBlur"
-                @keydown="handleComposerKeydown"
-              ></textarea>
-
-              <!-- Contextual Goal Parameters (shown ONLY when intent === 'goal') -->
-              <div class="composer-controls">
-                <div class="composer-controls-left" v-if="!isExternalSession">
-                  <button ref="plusTriggerRef" type="button" class="context-trigger interactive composer-plus-trigger" aria-label="添加工具或任务选项"
-                    aria-haspopup="menu" :aria-expanded="activePopup==='plus'" @click="togglePopup('plus')">
-                    <Plus :size="19" aria-hidden="true" />
-                  </button>
-                  <ComposerPlusMenu :open="activePopup==='plus'" :anchor-el="plusTriggerRef" :is-continuing-session="isContinuingSession"
-                    :intent="draftIntent" :mode="effectiveMode" :workspace-path="effectiveWorkspacePath" :skills="skills" :selected-skill-id="effectiveSkill?.id ?? null"
-                    @close="closePlus" @toggle-intent="setIntent" @pick-workspace="handlePickOrAttachWorkspace" @open-files="openSessionFiles" @start-parallel="startParallelFromComposer"
-                    @toggle-isolated="draftMode=draftMode==='isolated'?'ask':'isolated'; closePlus(true)"
-                    @select-skill="id=>{ draftSkillId=id; closePlus(true) }" @open-market="openMarket" />
-                </div>
-
-                <!-- Right Controls: Model/Connection Selector + Send / Steer / Stop -->
-                <div class="composer-controls-right">
-                  <div class="popup-anchor">
-                    <button ref="connectionTriggerRef" type="button" class="ctrl-chip ctrl-chip--plain interactive"
-                      :disabled="isContinuingSession && isExternalSession" aria-haspopup="dialog"
-                      :aria-expanded="activePopup === 'connection'" :title="effectiveConnection ? effectiveConnection.label + ' · ' + (selectedModel?.model || '选择模型') : '选择模型 (Ctrl+/)'"
-                      @click="activePopup === 'connection' ? closeModelPicker(true) : openModelPicker()">
-                      <span class="model-chip-text">
-                        <span v-if="effectiveConnection && selectedModel?.model" class="model-chip-account">
-                          {{ effectiveConnection.label }} ·
-                        </span>
-                        <span>{{ selectedModelLabel }}</span>
-                      </span>
-                      <ChevronDown :size="15" aria-hidden="true" />
-                    </button>
-                    <ModelPickerMenu :open="activePopup === 'connection'" :anchor-el="connectionTriggerRef"
-                      :connections="connections" :initial-browse-id="initialBrowseId"
-                      :selected-connection-id="selectedModel?.connectionId || ''" :selected-model="selectedModel?.model ?? null"
-                      :catalog-by-connection-id="catalogs" @browse-connection="loadCatalog" @retry-catalog="id => loadCatalog(id,true)"
-                      @select="chooseModel" @close="closeModelPicker" @open-settings="activePopup=null; showConnectionsModal=true" />
-                  </div>
-
-                  <template v-if="isSessionBusy && isContinuingSession">
-                    <button
-                      type="button"
-                      class="btn btn-danger interactive composer-submit-btn"
-                      :disabled="isCancelling"
-                      aria-label="停止"
-                      @click="handleCancelSession"
-                    >
-                      <Square fill="currentColor" :size="13" aria-hidden="true" />
-                      <span>{{ isCancelling ? '停止中' : '停止' }}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      class="btn btn-primary interactive composer-submit-btn"
-                      :disabled="isSending || !draftText.trim()"
-                      aria-label="调整任务"
-                      @click="submitMessage(false, true)"
-                    >
-                      <span>{{ isSending ? '提交中' : '调整任务' }}</span>
-                    </button>
-                  </template>
-
-                  <button
-                    v-else
-                    type="button"
-                    class="composer-send-circle interactive"
-                    :disabled="isSending || !draftText.trim()"
-                    aria-label="发送"
-                    @click="submitMessage(false, false)"
-                  >
-                    <ArrowUp :size="22" aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </footer>
-      </div>
-
-        <!-- ============================================================ -->
-        <!-- 3. RIGHT CONTEXTUAL INSPECTOR (Diff / Review / Apply / Plan) -->
-        <!-- ============================================================ -->
+        </aside>
         <aside
-          v-if="inspectorOpen && stageMode === 'conversation' && activeSession"
+          v-if="inspectorOpen && activeSession"
           class="inspector-drawer"
           aria-label="任务检查器"
         >
@@ -4316,12 +4196,12 @@ onBeforeUnmount(() => {
     </div>
 
     <Teleport to="body">
-      <ArtifactPreview v-if="previewTarget" :target="previewTarget" @close="previewTarget=null" @preview="target => previewTarget=target" />
+      <ArtifactPreview v-if="previewTarget" :target="previewTarget" @close="previewTarget=null" @preview="openDelivery" />
       <SkillMarket v-if="showMarket" :employees="employees" @close="showMarket=false" @assign="assignEmployee"
         @session="id=>{showMarket=false;selectSession(id)}" @changed="refreshStateAndActivityQuietly" />
     </Teleport>
     <ConnectionsModal
-      :open="showConnectionsModal"
+      :open="showConnectionsModal" :page="settingsPage" :execution-mode="executionMode" @page="p=>settingsPage=p" @execution-mode="saveExecutionMode"
       :connections="connections"
       :selected-model="selectedModel"
       :catalogs="catalogs"
