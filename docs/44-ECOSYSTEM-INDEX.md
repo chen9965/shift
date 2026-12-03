@@ -739,3 +739,16 @@
 目录中另有 16 项在本次按标识回查时没有得到维护方元数据。保留标识以便检查更名、归档或访问状态。
 
 `proliferate-ai/proliferate`、`avelikiy/great_cto`、`anandgupta193/code-crafter`、`fw-ai/fireconnect`、`jo-inc/pi-reflect`、`codeprakhar25/agentdiff`、`contextstream/mcp-server`、`agenttier/agenttier`、`amaar-mc/wit`、`mifunedev/agro`、`GetSHIM/shim-cli`、`kevinelliott/agentmanager`、`scs0209/laya-guard`、`dooly6276/claude-bulkhead`、`MnemeHQ/mneme`、`joewinke/jat`
+
+### 2026 年 12 月 3 日复查
+
+对以上 16 个标识逐个读取维护方公开的 Git HEAD。12 个取得提交及该版 README，另 4 个原仓库地址在本机返回 HTTP 404。以下为原快照之外的补查，保留 12 月 2 日的原始计数。主程序中如何取用这些机制见[能力与实现核对](43-ECOSYSTEM-CAPABILITIES.md)。
+
+| 方向 | 找回的维护方资料 | 对 Shift 的参考 |
+| --- | --- | --- |
+| 并发修改与归属 | [Wit](https://github.com/amaar-mc/wit/blob/ef5102c417cc36b74b464736acc4b919dbb1d2a4/README.md) · [agentdiff](https://github.com/codeprakhar25/agentdiff/blob/f9ffbd2b742826b27de7584e104da455d1635f64/README.md) · [claude-bulkhead](https://github.com/dooly6276/claude-bulkhead/blob/51fdfed1c0aebd936f574c1e9f7e02c1cafc00b4/README.md) | 派发前可以发现两人打算改同一个符号；提交后可追到 AI 改了哪些行；每个会话有单独的进程和资源作用域，停止一个执行者应保住其他执行者。 |
+| 上下文与改进 | [ContextStream MCP](https://github.com/contextstream/mcp-server/blob/3727bc10424f8b09091daee61af20a56759623d4/README.md) · [Mneme](https://github.com/MnemeHQ/mneme/blob/504e8a0921a5e0d7e9101dbbe4c5d842fe5ab7f1/README.md) · [pi-reflect](https://github.com/jo-inc/pi-reflect/blob/d2466f5477a4d350dd4feb15c172d82699185dcf/README.md) | 用代码关系和工程决定给下一席补充相关背景；把一次运行的证据与后续改进的指令或技能版本关联。 |
+| 执行环境与连接 | [AgentTier](https://github.com/agenttier/agenttier/blob/e2a5fd1d33d963b4860bc9b9d76964a27dd00af0/README.md) · [AGRO](https://github.com/mifunedev/agro/blob/9db643cb1065b2bcbe609f16a34f1749cf5b4ef7/README.md) · [AgentManager](https://github.com/kevinelliott/agentmanager/blob/a48aeee0ea106115e0eb4bcc69ff9bcacefd55b6/README.md) · [Nexus CLI](https://github.com/fw-ai/fireconnect/blob/7f0dd3510495127d3eb572c15dfd955b477e7ef5/README.md) | 远端隔离环境、同一环境多种 Harness、本机运行器识别与多入口连接各解决不同问题。Shift 开新对话时仍可直接输入，选择执行环境随任务发生。 |
+| 用量与工具授权 | [shim-cli](https://github.com/GetSHIM/shim-cli/blob/a46f39463d5fe9c74ffdecbefd9f2069aca00d9b/README.md) · [laya-guard](https://github.com/scs0209/laya-guard/blob/defca1c12430fb9649c950b4b70b2577d6e88782/README.md) | 解释实际送给模型的数据及消耗，按实际工具动作展示拦截、待确认或放行。成本在 Shift 自己的请求回执和得到授权的外部计量渠道记录。 |
+
+原地址仍为 404 的四项是 `proliferate-ai/proliferate`、`avelikiy/great_cto`、`anandgupta193/code-crafter`、`joewinke/jat`。检索还能找到历史资料，JAT 另有项目工具文档。未取得这四个原地址的当前提交。[JAT 工具文档](https://jat.tools/reference)

@@ -46,3 +46,37 @@ M0 为契约与真实样例，M1 为 Windows 首个可用版本，M2 为并行�
 - **影响修复与绩效。** 从文件或符号关联出发，列出可能的漏改，能把具体候选交给员工修复。按采纳、返工、回退、实际花费分析员工表现。计划中的夜班报告、周报和 Wrapped 都来自这些日常开发记录。
 
 第 44 号文档中的长尾项目用来发现遗漏。新增一项优势时登记维护方出处、用户动作、适用执行器、实现版本与可检验的结果。遇到不同产品对同一问题有相反取舍时，保留两种可选能力并记录场景，例如在原工具继续工作或交给 Shift 执行、本地工作区或远端沙箱、按计划推进或每步人工批准。
+
+## 并行模式与主程序对照（2026 年 12 月 3 日）
+
+用户可以只交代一个目标。进入团队配置后，可以分别给总规划和各执行席位选具体模型，也可以直接把已经分好的工作交给不同模型。岗位、工作方法、模型和付费连接是四个不同的选择。一项任务可以由使用同一模型的多名员工承担，也可以由连接不同订阅或 API 的员工接力。此前以“打开仓库”起笔的研究示例只适用于已有项目。空白对话、普通目录和 Git 项目都有各自的入口。桌面主程序优先，项目方的公开基准对照和宣传沿用原有排期。[v6 产品定义](../GPT-MASTER-BRIEF.md) · [原有路由设计](28-ROUTING-SYSTEM.md) · [Gemini 研究](45-MARKET-RESEARCH.md) · [现行开发计划](47-DEVELOPMENT-PLAN.md)
+
+### 调研覆盖
+
+核对了用户提供的 v6 原包，内有 65 份 Markdown 和两份 JSON。附件与 F 盘副本的 SHA-256 一致。沿用第 44 号索引的 20 类、574 个唯一仓库，对 573 份原始 README 做了全文检索，又从维护者仓库补取了原索引缺少的 `davila7/claude-code-templates` README。两个直接相关分类共有 153 项，会话与并行 89 项、编排与任务流 64 项。跨分类另查模型路由、上下文、费用、审阅、技能及可视化。索引另列的 47 个产品主页也按原地址检查过，40 个取得页面标题，7 个收到访问限制、服务错误或未取得响应。另外复查原索引待核实的 16 个标识，从其中 12 个原仓库补取了提交和 README。Wit 的符号冲突预报与 agentdiff 的改动归属，分别补上派工前和合并后的证据。目录检索用于找线索，下表的行为以维护方源码、官方文档和已有运行记录为依据。[原始目录及范围](44-ECOSYSTEM-INDEX.md) · [补取的 README](https://github.com/davila7/claude-code-templates/blob/5b57a764fbbe0314fadfc33834c4e4df62b764a4/README.md) · [v6 逐文件记录](48-V6-SOURCE-REVIEW.md)
+
+### 一个目标怎样变成一组能执行的任务
+
+| 用户实际会遇到的事 | 在成熟实现中查到的做法 | Shift 应承接的操作 |
+| --- | --- | --- |
+| 给总规划一个目标，或者自己指定几个人及分工 | Orkas 的规划器一次请求返回负责人、子任务与前置任务。宿主校验负责人属于候选集合，依赖只能指向更早的任务，再写入任务板。Aider 把 architect 的方案交给可单选模型的 editor；oh-my-claudecode 有按岗位绑定模型的配置。 | 用户选择规划模型和自己愿意使用的执行模型。指名分工时直接派发。委托拆解时，显示拆出了什么、谁负责、先等什么；用户可修改。单项工作能直接交付时按单项执行。 [Orkas 规划器源码](https://github.com/Orkas-AI/Orkas/blob/737fd684ac385aede89d07434bf4c8a2c2ae0df1/src/main/features/group_chat/dispatch_planner.ts) · [Aider 模型交接源码](https://github.com/Aider-AI/aider/blob/5dc9490bb35f9729ef2c95d00a19ccd30c26339c/aider/coders/architect_coder.py) · [按岗位选模型](https://github.com/Yeachan-Heo/oh-my-claudecode/blob/a1ae209c28689111e35f71886a04f4ebf61d3188/README.md) |
+| 选了同一家服务的两个模型，或同一模型有两个账户 | T3 的适配器把模型选择带入创建会话和发起回合，执行器另行报告能力、恢复及中断。OpenCode 的主代理与子代理有各自的模型、上下文及工具范围。 | 团队内各岗位显示连接名称和模型 ID。手动绑定保留在该次运行。选择自动分配时限定可用账户和模型，排队、换账户、切换按量计费是用户能够辨认的决定。 [T3 接口源码](https://github.com/pingdotgg/t3code/blob/3fa429150c7666e342d5b687df09b5f54dbaf652/packages/provider-core/src/server/ProviderAdapter.ts) · [OpenCode Agents](https://opencode.ai/docs/agents/) |
+| 两人能同时开始，第三人要拿到前两人的结果 | Claude Code 团队使用共享任务清单，前置任务完成后解除阻塞，每个成员有自己的上下文。Daintree 把统筹者和独立工作树上的执行者分开。Ekko 的流程能明确表示交接和人工审批。 | 并行独立的分支，下游只接收需要的上游产物和验收要求。规划依赖和实际派发分别记录。批准、失败、取消和重试要归到对应节点，已交付的分支可继续复用。 [Claude Code 团队](https://code.claude.com/docs/en/agent-teams) · [Daintree](https://github.com/daintreehq/daintree) · [Ekko Studio](https://github.com/EKKOLearnAI/ekko-studio) · [LangGraph 持久化](https://docs.langchain.com/oss/python/langgraph/persistence) |
+| 两个执行者都需要动代码 | Paradev 把并行修改分在独立工作树与分支，还能按具体代码行交回修改意见。独立工作树允许同时编辑，最终仍可能改到同一处。 | 对话和只读工作可以直接跑。写 Git 项目时从可追溯基线隔离，收回每人的补丁和检查。接受一份后重算其余候选，冲突交回具体作者；普通目录的重叠写入也要协调。 [Paradev](https://github.com/ParadevAI/Paradev) · [Claude Squad](https://github.com/smtg-ai/claude-squad) |
+| 同时跑很多任务，只想知道哪里需要我 | Daintree 把需要注意的事项集中展示。Vibe Kanban 按执行进程过滤流。Pixel Agents 把真正发生的工具调用映射成角色动作。Claude HUD 展示工具、子代理和真实待办。 | 总览从目标进入，点一个人能看任务、具体模型、最近工具、进度和产物；等待用户的项直接打开相应审批。分支线来自真实派发或明确依赖。有人没上报进度时只显示已知状态。 [Daintree](https://github.com/daintreehq/daintree) · [Vibe Kanban 执行流](https://github.com/BloopAI/vibe-kanban/blob/85f224ca8c2b5789f9f0c3a0e0478407a143dad7/packages/web-core/src/shared/hooks/useExecutionProcesses.ts) · [Pixel Agents 事件解析](https://github.com/pixel-agents-hq/pixel-agents/blob/4dd14d612fd37d89ffbbc977959f572395c4eec8/server/src/transcriptParser.ts) · [Claude HUD](https://github.com/jarrodwatts/claude-hud) |
+| 用小模型做大部分工作，同时关心交付质量和总耗时 | Aider 的编辑器接收架构师指令，并清空编辑器旧对话；RepoMap 用 token 预算选择相关定义与引用。ccusage 区分缓存读取、写入和模型用量。Git 与规则可以先做确定性检查，独立审阅器再处理候选改动。 | 每个执行者只拿目标、自己负责的范围、必要依赖和定位线索，可按需补读。先用 Git、类型检查、已有测试等取得证据；需要模型复核时才派给另一席位。按整项交付统计输入输出、缓存、失败返工、墙钟耗时和最终验收，保留计量来源。 [Aider 仓库地图](https://aider.chat/docs/repomap.html) · [ccusage](https://github.com/ccusage/ccusage) · [OpenCodeReview](https://github.com/alibaba/open-code-review) |
+| 用户留在原来的 Codex 或 Claude Code，或者想聘一个有出处的员工 | DSH 保留可重放的会话记录，技能规范按需加载方法和资源。gstack、Matt Pocock Skills 给出了可检查的评审与 TDD 工序。roborev 将审阅发现带回开发过程。 | 同一条任务记录可以接回原工具的事件。已发生的外部变更能标记已审；Shift 的候选改动可以单独采纳。员工绑定方法作者、版本与实际执行模型，工作记录回到对应结果。 [DSH Agent](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/core/agent/README.md) · [Agent Skills 规范](https://agentskills.io/specification) · [gstack](https://github.com/garrytan/gstack) · [Matt Pocock Skills](https://github.com/mattpocock/skills) · [roborev](https://www.roborev.io/docs/) |
+
+### 对照当前可运行的 Shift
+
+核对基线为 Git 提交 `a65e969` 的桌面端、后端及安装包回执。读源码能确认入口和数据走向，原生窗口回执能确认特定操作是否走通。这两种证据各自保留。[桌面协议](49-DESKTOP-PROTOCOL.md) · [原生运行记录](51-PREVIEW-RECORD.md)
+
+| 项目 | 已找到的实现或记录 | 还差什么 |
+| --- | --- | --- |
+| 独立工作台与外部辅助 | 空目录选择可跳过，已有无仓库两轮对话、普通目录文件、隔离补丁、外部会话导入与 Git 已审记录。当前模型选择器能将每轮的连接和模型 ID 送到相应端点。 | 两轮换模型的受控协议回执只证明路由。外部 Codex 与 Google 各有真实调用记录，Claude Code 的账户真实推理在既有预览记录中仍待验收。 [工作台入口](../desktop/src/App.vue) · [模型执行](../src/server/engine.ts) · [预览记录](51-PREVIEW-RECORD.md) |
+| 组队、调度与恢复 | 并行页能启动一条会话，也能呈现运行器上报的子线程。已记录的两个子代理产生三个节点、两条派发边。SQLite 保存有序事件，单会话消息有请求去重。 | 需要持久保存同一目标下的规划席、执行席、依赖与产物；还要有真正派发、阻塞解除、取消单支和只重跑失败分支的桌面入口。旧 CLI 里的拆文件函数没有接入这条产品链路。 [桌面发送](../desktop/src/App.vue) · [会话运行器](../src/server/engine.ts) · [活动关系](../src/server/activity.ts) · [旧拆分原型](../src/core/split.ts) |
+| 速度、完成度、费用 | 已能记录部分通道的 token、速率来源、实际计划项和账户额度。引擎收到执行结束就写入会话完成，应用补丁有独立记录。 | 团队看板需要区分执行结束、检查通过和用户采纳。任务总账应累加规划、执行、复核、失败重试及可取得的缓存用量。套餐窗口与按量货币分别计量，供应方缺报时保留未知。 [模型用量事件](../src/server/api-model.ts) · [技能工作记录](../src/server/market.ts) · [额度](../src/server/account.ts) |
+| 上下文与本机性能 | API 适配器每轮重新构造已有对话和工具结果，历史工具输出每条最多取 10,000 个字符。并行页打开时桌面每 2.6 秒读取一次活动快照；后端已有活动变更通知。 | 子任务需要按职责供给上下文并复用已有产物，避免相同大段历史乘上工作人数。界面可以订阅已有活动事件，合并刷新，在重连时补快照。前一项影响模型输入成本，后一项影响本机 CPU、磁盘和刷新延迟，各自测量。 [请求历史](../src/server/api-model.ts) · [活动查询](../src/server/activity.ts) · [活动订阅](../src/server/index.ts) · [桌面刷新](../desktop/src/App.vue) |
+| 审阅、员工与视觉 | 已有 Git 基线复查、应用回执、注册真实 GitHub 或本地技能的接口，以及两种作者方法交付的记录。DSH 空编辑器和插件发现路径、Google 窗口及可视化样本已有实物核对。 | 还缺跨员工的文件重叠提示、符号影响修补、团队独立复核和合并后复查。字体、图标、排版以最终 Windows 实拍验收。开放的技能源在用户选择后安装和派活。 [Git 与补丁](../src/server/git.ts) · [技能市场](../src/server/market.ts) · [桌面实物参考](50-DESKTOP-VISUAL-REFERENCES.md) |
+
+原清单中的需求与规格、项目记忆、MCP、远端沙箱、手机审批、CI 回写、员工履历和可分享记录继续沿用上表之前的 18 个能力方向及其排期。当前主程序的并行验收用同一个目标贯穿：用户亲自选规划和执行模型，两项独立工作同时实际执行，一项依赖工作等到指定产物才启动；中途改派或失败重试能保住其他成果。最终可从总目标追到各次请求、耗时、用量与采纳记录。实际质量与交付成本从这些回执计算。[完整能力清单](43-ECOSYSTEM-CAPABILITIES.md) · [开发里程碑](47-DEVELOPMENT-PLAN.md) · [原有路由与成本口径](28-ROUTING-SYSTEM.md)
