@@ -84,6 +84,13 @@ async function codexTurn(io: Lines, ctx: Context, p: Profile, cwd: string, promp
     const thread = threads.get(a.threadId);
     if (!thread) return;
     const isRoot = a.threadId === rootThread;
+    if (m === 'model/rerouted' && typeof a.toModel === 'string' && a.toModel) {
+      if (isRoot)
+        ctx.emit('model', { provider: p.label, model: a.toModel, requestedModel: p.model || null, fromModel: a.fromModel });
+      else
+        ctx.emit('agent.activity', { root: rootThread, child: a.threadId, model: a.toModel });
+      return;
+    }
     const item = a.item;
     if (m === 'item/completed' && item?.type === 'subAgentActivity' && item.agentThreadId) {
       trackThread(item.agentThreadId);
@@ -224,7 +231,8 @@ async function codexTurn(io: Lines, ctx: Context, p: Profile, cwd: string, promp
   trackThread(rootThread);
   ctx.emit('model', {
     provider: p.label,
-    model: thread.model ?? p.model ?? null,
+    model: thread.model ?? null,
+    requestedModel: p.model || null,
     upstreamThreadId: rootThread,
   });
   await rpc.call(
@@ -302,7 +310,7 @@ async function acpTurn(io: Lines, ctx: Context, p: Profile, cwd: string, prompt:
       if (effective !== p.model) throw new Error('Antigravity 未确认所选模型 ' + p.model + '。');
     } else throw new Error('此 Antigravity 会话未提供模型 ' + p.model + '。');
   }
-  if (effective) ctx.emit('model', { provider: p.label, model: effective });
+  if (effective) ctx.emit('model', { provider: p.label, model: effective, requestedModel: p.model || null });
   if (ctx.session.mode === 'plan' || !ctx.session.executionPath) {
     const planning = session.modes?.availableModes?.find((m: Wire) => /plan|read.only/i.test(m.id));
     if (planning)
@@ -322,7 +330,7 @@ async function acpTurn(io: Lines, ctx: Context, p: Profile, cwd: string, prompt:
       source: 'Antigravity ACP · prompt.usage',
     });
 }
-async function claudeTurn(io: Lines, ctx: Context, prompt: string) {
+async function claudeTurn(io: Lines, ctx: Context, p: Profile, prompt: string) {
   let done!: (v: void) => void, fail!: (e: Error) => void;
   const complete = new Promise<void>((r, j) => {
     done = r;
@@ -331,9 +339,16 @@ async function claudeTurn(io: Lines, ctx: Context, prompt: string) {
   void complete.catch(() => {});
   let saw = false,
     sample = new StreamSample();
+  let reportedModel: string | null = null;
   io.onMessage = (m) => {
-    if (m.type === 'system' && m.subtype === 'init' && m.model)
-      ctx.emit('model', { provider: 'Claude Code', model: m.model });
+    const model =
+      m.type === 'system' && m.subtype === 'init' ? m.model :
+      m.type === 'assistant' && !m.error && !m.isSynthetic ? m.message?.model :
+      m.type === 'stream_event' && m.event?.type === 'message_start' ? m.event.message?.model : null;
+    if (typeof model === 'string' && model && model !== reportedModel) {
+      reportedModel = model;
+      ctx.emit('model', { provider: p.label, model, requestedModel: p.model || null });
+    }
     if (m.type === 'control_request') {
       const r = m.request || {};
       const decide = async () => {
@@ -467,7 +482,7 @@ export async function runnerTurn(
   try {
     if (kind === 'codex') await codexTurn(io, ctx, p, cwd, prompt);
     else if (kind === 'antigravity') await acpTurn(io, ctx, p, cwd, prompt);
-    else await claudeTurn(io, ctx, prompt);
+    else await claudeTurn(io, ctx, p, prompt);
   } finally {
     await io.close();
   }

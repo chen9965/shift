@@ -5,6 +5,27 @@ import { executable, runnerEnv, type Profile, type Runner } from './connections.
 import { clientInfo, Lines, Rpc, type Wire } from './runner-transport.js';
 import { fail, reason } from './protocol.js';
 
+function googleWindows(groups: unknown) {
+  if (!Array.isArray(groups)) throw new Error('Google 客户端未返回额度窗口。');
+  return groups.flatMap((group: Wire) => {
+    if (!group || typeof group.name !== 'string' || !Array.isArray(group.buckets)) return [];
+    return group.buckets.flatMap((b: Wire) => {
+      const fraction = b?.remaining_fraction;
+      if (typeof fraction !== 'number' || !Number.isFinite(fraction) || fraction < 0 || fraction > 1) return [];
+      const period = b.window;
+      const name = period === '5h' ? '5 小时' : period === 'weekly' ? '每周' : period || b.id;
+      if (typeof name !== 'string' || !name) return [];
+      const reset = typeof b.reset_time === 'string' ? Date.parse(b.reset_time) : NaN;
+      return [{
+        name: group.name + ' · ' + name,
+        usedPercent: Math.round((1 - fraction) * 10000) / 100,
+        resetsAt: Number.isFinite(reset) && reset > 0 ? reset : null,
+        durationMinutes: period === '5h' ? 300 : period === 'weekly' ? 10080 : null,
+      }];
+    });
+  });
+}
+
 export async function inspectConnection(p: Profile, cwd: string) {
   const base = {
     id: p.id,
@@ -21,7 +42,7 @@ export async function inspectConnection(p: Profile, cwd: string) {
       durationMinutes: number | null;
     }[],
   };
-  if (p.baseUrl) return { ...base, source: '配置的 API 端点', detail: '端点及凭据只在发送任务时使用。' };
+  if (p.baseUrl) return { ...base, source: '配置的 API 端点', detail: '模型目录和推理请求均使用此连接的端点与凭据。' };
   const bin = executable(p.kind as Runner);
   if (!bin) fail(409, 'client_missing', '未找到官方客户端。');
   if (p.kind === 'claude') {
@@ -59,13 +80,25 @@ export async function inspectConnection(p: Profile, cwd: string) {
         { protocolVersion: 1, clientCapabilities: {}, clientInfo },
         35000,
       );
-      return {
+      const data = {
         ...base,
         source: 'Antigravity ACP · initialize',
         client: info.agentInfo?.name ?? null,
         authMethods: (info.authMethods || []).map((m: Wire) => ({ id: m.id, name: m.name })),
         detail: 'ACP 已连接。登录状态在首次任务时由客户端验证。',
+        quotaError: null as string | null,
       };
+      try {
+        const { stdout } = await promisify(execFile)(bin, ['usage', '--json'], {
+          cwd, env: runnerEnv(p), windowsHide: true, timeout: 25000, maxBuffer: 256000,
+        });
+        const result = JSON.parse(stdout);
+        data.windows = googleWindows(result.command?.data?.groups);
+        data.source += ' + agy usage';
+      } catch {
+        data.quotaError = '当前 Google 客户端未能读取账户额度。';
+      }
+      return data;
     }
     await rpc.call(
       'initialize',
