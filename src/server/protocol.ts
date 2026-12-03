@@ -13,10 +13,17 @@ export const status = z.enum([
 export type Status = z.infer<typeof status>;
 export type Mode = z.infer<typeof mode>;
 export type Data = Record<string, unknown>;
+export const modelId = z.string().trim().min(1).max(160).regex(/^[^\x00-\x1f\x7f]+$/);
+export const modelSelection = z.object({
+  connectionId: z.string().min(1).max(160),
+  model: modelId.nullable(),
+}).strict();
+export type ModelSelection = z.infer<typeof modelSelection>;
 export interface Session {
   id: string;
   title: string;
   connectionId: string;
+  model: string | null;
   workspacePath: string | null;
   skillId: string | null;
   mode: Mode;
@@ -42,7 +49,7 @@ export const connectionInput = z.discriminatedUnion('kind', [
     .object({
       kind: runnerKind,
       label: z.string().trim().min(1).max(100),
-      model: z.string().trim().max(160).optional(),
+      model: z.string().trim().pipe(z.union([modelId, z.literal('')])).optional(),
       profileDir: z.string().max(2048).optional(),
     })
     .strict(),
@@ -51,7 +58,7 @@ export const connectionInput = z.discriminatedUnion('kind', [
       kind: z.enum(['openai-compatible', 'openai-responses']),
       label: z.string().trim().min(1).max(100),
       baseUrl: z.url().max(2048),
-      model: z.string().trim().min(1).max(160),
+      model: modelId,
       apiKey: z.string().min(1).max(8192).optional(),
       envName: z
         .string()
@@ -73,6 +80,7 @@ export interface Connection {
 export const createSession = z
   .object({
     connectionId: z.string().min(1),
+    model: modelId.nullable().optional(),
     workspacePath: z.string().nullable().optional(),
     skillId: z.string().nullable().optional(),
     mode: mode.default('ask'),
@@ -83,6 +91,8 @@ export const message = z
     text: z.string().trim().min(1).max(120000),
     requestId: z.string().min(1).max(160),
     interrupt: z.boolean().optional(),
+    connectionId: modelSelection.shape.connectionId.optional(),
+    model: modelId.nullable().optional(),
   })
   .strict();
 export const approval = z.object({ allow: z.boolean() }).strict();

@@ -47,6 +47,9 @@ export function activity(store: Store, connections: Connections) {
   const lastTurn = store.db.prepare(
     'SELECT turnId FROM events WHERE sessionId=? AND turnId IS NOT NULL ORDER BY seq DESC LIMIT 1',
   );
+  const lastModel = store.db.prepare(
+    "SELECT data FROM events WHERE sessionId=? AND turnId=? AND kind='model' ORDER BY seq DESC LIMIT 1",
+  );
   const lastPlan = store.db.prepare(
     "SELECT data FROM events WHERE sessionId=? AND turnId=? AND kind='plan.updated' ORDER BY seq DESC LIMIT 1",
   );
@@ -71,13 +74,14 @@ export function activity(store: Store, connections: Connections) {
       const r = last.get(s.id, kind);
       return r ? JSON.parse(String(r.data)) : {};
     };
-    const modelEvent = get('model'),
-      p = s.connectionId === 'external' ? null : connections.get(s.connectionId);
+    const p = s.connectionId === 'external' ? null : connections.get(s.connectionId);
     const source =
       s.connectionId === 'external'
         ? String(get('user.message').source || get('assistant.message').source || '外部会话')
         : p!.label;
     const turnId = lastTurn.get(s.id)?.turnId ?? null;
+    const modelRow = lastModel.get(s.id, turnId);
+    const modelEvent = p ? (modelRow ? JSON.parse(String(modelRow.data)) : {}) : get('model');
     const planRow = lastPlan.get(s.id, turnId);
     const plan = planRow ? (JSON.parse(String(planRow.data)) as Data).items : null;
     const speed = lastRate.get(s.id, turnId);
@@ -88,7 +92,7 @@ export function activity(store: Store, connections: Connections) {
       sessionId: s.id,
       title: s.title,
       provider: source,
-      model: typeof modelEvent.model === 'string' ? modelEvent.model : p?.model || null,
+      model: typeof modelEvent.model === 'string' ? modelEvent.model : s.model || p?.model || null,
       status: s.status,
       tool: active ? String(pending.get(s.id, s.id)?.name ?? '') || null : null,
       plan:
@@ -118,6 +122,7 @@ export function activity(store: Store, connections: Connections) {
       const child = children.get(id) ?? {
         ...node,
         id,
+        provider: r.connectionId ? connections.get(r.connectionId).label : String(r.source || 'Codex'),
         title: r.title || '子 Agent',
         plan: null,
         tokensPerSecond: null,

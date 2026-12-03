@@ -2,10 +2,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { fail, type Data, type Event, type Status, type StoredSession } from './protocol.js';
+import { fail, type Data, type Event, type ModelSelection, type Status, type StoredSession } from './protocol.js';
 
 type EventRow = Omit<Event, 'data'> & { data: string };
-const currentSchema = 3;
+const currentSchema = 4;
 
 function backupBeforeMigration(db: DatabaseSync, dir: string, version: number) {
   const backups = path.join(dir, 'backups');
@@ -78,6 +78,14 @@ export class Store {
         'PRAGMA user_version=3',
         'COMMIT',
       ].join(';'));
+    if (version < 4)
+      this.db.exec([
+        'BEGIN IMMEDIATE',
+        'ALTER TABLE sessions ADD COLUMN model TEXT',
+        'ALTER TABLE requests ADD COLUMN selection TEXT',
+        'PRAGMA user_version=4',
+        'COMMIT',
+      ].join(';'));
   }
   atomic<T>(work: () => T): T {
     if (this.transactionEvents) return work();
@@ -110,12 +118,13 @@ export class Store {
   create(s: StoredSession) {
     this.db
       .prepare(
-        'INSERT INTO sessions(id,title,connectionId,workspacePath,skillId,mode,status,updatedAt,executionPath,baseline,applied) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+        'INSERT INTO sessions(id,title,connectionId,model,workspacePath,skillId,mode,status,updatedAt,executionPath,baseline,applied) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
       )
       .run(
         s.id,
         s.title,
         s.connectionId,
+        s.model ?? null,
         s.workspacePath,
         s.skillId,
         s.mode,
@@ -180,22 +189,28 @@ export class Store {
       }
     });
   }
-  previousRequest(id: string, requestId: string, text: string) {
+  previousRequest(id: string, requestId: string, text: string, selection: string | null) {
     const row = this.db
-      .prepare('SELECT turnId,text FROM requests WHERE sessionId=? AND requestId=?')
+      .prepare('SELECT turnId,text,selection FROM requests WHERE sessionId=? AND requestId=?')
       .get(id, requestId);
     if (!row) return null;
-    if (row.text !== text) fail(409, 'request_conflict', '这次提交的内容已更改。');
+    if (row.text !== text || row.selection !== selection)
+      fail(409, 'request_conflict', '这次提交的内容或模型已更改。');
     return { turnId: String(row.turnId) };
   }
-  begin(id: string, requestId: string, text: string) {
+  begin(id: string, requestId: string, text: string, choice: ModelSelection, selection: string | null) {
     return this.atomic(() => {
       const s = this.session(id);
       if (s.connectionId === 'external') fail(409, 'read_only', '此会话来自外部工具。');
       if (['running', 'awaiting_approval'].includes(s.status))
         fail(409, 'turn_active', '当前任务仍在执行。');
       const turnId = randomUUID();
-      this.db.prepare('INSERT INTO requests VALUES(?,?,?,?)').run(id, requestId, text, turnId);
+      this.db
+        .prepare('INSERT INTO requests(sessionId,requestId,text,turnId,selection) VALUES(?,?,?,?,?)')
+        .run(id, requestId, text, turnId, selection);
+      this.db
+        .prepare('UPDATE sessions SET connectionId=?,model=? WHERE id=?')
+        .run(choice.connectionId, choice.model, id);
       if (
         !this.db
           .prepare('SELECT 1 FROM events WHERE sessionId=? AND kind=? LIMIT 1')
@@ -204,7 +219,7 @@ export class Store {
         this.db
           .prepare('UPDATE sessions SET title=? WHERE id=?')
           .run(Array.from(text).slice(0, 55).join(''), id);
-      this.event(id, turnId, 'user.message', { text });
+      this.event(id, turnId, 'user.message', { text, ...choice });
       this.setStatus(id, turnId, 'running');
       return { turnId };
     });

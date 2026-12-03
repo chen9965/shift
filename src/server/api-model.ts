@@ -111,7 +111,7 @@ export async function apiTurn(
   events: Event[],
   skill: string,
 ) {
-  ctx.emit('model', { provider: p.label, model: p.model });
+  let reportedModel: string | null = null;
   const responses = p.kind === 'openai-responses';
   const messages: Packet[] = history(events);
   const system = instructions(ctx, skill);
@@ -141,6 +141,11 @@ export async function apiTurn(
             ev.error?.message || ev.response?.error?.message || ev.message || '模型请求失败。',
           ).slice(0, 800),
         );
+      const model = responses ? ev.response?.model : ev.model;
+      if (typeof model === 'string' && model && model !== reportedModel) {
+        reportedModel = model;
+        ctx.emit('model', { provider: p.label, model, requestedModel: p.model });
+      }
       if (responses) {
         if (ev.type === 'response.output_text.delta' && typeof ev.delta === 'string') {
           text += ev.delta;

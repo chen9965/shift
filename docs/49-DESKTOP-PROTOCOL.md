@@ -9,10 +9,10 @@ Renderer calls are same-origin. Exchange the URL fragment `#bootstrap=<token>` w
 | GET /api/state | `{sessions:Session[], connections:Connection[], skills:Skill[]}` |
 | GET or POST /api/view-state/:key | Read `{key,value,revision}`. Write `{value,expectedRevision}`. An absent record is revision zero with a null value. A conflicting edit returns HTTP 409, and resending the same stored value is idempotent. |
 | POST /api/workspaces/pick | `{path:string|null}`; an approved location for selecting a workspace |
-| POST /api/sessions | Send `{connectionId,workspacePath?,skillId?,mode?}`. Returns Session. Modes are `ask` (default), `plan` (read only) and `isolated` (requires clean Git repo). Workspace can be absent. |
+| POST /api/sessions | Send `{connectionId,model?,workspacePath?,skillId?,mode?}`. Returns Session. Modes are `ask` (default), `plan` (read only) and `isolated` (requires clean Git repo). Workspace can be absent. |
 | GET /api/sessions/:id | `{session:Session,events:Event[]}` |
 | POST /api/sessions/:id/workspace | Send `{path}` returned by picker to attach a directory between turns. Returns Session. |
-| POST /api/sessions/:id/messages | Send `{text,requestId,interrupt?}` using one UUID per submission, reused on retry. A user adjustment with `interrupt:true` stops the current turn, releases approvals and waits for its runner and tools to stop before starting the next turn in the same session. Returns `{turnId}`. |
+| POST /api/sessions/:id/messages | Send `{text,requestId,interrupt?,connectionId?,model?}`. Retry with the same UUID and original selection. An accepted message binds the connection and model to this turn. An explicit adjustment with `interrupt:true` waits for the previous runner and tools to stop. Returns `{turnId}`. |
 | POST /api/sessions/:id/cancel | `{cancelled:boolean}` |
 | POST /api/sessions/:id/approvals/:approvalId | Send `{allow:boolean}`. Returns `{accepted:boolean}`. |
 | GET /api/sessions/:id/artifacts/:seq | Resolve a native successful file-write receipt to `{path,relativePath,matchesReceipt}`. The sequence is the tool.result event. The path uses the approved directory at the time of the write. |
@@ -20,16 +20,19 @@ Renderer calls are same-origin. Exchange the URL fragment `#bootstrap=<token>` w
 | POST /api/sessions/:id/review-base | In a non-isolated Git session, including an imported one, send `{ref}` with a branch, tag, commit, or null to follow HEAD. Returns the resulting diff. A selected name resolves once to a commit. Choosing another directory resets the comparison. |
 | POST /api/sessions/:id/apply | Isolated mode only. Send `{baseline}`. Returns `{applied:boolean}`. |
 | POST /api/connections | Add API profile `{kind:"openai-compatible",label,baseUrl,model,apiKey?,envName?}`, or local official runner profile `{kind:"codex"|"claude"|"antigravity",label,model?}`. Returns Connection. |
+| GET /api/connections/:id/models | Return `{connectionId,models:[{id,label}],defaultModel,allowCustomModel,source}`. This reads the selected connection's official directory or configured API endpoint without starting an inference turn. |
 | POST /api/import | Native picker selects an existing original Codex/Claude JSONL transcript. Returns Session or null. |
 | POST /api/sessions/:id/review | Send `{path,baseline}` for a listed Git file. Returns an event. |
 
-Session fields are `id,title,connectionId,workspacePath,skillId,mode,status,updatedAt`; nullable workspacePath and skillId. Status values are `idle,running,awaiting_approval,completed,cancelled,failed,interrupted`. A returned Connection has `id,label,kind,model,billing,available,detail`. Runner availability describes discovery. Authentication and quota errors come from the runner when used. A Skill has `id,name,author,source,description`.
+Session fields are `id,title,connectionId,model,workspacePath,skillId,mode,status,updatedAt`. The selected model, workspace and skill can be null. On the same connection an omitted message model retains the session choice. On a new connection the configured model or client default applies. An explicit null requests that connection's default. Status values are `idle,running,awaiting_approval,completed,cancelled,failed,interrupted`. A returned Connection has `id,label,kind,model,billing,available,detail`. Runner availability describes discovery. Authentication and quota errors come from the runner when used. A Skill has `id,name,author,source,description`.
 
 Connect `/ws?sessionId=<id>&after=<lastSeq>`. Server sends one Event per frame, first replay then live. Reconnect with the highest consumed seq and deduplicate by seq. An Event has `{seq,sessionId,turnId,kind,at,data}`. Events are append-only. A session snapshot includes historical events for initial rendering.
 
 | kind | data |
 | --- | --- |
-| user.message, assistant.delta, assistant.message | `{text}`; deltas stream, assistant.message is the canonical completed block replacing its deltas |
+| user.message | `{text,connectionId?,model?}`. New native turns record the requested model and connection. |
+| model | `{model,provider,requestedModel?}`. The runner acknowledges the selection or the endpoint reports the effective model. |
+| assistant.delta, assistant.message | `{text}`. Deltas stream until the canonical completed block arrives. |
 | status | `{status,message?}` |
 | tool.start | `{id,name,detail?}` |
 | tool.result | `{id,name,output,ok}` |
@@ -42,6 +45,8 @@ Connect `/ws?sessionId=<id>&after=<lastSeq>`. Server sends one Event per frame, 
 External transcripts have connectionId `external` and use the same event shapes. They are read-only. For sources without a rate or plan, leave that metric empty. Conversation history, exact errors and recovered interruptions remain readable when providers are offline.
 
 Desktop navigation, drafts and reading positions live in the service data directory, independent of the random listening port. The `view` value contains `activeSessionId,stageMode,theme,sidebarCollapsed`. A `draft:new` or `draft:<sessionId>` value is unsent text. A `position:<sessionId>` value is a scroll offset in pixels. Null clears a value. Opening saved state never submits a message to a provider.
+
+The keys `selection:new` and `selection:<sessionId>` store the unsent choice as `{connectionId,model}`. Saving this preference does not change any running turn. The catalogue exposes Google's full model and effort variants. A custom API that omits a model-list endpoint and has a configured model returns that model with source `连接配置`. A connection or authentication error remains an error.
 
 ## Parallel activity and connection details
 

@@ -223,7 +223,7 @@ async function codexTurn(io: Lines, ctx: Context, p: Profile, cwd: string, promp
   rootThread = thread.thread.id;
   trackThread(rootThread);
   ctx.emit('model', {
-    provider: 'Codex',
+    provider: p.label,
     model: thread.model ?? p.model ?? null,
     upstreamThreadId: rootThread,
   });
@@ -286,18 +286,23 @@ async function acpTurn(io: Lines, ctx: Context, p: Profile, cwd: string, prompt:
   const modelOption = session.configOptions?.find(
     (v: Wire) => v.category === 'model' || v.id === 'model',
   );
-  if (!p.model && modelOption?.currentValue)
-    ctx.emit('model', { provider: 'Antigravity', model: modelOption.currentValue });
+  let effective = session.models?.currentModelId || modelOption?.currentValue || null;
   if (p.model) {
-    const o = session.configOptions?.find((v: Wire) => v.category === 'model' || v.id === 'model');
-    if (!o) throw new Error('此版本的 Antigravity 未报告可选模型。');
-    await rpc.call(
-      'session/set_config_option',
-      { sessionId: session.sessionId, configId: o.id, value: p.model },
-      90000,
-    );
-    ctx.emit('model', { provider: 'Antigravity', model: p.model });
+    if (session.models?.availableModels?.some((m: Wire) => m.modelId === p.model)) {
+      // Google exposes exact model/effort variants here. Its config option lists families.
+      if (effective !== p.model)
+        await rpc.call('session/set_model', { sessionId: session.sessionId, modelId: p.model }, 90000);
+      effective = p.model;
+    } else if (modelOption?.options?.some((v: Wire) =>
+      v.value === p.model || v.options?.some((o: Wire) => o.value === p.model))) {
+      const update = await rpc.call('session/set_config_option', {
+        sessionId: session.sessionId, configId: modelOption.id, value: p.model,
+      }, 90000);
+      effective = update.configOptions?.find((v: Wire) => v.id === modelOption.id)?.currentValue;
+      if (effective !== p.model) throw new Error('Antigravity 未确认所选模型 ' + p.model + '。');
+    } else throw new Error('此 Antigravity 会话未提供模型 ' + p.model + '。');
   }
+  if (effective) ctx.emit('model', { provider: p.label, model: effective });
   if (ctx.session.mode === 'plan' || !ctx.session.executionPath) {
     const planning = session.modes?.availableModes?.find((m: Wire) => /plan|read.only/i.test(m.id));
     if (planning)

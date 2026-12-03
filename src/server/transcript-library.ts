@@ -145,6 +145,7 @@ export class Transcripts {
             id,
             title: source + ' · 会话记录',
             connectionId: 'external',
+              model: null,
             skillId: null,
             workspacePath: null,
             executionPath: null,

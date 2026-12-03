@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { Store } from './store.js';
-import { fail } from './protocol.js';
+import { fail, modelSelection } from './protocol.js';
 
 const view = z.object({
   activeSessionId: z.uuid().nullable(),
@@ -19,13 +19,13 @@ export function viewState(store: Store, encodedKey: string, input?: unknown) {
   } catch {
     fail(400, 'invalid_view_key', '无效的界面状态名称。');
   }
-  let schema: typeof view | typeof draft | typeof position = view;
+  let schema: z.ZodType = view;
   if (key !== 'view') {
     const [kind, id, extra] = key.split(':');
-    if ((kind !== 'draft' && kind !== 'position') || !id || extra !== undefined)
+    if ((kind !== 'draft' && kind !== 'position' && kind !== 'selection') || !id || extra !== undefined)
       fail(400, 'invalid_view_key', '无效的界面状态名称。');
-    if (kind !== 'draft' || id !== 'new') store.session(z.uuid().parse(id));
-    schema = kind === 'draft' ? draft : position;
+    if (kind === 'position' || id !== 'new') store.session(z.uuid().parse(id));
+    schema = kind === 'selection' ? modelSelection : kind === 'draft' ? draft : position;
   }
   const row = store.db.prepare('SELECT value,revision FROM view_state WHERE key=?').get(key);
   const revision = Number(row?.revision ?? 0);

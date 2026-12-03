@@ -6,7 +6,7 @@ import { Connections } from './connections.js';
 import { apiTurn } from './api-model.js';
 import { runnerTurn } from './runners.js';
 import { skillPrompt } from './skills.js';
-import { fail, reason } from './protocol.js';
+import { fail, reason, type ModelSelection } from './protocol.js';
 import type { Context } from './tools.js';
 interface Pending {
   name: string;
@@ -23,6 +23,7 @@ interface Live {
 interface Redirect {
   requestId: string;
   text: string;
+  selection: string | null;
   stopped: boolean;
   result: Promise<{ turnId: string }>;
 }
@@ -34,19 +35,39 @@ export class Engine {
     readonly store: Store,
     readonly connections: Connections,
   ) {}
-  async send(id: string, text: string, requestId: string, interrupt = false) {
-    const previous = this.store.previousRequest(id, requestId, text);
+  async send(
+    id: string,
+    text: string,
+    requestId: string,
+    interrupt = false,
+    override: Partial<ModelSelection> = {},
+  ) {
+    const { connectionId, model } = override;
+    const selection = connectionId === undefined && model === undefined
+      ? null
+      : JSON.stringify({ connectionId, model });
+    const previous = this.store.previousRequest(id, requestId, text, selection);
     if (previous) return previous;
     if (this.closing) fail(503, 'closing', 'Shift 正在关闭。');
     const redirect = this.redirects.get(id);
     if (redirect) {
       if (redirect.requestId !== requestId)
         fail(409, 'turn_switching', '上一条调整正在生效，请稍后再发。');
-      if (redirect.text !== text) fail(409, 'request_conflict', '这次提交的内容已更改。');
+      if (redirect.text !== text || redirect.selection !== selection)
+        fail(409, 'request_conflict', '这次提交的内容或模型已更改。');
       return redirect.result;
     }
+    const session = this.store.session(id);
+    if (session.connectionId === 'external') fail(409, 'read_only', '此会话来自外部工具。');
+    const profile = this.connections.get(connectionId ?? session.connectionId);
+    const previousModel = profile.id === session.connectionId ? session.model : null;
+    const choice = {
+      connectionId: profile.id,
+      model: (model === undefined ? previousModel : model) ?? (profile.model || null),
+    };
+    const start = () => this.start(id, text, requestId, choice, selection);
     const current = this.live.get(id);
-    if (!current) return this.start(id, text, requestId);
+    if (!current) return start();
     if (!interrupt) fail(409, 'turn_active', '当前任务仍在执行，可以调整任务或停止。');
 
     // Acknowledge the instruction only after the previous runner and its tools have stopped.
@@ -54,10 +75,11 @@ export class Engine {
     const next: Redirect = {
       requestId,
       text,
+      selection,
       stopped: false,
       result: current.done.then(() => {
         if (next.stopped || this.closing) fail(409, 'adjustment_stopped', '本次调整已停止。');
-        return this.start(id, text, requestId);
+        return start();
       }),
     };
     this.redirects.set(id, next);
@@ -70,8 +92,8 @@ export class Engine {
       this.redirects.delete(id);
     }
   }
-  private start(id: string, text: string, requestId: string) {
-    const { turnId } = this.store.begin(id, requestId, text);
+  private start(id: string, text: string, requestId: string, choice: ModelSelection, selection: string | null) {
+    const { turnId } = this.store.begin(id, requestId, text, choice, selection);
     const live: Live = {
       controller: new AbortController(),
       turnId,
@@ -95,7 +117,8 @@ export class Engine {
       pendingTools: new Set(),
       emit: (kind, data) => {
         signal.throwIfAborted();
-        this.store.event(id, turnId, kind, data);
+        const event = kind === 'agent.activity' ? { ...data, connectionId: session.connectionId } : data;
+        this.store.event(id, turnId, kind, event);
       },
       approve: (name, detail) => {
         signal.throwIfAborted();
@@ -115,7 +138,8 @@ export class Engine {
         path.relative(session.executionPath, await realpath(session.executionPath)) !== ''
       )
         throw new Error('工作目录指向已发生变化，请重新选择。');
-      const p = this.connections.get(session.connectionId);
+      const configured = this.connections.get(session.connectionId);
+      const p = { ...configured, model: session.model ?? configured.model };
       const events = this.store.events(id);
       const skill = skillPrompt(session.skillId);
       if (p.baseUrl) await apiTurn(ctx, p, this.connections.key(p), events, skill);

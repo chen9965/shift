@@ -12,6 +12,7 @@ import { Engine } from './engine.js';
 import { legacySessions } from './legacy.js';
 import { activity, activityKinds } from './activity.js';
 import { inspectConnection } from './account.js';
+import { ModelCatalogs } from './models.js';
 import { skills } from './skills.js';
 import { diff, isolate, apply, resolveReviewBase } from './git.js';
 import { Transcripts } from './transcript-library.js';
@@ -88,6 +89,7 @@ export async function startShift(options: ServiceOptions) {
     throw e;
   }
   const connections = new Connections(store, options.secrets),
+    catalogs = new ModelCatalogs(connections, dir),
     engine = new Engine(store, connections),
     transcripts = new Transcripts(store);
   const workspaceGrants = new Set<string>(),
@@ -189,6 +191,10 @@ export async function startShift(options: ServiceOptions) {
       else if (route === '/api/connections')
         data = post ? connections.add(input, (p) => workspaceGrants.has(p)) : connections.list();
       else if (
+        !post && resource.length === 3 && resource[0] === 'connections' && resource[1] && resource[2] === 'models'
+      )
+        data = await catalogs.get(resource[1]);
+      else if (
         resource[0] === 'connections' &&
         resource[1] &&
         resource[2] === 'status' &&
@@ -209,7 +215,7 @@ export async function startShift(options: ServiceOptions) {
       } else if (route === '/api/sessions' && post) {
         const a = createSession.parse(input),
           id = randomUUID();
-        connections.get(a.connectionId);
+        const profile = connections.get(a.connectionId);
         if (a.skillId && !skills.some((s) => s.id === a.skillId))
           fail(400, 'invalid_skill', '未知专家技能。');
         const p = a.workspacePath ? await workspace(a.workspacePath) : null;
@@ -221,6 +227,7 @@ export async function startShift(options: ServiceOptions) {
             id,
             title: '新会话',
             connectionId: a.connectionId,
+            model: a.model ?? (profile.model || null),
             workspacePath: p,
             skillId: a.skillId || null,
             mode: a.mode,
@@ -246,7 +253,10 @@ export async function startShift(options: ServiceOptions) {
         else if (post && action === 'messages') {
           if (busy.has(id)) fail(409, 'session_busy', '此会话正在更新。');
           const a = message.parse(input);
-          data = await engine.send(id, a.text, a.requestId, a.interrupt);
+          data = await engine.send(id, a.text, a.requestId, a.interrupt, {
+            connectionId: a.connectionId,
+            model: a.model,
+          });
         } else if (post && action === 'refresh') data = publicSession(await transcripts.refresh(id));
         else if (post && action === 'cancel') data = engine.cancel(id);
         else if (post && resource.length === 4 && resource[2] === 'approvals')
@@ -426,7 +436,7 @@ export async function startShift(options: ServiceOptions) {
       ws.close();
       const closed = new Promise<void>((resolve) => server.close(() => resolve()));
       server.closeIdleConnections();
-      await engine.close();
+      await Promise.all([engine.close(), catalogs.close()]);
       await transcripts.close();
       await closed;
       store.close();
