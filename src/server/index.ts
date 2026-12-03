@@ -194,6 +194,12 @@ export async function startShift(options: ServiceOptions) {
         else if (!post && resource[1] === 'repository') data = await market.repository(repo, refresh, revision);
         else if (!post && resource[1] === 'detail') data = await market.detail(repo, name, revision);
         else if (!post && resource[1] === 'installed') data = market.installed();
+        else if (!post && resource[1] === 'local-sources') data = market.local.sources();
+        else if (post && resource[1] === 'pick-local') {
+          if (!options.selectDirectory) fail(409, 'picker', '当前运行环境未连接目录选择器。');
+          const picked = await options.selectDirectory();
+          data = picked ? await market.pickLocal(picked) : null;
+        }
         else if (!post && resource[1] === 'report') data = market.report(params.get('id') || '');
         else if (post && resource[1] === 'install') data = await market.install(input);
         else if (post && resource[1] === 'state') data = market.setState(input);

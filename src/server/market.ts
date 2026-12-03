@@ -1,14 +1,13 @@
 import path from 'node:path';
-import { mkdir, mkdtemp, readdir, realpath, rename } from 'node:fs/promises';
-import { installSkills, resolveSource } from 'skills';
+import { readdir, realpath, rename } from 'node:fs/promises';
 import { z } from 'zod';
 import { Store } from './store.js';
 import { ApiError, fail, publicSession, type StoredSession } from './protocol.js';
 import { skills as bundled, skillPrompt } from './skills.js';
+import { fileList, localId, localRevision, LocalSkillLibrary, stageSkill } from './market-local.js';
 import {
   contentPath,
   describeRepo,
-  discardStage,
   findSkills,
   frontmatter,
   githubRepo,
@@ -24,12 +23,12 @@ const select = z
   .object({
     repository: z.string().min(1).max(220),
     name: z.string().trim().min(1).max(160),
-    revision: z.string().regex(revisionPattern),
+    revision: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
   })
   .strict();
 const stateChange = z
   .object({
-    id: z.string().regex(/^github-[a-f0-9]{64}$/),
+    id: z.string().regex(/^(github|local)-[a-f0-9]{64}$/),
     state: z.enum(['enabled', 'disabled', 'removed']),
   })
   .strict();
@@ -48,10 +47,11 @@ type Installed = {
   installedAt: number;
 };
 const keyFor = (repo: string, name: string, revision: string) =>
-  'github-' + marketHash(JSON.stringify([repo, name, revision]));
+  (localId.test(repo) ? 'local-' : 'github-') + marketHash(JSON.stringify([repo, name, revision]));
 function summary(r: Installed) {
   return {
     id: r.id,
+    origin: localId.test(r.repository) ? 'local' : 'github',
     name: r.name,
     description: r.description,
     author: r.author,
@@ -63,25 +63,16 @@ function summary(r: Installed) {
     installedAt: r.installedAt,
   };
 }
-async function fileList(base: string, at = ''): Promise<string[]> {
-  const entries = await readdir(contentPath(base, at), { withFileTypes: true });
-  const list: string[] = [];
-  for (const f of entries) {
-    if (f.name.startsWith('.')) continue;
-    const relative = at ? at + '/' + f.name : f.name;
-    if (f.isDirectory()) list.push(...(await fileList(base, relative)));
-    else if (f.isFile()) list.push(relative);
-  }
-  return list.sort();
-}
 export class SkillMarket {
   private readonly root: string;
   private readonly repos: RepositorySnapshots;
+  readonly local: LocalSkillLibrary;
   private readonly controller = new AbortController();
   private readonly work = new Map<string, Promise<unknown>>();
   constructor(private store: Store) {
     this.root = path.join(store.dir, 'skill-market');
     this.repos = new RepositorySnapshots(path.join(this.root, 'repositories'));
+    this.local = new LocalSkillLibrary(store, this.root);
   }
   private run<T>(key: string, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const existing = this.work.get(key);
@@ -133,6 +124,14 @@ export class SkillMarket {
     return this.cached('search:' + q, 15 * 60000, refresh, (s) => findSkills(q, s));
   }
   repository(input: string, refresh = false, commit?: string | null) {
+    if (localId.test(input))
+      return this.run('local-source:' + input, (s) => this.local.repository(input, s));
+    return this.githubRepository(input, refresh, commit);
+  }
+  pickLocal(directory: string) {
+    return this.run('local-pick:' + directory, (s) => this.local.pick(directory, s));
+  }
+  private githubRepository(input: string, refresh = false, commit?: string | null) {
     const repository = githubRepo(input);
     if (commit && !revisionPattern.test(commit)) fail(400, 'github_revision', '无效的 Git 版本。');
     return this.cached(
@@ -154,43 +153,65 @@ export class SkillMarket {
     );
   }
   async detail(input: string, name: string, commit?: string | null) {
-    const repo = await this.repository(input, false, commit);
+    if (localId.test(input)) {
+      return this.run(
+        'local-detail:' + input + ':' + name + ':' + (commit || ''),
+        async (signal) => {
+          const revision = commit || (await this.local.capture(input, name, signal));
+          const info = await this.local.detail(input, name, revision);
+          const id = keyFor(input, name, revision);
+          return { ...info, id, state: this.record(id)?.state || 'available' };
+        },
+      );
+    }
+    const repo = await this.githubRepository(input, false, commit);
     const skill = repo.skills.find((v) => v.name === name);
     if (!skill) fail(404, 'skill_missing', '这个 Git 版本里没有所选技能。');
     if (skill.ambiguous) fail(409, 'skill_ambiguous', '该仓库有多个目录声明了相同的技能名称。');
-    return this.run('detail:' + repo.repository + ':' + repo.revision + ':' + name, async (signal) => {
-      const root = await this.repos.get(repo.repository, repo.revision, signal);
-      const folder = contentPath(await realpath(root), await realpath(contentPath(root, skill.path)));
-      const doc = await textResource(root, path.join(skill.path, 'SKILL.md'));
-      const { data, body } = frontmatter(doc);
-      const owner = repo.repository.split('/')[0]!;
-      const author = (data.metadata as Record<string, unknown> | undefined)?.author;
-      const url = repo.source + '/blob/' + repo.revision + '/';
-      const prefix =
-        skill.path === '.' ? '' : skill.path.split('/').map(encodeURIComponent).join('/') + '/';
-      const licenseFile = (await readdir(root)).find((f) =>
-        /^(license|licence|copying)(\.\w+)?$/i.test(f),
-      );
-      const files = await readdir(folder, { withFileTypes: true });
-      const id = keyFor(repo.repository, skill.name, repo.revision);
-      const installed = this.store.db.prepare('SELECT state FROM market_skills WHERE id=?').get(id);
-      return {
-        id,
-        repository: repo.repository,
-        name: skill.name,
-        description: skill.description,
-        revision: repo.revision,
-        author: typeof author === 'string' && author.trim() ? author : owner,
-        license: typeof data.license === 'string' ? data.license : licenseFile || null,
-        licenseSource: licenseFile ? url + encodeURIComponent(licenseFile) : null,
-        source: url + prefix + 'SKILL.md',
-        instructions: body,
-        resources: files
-          .filter((f) => !f.name.startsWith('.'))
-          .map((f) => ({ name: f.name, directory: f.isDirectory() })),
-        state: installed?.state || 'available',
-      };
-    });
+    return this.run(
+      'detail:' + repo.repository + ':' + repo.revision + ':' + name,
+      async (signal) => {
+        const root = await this.repos.get(repo.repository, repo.revision, signal);
+        const folder = contentPath(
+          await realpath(root),
+          await realpath(contentPath(root, skill.path)),
+        );
+        const doc = await textResource(root, path.join(skill.path, 'SKILL.md'));
+        const { data, body } = frontmatter(doc);
+        const owner = repo.repository.split('/')[0]!;
+        const author = (data.metadata as Record<string, unknown> | undefined)?.author;
+        const url = repo.source + '/blob/' + repo.revision + '/';
+        const prefix =
+          skill.path === '.' ? '' : skill.path.split('/').map(encodeURIComponent).join('/') + '/';
+        const licenseFile = (await readdir(root)).find((f) =>
+          /^(license|licence|copying)(\.\w+)?$/i.test(f),
+        );
+        const files = await readdir(folder, { withFileTypes: true });
+        const id = keyFor(repo.repository, skill.name, repo.revision);
+        const installed = this.store.db
+          .prepare('SELECT state FROM market_skills WHERE id=?')
+          .get(id);
+        return {
+          id,
+          origin: 'github',
+          repository: repo.repository,
+          name: skill.name,
+          description: skill.description,
+          revision: repo.revision,
+          author: typeof author === 'string' && author.trim() ? author : owner,
+          authorSource:
+            typeof author === 'string' && author.trim() ? 'manifest' : 'repository-owner',
+          license: typeof data.license === 'string' ? data.license : licenseFile || null,
+          licenseSource: licenseFile ? url + encodeURIComponent(licenseFile) : null,
+          source: url + prefix + 'SKILL.md',
+          instructions: body,
+          resources: files
+            .filter((f) => !f.name.startsWith('.'))
+            .map((f) => ({ name: f.name, directory: f.isDirectory() })),
+          state: installed?.state || 'available',
+        };
+      },
+    );
   }
   private record(id: string) {
     return this.store.db.prepare('SELECT * FROM market_skills WHERE id=?').get(id) as
@@ -206,90 +227,75 @@ export class SkillMarket {
   available() {
     return [...bundled, ...this.installed().filter((s) => s.state === 'enabled')];
   }
+  private remember(
+    item: {
+      id: string;
+      repository: string;
+      name: string;
+      description: string;
+      author: string;
+      source: string;
+      license: string | null;
+      revision: string;
+    },
+    directory: string,
+    resources: string[],
+  ) {
+    this.store.atomic(() => {
+      this.store.db
+        .prepare("UPDATE market_skills SET state='removed' WHERE repository=? AND name=? AND id<>?")
+        .run(item.repository, item.name, item.id);
+      this.store.db
+        .prepare(
+          "INSERT INTO market_skills(id,repository,name,description,author,source,license,revision,directory,resources,state,installedAt) VALUES(?,?,?,?,?,?,?,?,?,?,'enabled',?)",
+        )
+        .run(
+          item.id,
+          item.repository,
+          item.name,
+          item.description,
+          item.author,
+          item.source,
+          item.license,
+          item.revision,
+          path.relative(this.root, directory),
+          JSON.stringify(resources),
+          Date.now(),
+        );
+    });
+    return summary(this.record(item.id)!);
+  }
   install(input: unknown) {
     const { repository: raw, name, revision } = select.parse(input);
-    const repository = githubRepo(raw);
+    const isLocal = localId.test(raw);
+    const repository = isLocal ? raw : githubRepo(raw);
+    if (!(isLocal ? localRevision : revisionPattern).test(revision))
+      fail(400, 'skill_revision', '技能版本与来源不符。');
     const id = keyFor(repository, name, revision);
     return this.run('install:' + id, async (signal) => {
-      const current = this.record(id);
-      if (current) {
-        this.setState({ id, state: 'enabled' });
-        return summary(this.record(id)!);
-      }
+      if (this.record(id)) return this.setState({ id, state: 'enabled' });
       const entry = await this.detail(repository, name, revision);
-      const repo = await this.repos.get(repository, revision, signal);
-      const source = await resolveSource(repo, {
-        cwd: repo,
-        signal,
-        fullDepth: true,
-        config: { telemetry: false },
-      });
-      const parent = path.join(this.root, 'installed');
-      try {
-        await mkdir(parent, { recursive: true });
-        const stage = await mkdtemp(path.join(parent, '.stage-'));
-        try {
-          const result = await installSkills(source, {
-            cwd: stage,
-            skills: [name],
-            agents: ['universal'],
-            scope: 'project',
-            mode: 'copy',
-            lockfile: false,
-            telemetry: false,
-            duplicates: 'error',
-            symlinks: 'reject',
-            signal,
-          });
-          const target = result.installed[0];
-          if (result.failed.length || !target) fail(422, 'skill_install', '无法安装所选技能目录。');
-          const rel = path.relative(stage, target.path);
-          const local = contentPath(stage, rel),
-            resources = await fileList(local);
-          const manifest = await textResource(local, 'SKILL.md');
-          if (frontmatter(manifest).data.name !== name)
-            fail(422, 'skill_changed', '技能名称与安装请求不符。');
-          const destination = path.join(parent, id),
-            saved = contentPath(destination, rel);
-          // A crash after the atomic directory rename may have already materialized this revision.
-          try {
-            await rename(stage, destination);
-          } catch (e) {
-            if (!['EEXIST', 'ENOTEMPTY', 'EPERM'].includes((e as NodeJS.ErrnoException).code || ''))
-              throw e;
-            if ((await textResource(saved, 'SKILL.md')) !== manifest) throw e;
-          }
-          this.store.atomic(() => {
-            this.store.db
-              .prepare(
-                "UPDATE market_skills SET state='removed' WHERE repository=? AND name=? AND id<>?",
-              )
-              .run(repository, name, id);
-            this.store.db
-              .prepare(
-                "INSERT INTO market_skills(id,repository,name,description,author,source,license,revision,directory,resources,state,installedAt) VALUES(?,?,?,?,?,?,?,?,?,?,'enabled',?)",
-              )
-              .run(
-                id,
-                repository,
-                name,
-                entry.description,
-                entry.author,
-                entry.source,
-                entry.license,
-                revision,
-                path.relative(this.root, saved),
-                JSON.stringify(resources),
-                Date.now(),
-              );
-          });
-          return summary(this.record(id)!);
-        } finally {
-          await discardStage(parent, stage);
-        }
-      } finally {
-        await source.dispose();
+      if (isLocal) {
+        const pinned = this.local.directory(revision);
+        return this.remember(entry, pinned, await fileList(pinned));
       }
+      const repo = await this.repos.get(repository, revision, signal);
+      const parent = path.join(this.root, 'installed');
+      return stageSkill(repo, name, parent, signal, async (stage, local) => {
+        const resources = await fileList(local);
+        const destination = path.join(parent, id);
+        const saved = contentPath(destination, path.relative(stage, local));
+        try {
+          await rename(stage, destination);
+        } catch (e) {
+          if (!['EEXIST', 'ENOTEMPTY', 'EPERM'].includes((e as NodeJS.ErrnoException).code || ''))
+            throw e;
+          // A crash can leave the immutable snapshot in place before its SQLite transaction commits.
+          if ((await textResource(saved, 'SKILL.md')) !== (await textResource(local, 'SKILL.md')))
+            throw e;
+        }
+        return this.remember(entry, saved, resources);
+      });
     });
   }
   setState(input: unknown) {
@@ -299,7 +305,9 @@ export class SkillMarket {
     this.store.atomic(() => {
       if (state === 'enabled')
         this.store.db
-          .prepare("UPDATE market_skills SET state='removed' WHERE repository=? AND name=? AND id<>?")
+          .prepare(
+            "UPDATE market_skills SET state='removed' WHERE repository=? AND name=? AND id<>?",
+          )
           .run(record.repository, record.name, id);
       this.store.db.prepare('UPDATE market_skills SET state=? WHERE id=?').run(state, id);
     });
@@ -317,7 +325,10 @@ export class SkillMarket {
     const intro = `User-assigned skill: ${row.name} (${row.source}). Apply the following method within the session’s existing tool permissions.\n${body}`;
     if (supportsResourceTool) {
       return {
-        instructions: intro + '\nBundled resources accessible with read_skill_resource: ' + JSON.stringify(resources.slice(0, 200)),
+        instructions:
+          intro +
+          '\nBundled resources accessible with read_skill_resource: ' +
+          JSON.stringify(resources.slice(0, 200)),
         read: async (relative: string) => {
           if (relative !== 'SKILL.md' && !resources.includes(relative))
             fail(404, 'skill_resource', '技能包中没有这个资源。');
@@ -345,12 +356,16 @@ export class SkillMarket {
     const installed = this.record(id);
     const employee = installed ? summary(installed) : bundled.find((s) => s.id === id);
     if (!employee) fail(404, 'employee_missing', '找不到这项技能。');
-    const sessions = this.store.db.prepare(
-      'SELECT * FROM sessions s WHERE skillId=? AND EXISTS (SELECT 1 FROM requests r WHERE r.sessionId=s.id) ORDER BY updatedAt DESC,s.rowid DESC',
-    ).all(id) as unknown as StoredSession[];
-    const receipts = this.store.db.prepare(
-      "SELECT COUNT(*) AS patches, COUNT(DISTINCT e.sessionId) AS reviewedTasks FROM events e JOIN sessions s ON s.id=e.sessionId WHERE s.skillId=? AND e.kind='patch.applied'",
-    ).get(id)!;
+    const sessions = this.store.db
+      .prepare(
+        'SELECT * FROM sessions s WHERE skillId=? AND EXISTS (SELECT 1 FROM requests r WHERE r.sessionId=s.id) ORDER BY updatedAt DESC,s.rowid DESC',
+      )
+      .all(id) as unknown as StoredSession[];
+    const receipts = this.store.db
+      .prepare(
+        "SELECT COUNT(*) AS patches, COUNT(DISTINCT e.sessionId) AS reviewedTasks FROM events e JOIN sessions s ON s.id=e.sessionId WHERE s.skillId=? AND e.kind='patch.applied'",
+      )
+      .get(id)!;
     return {
       employee,
       taskCount: sessions.length,
