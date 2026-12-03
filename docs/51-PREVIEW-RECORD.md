@@ -30,6 +30,6 @@
 | 重新打开 | 关闭并重新启动安装包内的程序。本地服务端口已改变，原会话、未发送草稿和距离顶部 180 像素的阅读位置均已恢复。恢复前后的任务事件序号一致。 |
 | 并行画布 | 使用与包内逐字节一致的渲染资源回放两名研究代理的历史重叠时段，截取三个节点和两条实际派发线。继续读入原始完成记录后，选中的外部会话接收到了完成事件。 |
 
-本地截图保存在 `desktop/release/preview`。其中 `shift-native-home.png`、`shift-native-review.png` 和 `shift-native-conversation.png` 来自原生程序，`shift-parallel-replay.png` 来自真实研发记录的历史回放。
+0.1.0 的原生截图保存在 `desktop/release/preview`。`shift-0.1.0-acceptance-history.png` 展示载入四条验收会话的窗口。`shift-native-review.png` 与 `shift-native-conversation.png` 记录当时的审阅和对话，`shift-parallel-replay.png` 对应真实研发记录的历史回放。
 
 安装包当前未作代码签名。干净 Windows 环境的安装、卸载和原生目录选择器的人手体验留给验收者。Claude Code 当前账户发送时要求重新登录，其真实推理验收仍待完成。已验证的 ChatGPT 订阅路径使用官方 Codex 运行器。直接把套餐用于自有 Responses 循环的预览资格尚未验收。用量来自服务方报告，按本地接收窗口计算的速率标明估算来源。

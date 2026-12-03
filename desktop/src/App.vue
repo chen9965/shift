@@ -1269,8 +1269,7 @@ function ensureDefaultConnectionSelected(): void {
     return;
   }
   const availableFirst = connections.value.find((c) => c.available);
-  const firstAny = connections.value[0];
-  draftConnectionId.value = availableFirst?.id ?? firstAny?.id ?? '';
+  draftConnectionId.value = availableFirst?.id ?? '';
 }
 
 async function initializeWorkbench(): Promise<void> {
