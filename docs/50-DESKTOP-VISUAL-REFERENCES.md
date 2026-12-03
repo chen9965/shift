@@ -34,3 +34,9 @@
 
 官方产品的字体、图标与原代码留在原安装位置或本机取证目录。Shift 以原创实现、已获许可的组件和第三方声明交付。
 
+## 可随桌面包分发的 Google 字体与图标
+
+Google Fonts 公开发布了 Google Sans Flex。项目的 `assets/fonts/google-sans-flex-latin.woff2` 取自 Google Fonts CSS2 返回的拉丁子集，368,704 字节，SHA-256 为 `a498006025b8f4b9ef40bba8ffc21865d156aae516b10d67a75f3fa97823c22d`。请求的光学字号轴为 9–72，宽度轴为 92–100，字重轴为 100–900。官方 OFL 1.1 许可保存在 `licenses/google-sans-flex-OFL.txt`。中文字形由设备上的中文界面字体提供。[Google Fonts 发行文件](https://github.com/google/fonts/tree/fa826bb2a3e26df8c1bee99351fc0d039aeed7d2/ofl/googlesansflex)
+
+同目录的 `material-symbols-rounded-shift.woff2` 来自 Google Fonts 官方 Material Symbols Rounded 子集服务，光学尺寸 20，字重 400，填充轴范围 0–1。该文件 3,832 字节，SHA-256 为 `e44e738b32c3f52bd912243786862163c6a4d90b2c2137f5784f75741adc08b9`。Apache 2.0 许可保存在 `licenses/material-symbols-Apache-2.0.txt`。[Material Symbols 官方说明](https://developers.google.com/fonts/docs/material_symbols)
+
