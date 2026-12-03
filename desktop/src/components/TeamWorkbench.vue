@@ -3,7 +3,6 @@ import { computed, nextTick, onBeforeUnmount, onDeactivated, onMounted, reactive
 import {
   ArrowUpRight,
   ChevronDown,
-  FolderOpen,
   Plus,
   RotateCcw,
   ShieldAlert,
@@ -19,7 +18,7 @@ import EmployeePortrait from './EmployeePortrait.vue';
 import ResultDocument from './ResultDocument.vue';
 import type { PreviewTarget } from '@/utils/preview';
 import ProviderGlyph from './ProviderGlyph.vue';
-import { requestApi, shiftApi } from '@/services/api';
+import { requestApi } from '@/services/api';
 import type {
   Assignment,
   Connection,
@@ -32,7 +31,6 @@ import type {
   TeamRun,
   TeamEmployee,
   TeamStatus,
-  TeamSummary,
   TeamTask,
   Worker,
 } from '@/types/protocol';
@@ -61,15 +59,14 @@ const props = defineProps<{
 const emit = defineEmits<{
   catalog: [id: string, refresh?: boolean];
   settings: [];
-  start: [];
   configure: [];
+  selectModel: [];
   created: [run:TeamRun];
   session: [id:string, view?:{runId:string;task:string|null;panel:'board'|'members'|'team'|'results'|'dependencies'}];
   preview: [target: PreviewTarget];
   employeesChanged: [];
   changes: [id: string];
   'update:selectedRunId': [id: string | null];
-  'teams-loaded': [summaries: TeamSummary[]];
   toast: [message: string, tone: 'neutral' | 'done' | 'fail'];
 }>();
 
@@ -93,9 +90,7 @@ const run = ref<TeamRun | null>(null);
 // Goal editor state
 const goal=computed(()=>props.goalText);
 const custom = ref(false);
-const autoOverride = ref<ModelSelection | null>(null);
-const autoChoice = computed(() => autoOverride.value ?? props.selection ?? null);
-const autoModelButton = ref<HTMLButtonElement | null>(null);
+const autoChoice = computed(() => props.selection ?? null);
 const planned = ref(false);
 const singleSplitOptIn = ref(false);
 const planner = ref<ModelSelection | null>(null);
@@ -103,8 +98,8 @@ const workers = ref<Worker[]>([]);
 const workerOptionsOpen = reactive<Record<string, boolean>>({});
 const manual = ref<Assignment[]>([]);
 const editing = ref<Assignment[] | null>(null);
-const workspace = ref<string | null>(props.initialWorkspace ?? null);
-const mode = ref<SessionMode>(props.initialMode ?? 'ask');
+const workspace = computed(() => props.initialWorkspace ?? null);
+const mode = computed(() => props.initialMode ?? 'ask');
 const directTaskId = ref(createUuid());
 
 // Run inspection state
@@ -152,7 +147,6 @@ const anchor = ref<HTMLElement | null>(null);
 const editRevision = ref(0);
 
 const activeChoice = computed<ModelSelection | null>(() => {
-  if (picker.value === '@automatic') return autoChoice.value;
   if (picker.value === '@planner') {
     return planner.value;
   }
@@ -355,9 +349,7 @@ function choose(s: ModelSelection): void {
   if (!s.model) {
     return;
   }
-  if (picker.value === '@automatic') {
-    autoOverride.value = s;
-  } else if (picker.value === '@planner') {
+  if (picker.value === '@planner') {
     planner.value = s;
   } else if (picker.value === '@add-worker') {
     const employee = pendingEmployee.value;
@@ -387,17 +379,6 @@ function beginNew(): void {
   editing.value = null;
   error.value = '';
   emit('update:selectedRunId', null);
-}
-
-async function pickFolder(): Promise<void> {
-  try {
-    const { path } = await shiftApi.pickWorkspace();
-    if (path) {
-      workspace.value = path;
-    }
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
-  }
 }
 
 let selection = 0;
@@ -436,7 +417,7 @@ let refreshing = false;
 let dirty = false;
 
 async function refresh(): Promise<void> {
-  if (!props.active) {
+  if (!props.active || (props.composing && !props.selectedRunId)) {
     return;
   }
   if (refreshing) {
@@ -448,13 +429,10 @@ async function refresh(): Promise<void> {
     do {
       dirty = false;
       const selected = screen.value === 'run' ? run.value?.id : null;
-      const [list, detail] = await Promise.all([
-        requestApi<TeamSummary[]>('/api/teams'),
-        selected ? requestApi<TeamRun>('/api/teams/' + encodeURIComponent(selected)) : null,
-      ]);
+      if (!selected) return;
+      const detail = await requestApi<TeamRun>('/api/teams/' + encodeURIComponent(selected));
       if (disposed) return;
-      emit('teams-loaded', list);
-      if (detail && screen.value === 'run' && run.value?.id === selected) {
+      if (screen.value === 'run' && run.value?.id === selected) {
         applyRun(detail);
       }
     } while (dirty && props.active);
@@ -466,7 +444,6 @@ async function refresh(): Promise<void> {
 }
 
 onMounted(async () => {
-  await refresh();
   if (props.selectedRunId) {
     await openRun(props.selectedRunId);
   }
@@ -494,10 +471,7 @@ watch(
     if (typeof nonce === 'number' && nonce > 0 && nonce !== prev) {
       beginNew();
       workers.value=[]; planner.value=null; manual.value=[]; planned.value=false; singleSplitOptIn.value=false;
-      workspace.value = props.initialWorkspace ?? null;
-      mode.value = props.initialMode ?? 'ask';
       custom.value = false;
-      autoOverride.value = null;
     }
   },
 );
@@ -548,9 +522,7 @@ async function create(): Promise<void> {
   }
   const cleanGoal = goal.value.trim();
   if (!custom.value && !autoChoice.value?.model) {
-    emit('configure');
-    anchor.value = autoModelButton.value;
-    picker.value = '@automatic';
+    emit('selectModel');
     return;
   }
   const useDirectSingle = isSingleDirectMode.value;
@@ -583,14 +555,11 @@ async function create(): Promise<void> {
 
   if (await mutate('/api/teams', { ...data, id: requestFor(data) })) {
     custom.value = false;
-    autoOverride.value = null;
     workers.value = [];
     planned.value = false;
     singleSplitOptIn.value = false;
     planner.value = null;
     manual.value = [];
-    mode.value = 'ask';
-    workspace.value = null;
     directTaskId.value = createUuid();
     for (const key of Object.keys(workerOptionsOpen)) {
       delete workerOptionsOpen[key];
@@ -648,8 +617,12 @@ defineExpose({create});
 
       <!-- ── 1. Compact First-Use Goal Editor ──────────────────────────── -->
       <p v-if="selectedRunId && run?.id !== selectedRunId && !error" class="tw-note" role="status">正在读取分工…</p>
-      <div v-else-if="screen==='new' && !selectedRunId && !composing" class="board-empty"><p>此对话还没有并行任务</p><button type="button" class="tw-link" @click="emit('start')">发起并行任务</button></div>
       <form v-else-if="screen === 'new' && !selectedRunId && composing" class="tw-editor" @submit.prevent="create">
+        <fieldset class="assignment-mode">
+          <legend>分工方式</legend>
+          <label><input type="radio" name="assignment-mode" :checked="!custom" @change="custom=false" />自动分工</label>
+          <label><input type="radio" name="assignment-mode" :checked="custom" @change="custom=true" />自定义分工</label>
+        </fieldset>
         <div id="team-custom" v-if="custom" class="tw-custom">
         <details v-if="employees.length" class="my-employees"><summary>从我的员工中选择</summary>
           <div v-for="e in employees" :key="e.id" class="staff-row"><EmployeePortrait :identity="e.id" />
@@ -811,34 +784,6 @@ defineExpose({create});
         />
 
         </div>
-        <div class="tw-actions tw-compose-actions">
-        <button type="button" class="tw-link" aria-controls="team-custom" :aria-expanded="custom" @click="custom = !custom">
-          <SlidersHorizontal :size="15" />配置分工
-        </button>
-          <button v-if="!custom" ref="autoModelButton" type="button" class="tw-link" @click="openPicker('@automatic', $event)">
-            {{ autoChoice?.model || '选择模型' }} <ChevronDown :size="14" />
-          </button>
-          <button v-if="custom && !parentSessionId" type="button" class="tw-link tw-folder" @click="pickFolder">
-            <FolderOpen :size="16" />{{ workspace || '选择文件夹' }}
-          </button>
-          <button
-            v-if="custom && workspace && !parentSessionId"
-            type="button"
-            class="tw-icon"
-            aria-label="移除文件夹"
-            @click="
-              workspace = null;
-              mode = 'ask';
-            "
-          >
-            <X :size="14" />
-          </button>
-          <select v-if="custom && workspace && !parentSessionId && !readOnly" v-model="mode" aria-label="工作方式">
-            <option value="ask">交互执行</option>
-            <option v-if="workspace" value="isolated">Git 隔离</option>
-          </select>
-        </div>
-
         <small v-if="custom && workspace && workers.length > 1" class="tw-note">
           {{
             mode === 'ask'
@@ -904,7 +849,7 @@ defineExpose({create});
             <button type="button" :aria-pressed="panel==='results'" @click="panelChoice='results'">交付物</button>
             <button v-if="run.tasks.some(t=>t.dependsOn.length)" type="button" :aria-pressed="panel==='dependencies'" @click="panelChoice='dependencies'">依赖关系</button>
           </nav>
-          <SwarmBoard v-if="panel==='board'||panel==='members'" :run="run" :members="panel==='members'" :current-session="currentSession" @session="viewSession" @task="id=>{selectedTaskId=id;panelChoice='team'}" @preview="t=>emit('preview',t)"/>
+          <SwarmBoard :key="panel" v-if="panel==='board'||panel==='members'" :run="run" :members="panel==='members'" :current-session="currentSession" @session="viewSession" @task="id=>{selectedTaskId=id;panelChoice='team'}" @preview="t=>emit('preview',t)"/>
           <template v-else-if="panel==='results'">
 
             <p v-if="!latestOutputs.length" class="tw-note">还没有已完成的子任务。</p>

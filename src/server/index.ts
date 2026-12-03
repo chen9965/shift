@@ -283,7 +283,12 @@ export async function startShift(options: ServiceOptions) {
         const id = resource[1],
           s = store.session(id),
           action = resource.slice(2).join('/');
-        if (!post && action === '') data = { session: publicSession(s), events: store.events(id) };
+        if (!post && action === '') {
+          const events = store.events(id);
+          const assignment = s.teamId && events.find(event => event.kind === 'team.assigned');
+          const teamMember = assignment && s.teamId ? teams.member(s.teamId, assignment.data.workerId) : undefined;
+          data = { session: publicSession(s), events, teamMember };
+        }
         else if (!post && action === 'files-directory') data = { path:await executionDirectory(store, s) };
         else if (post && action === 'file-references') data = await resolveFileReferences(store,s,input);
         else if (post && action === 'file-references/open') data = await openFileReference(store,s,input,options.openDocument);

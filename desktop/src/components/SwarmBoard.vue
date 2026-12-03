@@ -4,7 +4,7 @@ import { Search } from '@lucide/vue';
 import type { TeamRun, TeamTask, TeamAttempt } from '@/types/protocol';
 import type { PreviewTarget } from '@/utils/preview';
 import ResultDocument from './ResultDocument.vue';
-import EmployeePortrait from './EmployeePortrait.vue';
+import AgentPortrait from './AgentPortrait.vue';
 
 const props = defineProps<{ run: TeamRun; members: boolean; currentSession?: string | null }>();
 const emit = defineEmits<{
@@ -30,13 +30,14 @@ const states = {
   cancelled: '已停止',
 };
 const people = computed(() =>
-  props.run.workers.map((worker) => {
+  props.run.workers.map((worker, index) => {
     const tasks = props.run.tasks.filter((t) => t.workerId === worker.id);
     const task =
       tasks.find((t) => t.status === 'running') ?? tasks.findLast((t) => t.attempts.length) ?? tasks[0];
     const attempt = task?.attempts.at(-1);
     return {
       worker,
+      slot: index + 1,
       task,
       attempt,
       label: worker.name || task?.title || worker.model,
@@ -58,6 +59,7 @@ interface Post {
   task: TeamTask;
   attempt: TeamAttempt;
   report: boolean;
+  slot: number;
   employee?: string;
 }
 const posts = computed(() => {
@@ -75,6 +77,7 @@ const posts = computed(() => {
         task,
         attempt,
         report: false,
+        slot: 0,
       });
       if (attempt.endedAt)
         list.push({
@@ -86,6 +89,7 @@ const posts = computed(() => {
           task,
           attempt,
           report: true,
+          slot: person!.slot,
           employee: person?.worker.employeeId,
         });
     }
@@ -116,8 +120,7 @@ function time(at: number) {
         :disabled="!run.planning.at(-1)?.turnId"
         @click="emit('session', run.planning.at(-1)!.sessionId)"
       >
-        <span class="board-avatar" aria-hidden="true">规</span
-        ><span
+        <AgentPortrait :slot="0" :state="run.planning.at(-1)?.status === 'running' ? 'working' : 'settled'" /><span
           ><b>规划模型</b><small>{{ run.planner.model }}</small></span
         >
       </button>
@@ -132,13 +135,8 @@ function time(at: number) {
           p.attempt?.turnId ? emit('session', p.attempt.sessionId) : p.task && emit('task', p.task.id)
         "
       >
-        <EmployeePortrait
-          v-if="p.worker.employeeId"
-          :identity="p.worker.employeeId"
-          :active="p.task?.status === 'running'"
-        />
-        <span v-else class="board-avatar" aria-hidden="true">{{ p.label.slice(0, 1) }}</span
-        ><span
+        <AgentPortrait :slot="p.slot" :employee-id="p.worker.employeeId"
+          :state="p.task && run.attention?.[p.task.id]?.approval ? 'waiting' : p.task?.status === 'running' ? 'working' : p.task?.status === 'queued' ? 'idle' : 'settled'" /><span
           ><b>{{ p.label }}</b
           ><small>{{ p.model }}</small></span
         >
@@ -153,12 +151,7 @@ function time(at: number) {
     </template>
     <template v-else>
       <article v-for="p in posts" :key="p.key" class="board-post">
-        <EmployeePortrait v-if="p.employee" :identity="p.employee" /><span
-          v-else
-          class="board-avatar"
-          aria-hidden="true"
-          >{{ p.author.slice(0, 1) }}</span
-        >
+        <AgentPortrait :slot="p.slot" :employee-id="p.employee" state="settled" :size="32" />
         <div class="board-post-main">
           <button
             type="button"
@@ -175,8 +168,8 @@ function time(at: number) {
             >
             <span v-if="expanded !== p.key" class="post-snippet">{{ p.body }}</span>
           </button>
-          <template v-if="expanded === p.key"
-            ><ResultDocument
+          <Transition name="post-detail"><div v-if="expanded === p.key" class="post-detail">
+            <ResultDocument
               :text="p.body"
               :session-id="p.report ? p.attempt.sessionId : undefined"
               :turn-id="p.report ? p.attempt.turnId : null"
@@ -184,8 +177,7 @@ function time(at: number) {
             />
             <button type="button" class="tw-link" @click="emit('task', p.task.id)">
               任务详情
-            </button></template
-          >
+            </button></div></Transition>
         </div>
       </article>
       <p v-if="!posts.length" class="tw-note">{{ query ? '没有匹配的记录' : '等待任务分配' }}</p>
@@ -193,6 +185,7 @@ function time(at: number) {
   </div>
 </template>
 <style scoped>
+@media(prefers-reduced-motion:no-preference){.post-detail{interpolate-size:allow-keywords}.post-detail-enter-active,.post-detail-leave-active{overflow:clip;transition:height 210ms cubic-bezier(.2,0,0,1),opacity 140ms ease}.post-detail-enter-from,.post-detail-leave-to{height:0;opacity:0}}
 .board-search {
   display: flex;
   align-items: center;
@@ -246,16 +239,6 @@ function time(at: number) {
 }
 .member-status {
   margin-left: auto;
-}
-.board-avatar {
-  display: grid;
-  place-items: center;
-  flex: 0 0 26px;
-  height: 26px;
-  border-radius: 7px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 12px;
 }
 .board-post-main {
   min-width: 0;

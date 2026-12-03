@@ -49,15 +49,23 @@ const documentHtml = computed(() => {
     FORBID_ATTR: ['href','xlink:href','action','formaction','srcset','target','ping','background','poster'] });
   return `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'">` + safe;
 });
+const closing = ref(false);
+async function dismiss() {
+  if (closing.value || !dialog.value?.open) return;
+  closing.value = true;
+  await nextTick();
+  await Promise.allSettled(dialog.value?.getAnimations().map(motion => motion.finished) ?? []);
+  dialog.value?.close();
+}
 onMounted(() => { void nextTick(() => dialog.value?.showModal()); });
 </script>
 
 <template>
-  <dialog ref="dialog" class="artifact-preview" aria-labelledby="artifact-preview-title" @close="emit('close')" @click="e => { if (e.target === dialog) dialog?.close() }">
+  <dialog ref="dialog" class="artifact-preview" :class="{ closing }" @cancel.prevent="dismiss" aria-labelledby="artifact-preview-title" @close="emit('close')" @click="e => { if (e.target === dialog) dismiss() }">
     <div class="preview-shell"><header><FileText :size="16" aria-hidden="true" /><h2 id="artifact-preview-title">{{ content?.title || ('path' in target && target.path) || '预览' }}</h2>
       <div v-if="content && !content.image && kind !== 'source'" class="preview-tabs" aria-label="显示方式">
         <button type="button" :aria-pressed="!source" @click="source=false">预览</button><button type="button" :aria-pressed="source" @click="source=true">源码</button>
-      </div><button type="button" class="preview-close" aria-label="关闭预览" autofocus @click="dialog?.close()"><X :size="18" /></button>
+      </div><button type="button" class="preview-close" aria-label="关闭预览" autofocus @click="dismiss"><X :size="18" /></button>
     </header>
     <p v-if="error" class="preview-note" role="alert">{{ error }}</p>
     <p v-else-if="!content" class="preview-note" role="status">正在读取交付物…</p>
@@ -84,4 +92,13 @@ iframe {flex:1;width:100%;border:0;background:white}
 .preview-paper,.preview-source {margin:0;padding:clamp(18px,4vw,48px);overflow:auto;flex:1}
 .preview-source {font:13px/1.6 var(--font-mono);tab-size:2}
 .preview-note {padding:24px;color:var(--muted)}
+@media(prefers-reduced-motion:no-preference){
+  .artifact-preview[open]{animation:preview-in 210ms cubic-bezier(.2,0,0,1)}
+  .artifact-preview[open]::backdrop{animation:backdrop-in 160ms ease-out}
+  .artifact-preview[open].closing{animation:preview-out 120ms cubic-bezier(.4,0,1,1) forwards}
+  .artifact-preview[open].closing::backdrop{animation:backdrop-in 110ms ease-in reverse forwards}
+  @keyframes preview-in{from{opacity:0;transform:translateY(8px) scale(.985)}}
+  @keyframes preview-out{to{opacity:0;transform:translateY(4px) scale(.99)}}
+  @keyframes backdrop-in{from{opacity:0}to{opacity:1}}
+}
 </style>

@@ -87,6 +87,32 @@ export function validatePlan(tasks: Assignment[], workers: Worker[]): TeamTask[]
   return tasks.map((t) => ({ ...t, status: 'queued', attempts: [] }));
 }
 
+// Longest unfinished dependency chain first when ready branches compete for a seat.
+export function readyByDependencyDepth(tasks: TeamTask[]): TeamTask[] {
+  const completed = new Set(tasks.filter(task => task.status === 'completed').map(task => task.id));
+  const queued = tasks.filter(task => task.status === 'queued');
+  const ready = queued.filter(task => task.dependsOn.every(id => completed.has(id)));
+  if (ready.length < 2) return ready;
+  const successors = new Map<string, string[]>();
+  for (const task of queued) {
+    for (const parent of task.dependsOn) {
+      const children = successors.get(parent);
+      if (children) children.push(task.id);
+      else successors.set(parent, [task.id]);
+    }
+  }
+  const depths = new Map<string,number>();
+  function depth(id: string): number {
+    const known = depths.get(id);
+    if (known !== undefined) return known;
+    let longest = 0;
+    for (const child of successors.get(id) ?? []) longest = Math.max(longest, 1 + depth(child));
+    depths.set(id, longest);
+    return longest;
+  }
+  return ready.sort((a,b) => depth(b.id) - depth(a.id));
+}
+
 function proposal(text: string): unknown {
   const fenced = text.trim().match(/^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i);
   let raw: unknown;
@@ -168,7 +194,7 @@ export function workerPrompt(
       '\n' + reference + '共 ' + text.length + ' 字符，可用 read_task_input 按 offset 读取原文。';
   }
   const sections = ['工作任务\n' + task.instruction];
-  if (task.instruction !== run.goal) {
+  if (!task.instruction.includes(run.goal)) {
     const goal = supportsReferences ? excerpt(run.goal, 2400, '原请求（省略 taskId）') : run.goal;
     sections.push('用户在原会话中提出的目标\n' + goal);
   }

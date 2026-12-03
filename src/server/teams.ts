@@ -17,6 +17,7 @@ import {
   automaticProposal,
   plannerPrompt,
   readProposal,
+  readyByDependencyDepth,
   teamAction,
   validatePlan,
   workerPrompt,
@@ -78,6 +79,14 @@ export class Teams {
     };
   }
 
+  member(runId: string, workerId: unknown) {
+    if (workerId === null) return { slot:0 };
+    if (typeof workerId !== 'string') return undefined;
+    const row = this.store.db.prepare(
+      "SELECT CAST(w.key AS INTEGER)+1 AS slot, json_extract(w.value,'$.employeeId') AS employee FROM team_runs r, json_each(r.data,'$.workers') w WHERE r.id=? AND json_extract(w.value,'$.id')=?"
+    ).get(runId, workerId);
+    return row ? { slot:Number(row.slot), ...(typeof row.employee === 'string' ? { employeeId:row.employee } : {}) } : undefined;
+  }
   get(id: string): TeamRun {
     const row = this.store.db.prepare('SELECT data FROM team_runs WHERE id=?').get(id);
     if (!row) fail(404, 'team_missing', '找不到并行任务。');
@@ -516,10 +525,9 @@ export class Teams {
       const occupied = new Set(run.tasks.filter((t) => t.status === 'running').map((t) => t.workerId));
       const shared = this.sharedPath(run);
       let waitingForWorkspace = false;
-      for (const t of run.tasks) {
+      for (const t of readyByDependencyDepth(run.tasks)) {
         if (occupied.size >= 4 && (run.automatic || run.dispatched)) break;
-        if (t.status !== 'queued' || occupied.has(t.workerId)) continue;
-        if (!t.dependsOn.every((id) => this.task(run, id).status === 'completed')) continue;
+        if (occupied.has(t.workerId)) continue;
         const worker = run.workers.find((w) => w.id === t.workerId)!;
         const nativeWrites = run.mode !== 'plan' && t.access !== 'read' && this.nativeWrites(worker);
         if (
@@ -622,12 +630,12 @@ export class Teams {
     const scopedTools = !!profile.baseUrl || profile.kind === 'codex' || profile.kind === 'routing-group';
     if (files.length && !scopedTools) {
       const sample = files.slice(0, 12), limit = Math.floor(6000 / sample.length);
-      for (const [i, file] of sample.entries()) {
+      await Promise.all(sample.map(async (file, index) => {
         try {
           const page = await readHandoff(this.store, file, 0, limit);
-          preview[i]!.preview = page.text + (page.nextOffset === null ? '' : '\n[节选]');
-        } catch (e) { preview[i]!.preview = reason(e); }
-      }
+          preview[index]!.preview = page.text + (page.nextOffset === null ? '' : '\n[节选]');
+        } catch (e) { preview[index]!.preview = reason(e); }
+      }));
     }
     if (job.stopped || this.closing) throw new Error('已停止派工。');
     const work = task ? workerPrompt(run, task, preview, scopedTools) : null;

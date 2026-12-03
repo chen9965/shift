@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ArrowLeft, ArrowUp, Check, ChevronDown, Circle, CircleDot, FileDiff, FileInput, Folder, FolderOpen, Layers, ListChecks, Moon, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Settings, Plus, Square, Store, Sun, X } from '@lucide/vue';
+import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, Circle, CircleDot, FileDiff, FileInput, Folder, FolderOpen, Layers, ListChecks, MessageSquare, Moon, Network, PanelRightClose, PanelRightOpen, SlidersHorizontal, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Settings, Plus, Square, Store, Sun, X } from '@lucide/vue';
+import AgentPortrait from '@/components/AgentPortrait.vue';
 import ProviderGlyph from '@/components/ProviderGlyph.vue';
 import shiftMark from '../build/icon.svg';
 import {
@@ -42,6 +43,7 @@ import type {
   SessionGoal,
   SessionMode,
   SessionStatus,
+  SessionSnapshot,
   ShiftEvent,
   Skill,
   TeamSummary,
@@ -179,6 +181,7 @@ const isCancelling = ref(false);
 const activePopup = ref<PopupMenuKind>(null);
 const defaultModel = ref<ModelSelection | null>(null);
 const parallelIntent=ref(false);
+const activeMember = ref<SessionSnapshot['teamMember']>();
 const teamEditor=ref<{create:()=>Promise<void>}|null>(null);
 
 // Inspector (Diff / Plan)
@@ -233,6 +236,7 @@ const unreadBelow = ref(false);
 // Stream & Reducer Internals
 let activeStream: SessionEventStream | null = null;
 let overviewStream: SessionEventStream | null = null;
+let overviewNeedsState = false;
 let overviewTimer: ReturnType<typeof setTimeout> | null = null;
 let seenSeqs = new Set<number>();
 let highestSeq = 0;
@@ -434,7 +438,9 @@ const reviewedPathsSet = computed<Set<string>>(() => {
 
 const effectiveActivityNodes = computed(() => activity.value.nodes.filter(n => scopeSessions.value.has(n.sessionId))
   .sort((a,b) => b.updatedAt - a.updatedAt));
-const runningAgentCount = computed(() => effectiveActivityNodes.value.filter(n => isLiveActivityStatus(n.status)).length);
+const hasNativeAgents = computed(() => effectiveActivityNodes.value.some(node => node.id !== node.sessionId));
+const hasParallelWork = computed(() => !isExternalSession.value && (sortedTeams.value.length > 0 || hasNativeAgents.value));
+const showTeamPane = computed(() => stageMode.value === 'team' && (parallelIntent.value || hasParallelWork.value));
 
 const teamGraph = computed(() => {
   const nodes = effectiveActivityNodes.value;
@@ -932,6 +938,7 @@ function getRouteEntrySummary(entry: Extract<TimelineEntry, { type: 'route' }>):
 }
 
 function resetTimelineAccumulator(): void {
+  activeMember.value = undefined;
   seenSeqs = new Set<number>();
   highestSeq = 0;
   openDeltaEntryKey = null;
@@ -1617,6 +1624,7 @@ async function openTeamGoalFromSidebar(teamId: string | null | undefined) {
   if (origin !== activeSessionId.value || !team.parentSessionId) return;
   if (activeSessionId.value !== team.parentSessionId) await selectSession(team.parentSessionId);
   if (activeSessionId.value !== team.parentSessionId) return;
+  parallelIntent.value = false;
   selectRun(teamId);
   teamPane.value = 'tasks';
   stageMode.value = 'team';
@@ -1632,19 +1640,31 @@ function returnFromChild() {
   else void openTeamGoalFromSidebar(activeSession.value?.teamId);
 }
 function enterParallel() {
-  inspectorOpen.value=false;
-  const child = activeSession.value?.teamId;
-  if (child) {selectRun(child);teamPane.value='tasks';stageMode.value='team';return;}
-  if (stageMode.value==='team' && !child) return;
-  const previous=chosenRuns.get(ownerId.value);
-  activeTeamRunId.value = previous===null ? null : sortedTeams.value.find(t=>t.id===previous)?.id ?? sortedTeams.value[0]?.id ?? null;
+  if (!hasParallelWork.value || parallelIntent.value) return;
+  inspectorOpen.value = false;
+  const preferred = activeSession.value?.teamId ?? chosenRuns.get(ownerId.value);
+  const run = sortedTeams.value.find(team => team.id === preferred) ?? sortedTeams.value[0];
+  selectRun(run?.id ?? null);
+  teamPane.value = run ? 'tasks' : 'graph';
+  stageMode.value = 'team';
+}
+function configureParallel() {
+  if (!parallelIntent.value) return;
+  inspectorOpen.value = false;
   teamPane.value = 'tasks';
   stageMode.value = 'team';
 }
+function cancelParallel(focusComposer = true) {
+  if (isSending.value || !parallelIntent.value) return;
+  parallelIntent.value = false;
+  stageMode.value = 'conversation';
+  if (focusComposer) nextTick(() => composerTextareaRef.value?.focus());
+}
 async function adoptRun(run: {id:string;goal:string; parentSessionId?:string|null}) {
   const origin = activeSessionId.value;
+  const generation = blankGeneration.value;
   await refreshStateAndActivityQuietly();
-  if (activeSessionId.value !== origin || !run.parentSessionId) return;
+  if (activeSessionId.value !== origin || blankGeneration.value !== generation || !run.parentSessionId) return;
   if (draftText.value.trim()===run.goal) {
     draftText.value='';
     viewStateSync.scheduleWrite('draft:'+(origin ?? 'new'),null,0);
@@ -1652,7 +1672,10 @@ async function adoptRun(run: {id:string;goal:string; parentSessionId?:string|nul
   parallelIntent.value=false;
   stageMode.value='team';
   if (!origin) await selectSession(run.parentSessionId,{preserveStageMode:true});
-  if (activeSessionId.value === run.parentSessionId) selectRun(run.id);
+  if (activeSessionId.value === run.parentSessionId) {
+    selectRun(run.id);
+    teamPane.value='tasks';
+  }
 }
 
 function closePlus(restoreFocus: boolean) {
@@ -1664,27 +1687,19 @@ function setIntent(intent: Exclude<MessageIntent, 'normal'>) {
   closePlus(false);
   nextTick(() => composerTextareaRef.value?.focus());
 }
-async function startParallelFromComposer() {
+async function startParallelFromComposer(focusComposer = true) {
+  if (isSending.value || isExternalSession.value || parallelIntent.value) return;
   const parent=ownerId.value;
   closePlus(false);
   if (parent && parent!==activeSessionId.value) {await selectSession(parent);if(activeSessionId.value!==parent)return;}
   parallelIntent.value=true;
-  selectRun(null);
-  teamCreateNonce.value++;
-  await loadTeamWorkbench(); await nextTick();composerTextareaRef.value?.focus();
+  teamPane.value='tasks';
+  stageMode.value='conversation';
+  activeTeamRunId.value=null;
+  if (activeSessionId.value) teamCreateNonce.value++;
+  await loadTeamWorkbench();
+  if (focusComposer) nextTick(() => composerTextareaRef.value?.focus());
 }
-function startNewTeamGoal() {
-  parallelIntent.value=true;
-  showNewTeam();
-}
-function showNewTeam(): void {
-  if(parallelIntent.value && !activeTeamRunId.value && stageMode.value==='team') return;
-  selectRun(null);
-  teamPane.value = 'tasks';
-  stageMode.value = 'team';
-  teamCreateNonce.value += 1;
-}
-
 async function refreshStateAndActivityQuietly(): Promise<void> {
   try {
     const [stateSnap] = await Promise.all([shiftApi.getState(), fetchActivity()]);
@@ -1733,7 +1748,7 @@ async function initializeWorkbench(): Promise<void> {
       sidebarCollapsed.value = Boolean(savedView.sidebarCollapsed);
       const restoredMode: MainStageMode =
         savedView.stageMode === 'team' ? 'team' : 'conversation';
-      stageMode.value = restoredMode;
+      stageMode.value = 'conversation';
 
       const matchedSession = savedView.activeSessionId
         ? (sessions.value.find((s) => s.id === savedView.activeSessionId) ?? null)
@@ -1744,10 +1759,10 @@ async function initializeWorkbench(): Promise<void> {
           preserveStageMode: true,
           fromRestore: true,
         });
-        if (restoredMode==='team') activeTeamRunId.value = sortedTeams.value[0]?.id ?? null;
+        if (restoredMode === 'team') enterParallel();
       } else {
         activeSessionId.value = null;
-        await switchDraftContext(restoredMode, activeSessionId.value);
+        await switchDraftContext('conversation', null);
       }
     } else {
       await switchDraftContext(stageMode.value, null);
@@ -1842,6 +1857,7 @@ async function selectSession(
       return;
     }
     activeGoal.value = goalSnap;
+    activeMember.value = snap.teamMember;
     upsertSessionLocal(snap.session);
     if (snap.session.connectionId === 'external' && currentDraftKey !== '') {
       await switchDraftContext(targetMode, sessionId);
@@ -2019,15 +2035,16 @@ async function submitMessage(isRetry = false, forceInterrupt = false): Promise<v
   );
 
   if(!draftText.value.trim() && !(isRetry && pendingSubmission.value)) return;
+  if(parallelIntent.value){
+    if (!teamEditor.value) { await loadTeamWorkbench(); await nextTick(); }
+    if (!teamEditor.value || !parallelIntent.value) return;
+    isSending.value=true;
+    try { await teamEditor.value.create(); } finally {isSending.value=false;}
+    return;
+  }
   const choice=isRetry && pendingSubmission.value ? pendingSubmission.value : selectedModel.value;
   if(!choice?.model || !connections.value.some(c=>c.id===choice.connectionId)) {
     openModelPicker();
-    return;
-  }
-  if(parallelIntent.value){
-    if(!teamEditor.value){pushToast('正在载入分工，请稍后发送。','neutral');return;}
-    isSending.value=true;
-    try { await teamEditor.value.create(); } finally {isSending.value=false;}
     return;
   }
   const submission: SendMessageInput & ModelSelection =
@@ -2531,7 +2548,9 @@ function handleGlobalKeydown(e: KeyboardEvent): void {
     sidebarCollapsed.value = !sidebarCollapsed.value;
   } else if (mod && e.shiftKey && e.key.toLowerCase() === 'm') {
     e.preventDefault();
-    if (stageMode.value === 'team') stageMode.value = 'conversation'; else enterParallel();
+    if (showTeamPane.value) stageMode.value = 'conversation';
+    else if (parallelIntent.value) configureParallel();
+    else enterParallel();
   }
 }
 
@@ -2600,11 +2619,14 @@ onMounted(() => {
       if(teamEvent) teamChanged.value++;
       if(event.kind==='activity.snapshot') teamReconnect.value++;
       if(event.kind==='team.changed' && event.teamId) teamRevisions[event.teamId]=(teamRevisions[event.teamId] ?? 0)+1;
+      if (teamEvent) overviewNeedsState = true;
       if(overviewTimer) return;
       overviewTimer=setTimeout(()=>{
         overviewTimer=null;
-        if(stageMode.value==='team') void refreshStateAndActivityQuietly();
-        else if(runningAgentCount.value || teamEvent) void fetchActivity();
+        if (overviewNeedsState) {
+          overviewNeedsState = false;
+          void refreshStateAndActivityQuietly();
+        } else if (activeSessionId.value) void fetchActivity();
       },120);
     },
   });
@@ -2781,6 +2803,7 @@ onBeforeUnmount(() => {
               <span>{{ childOrigin && !childOrigin.fromTeam ? '返回主对话' : '返回分工' }}</span>
             </button>
 
+            <AgentPortrait v-if="activeMember && activeSession.teamId" :slot="activeMember.slot" :employee-id="activeMember.employeeId" :size="32" :state="pendingApprovals.length ? 'waiting' : activeSession.status === 'running' ? 'working' : 'settled'" />
             <h1 class="topbar-title">
               {{ activeSession.title || '未命名任务' }}
             </h1>
@@ -2893,7 +2916,9 @@ onBeforeUnmount(() => {
             </button>
           </template>
 
-          <button v-if="!isExternalSession" type="button" class="icon-btn interactive" title="并行面板" aria-label="并行面板" :aria-expanded="stageMode==='team'" @click="stageMode==='team'?stageMode='conversation':enterParallel()"><PanelLeftOpen :size="18" style="transform:scaleX(-1)" /></button>
+          <button v-if="hasParallelWork && !parallelIntent" type="button" class="icon-btn interactive" aria-controls="swarm-pane" :title="showTeamPane ? '收起并行看板' : '查看并行看板'" aria-label="并行看板" :aria-expanded="showTeamPane" @click="showTeamPane ? stageMode='conversation' : enterParallel()">
+            <component :is="showTeamPane ? PanelRightClose : PanelRightOpen" :size="18" aria-hidden="true" />
+          </button>
           <!-- Clearance spacer for Windows native caption controls -->
           <div class="win-controls-spacer" aria-hidden="true"></div>
         </div>
@@ -3284,18 +3309,25 @@ onBeforeUnmount(() => {
             class="jump-bottom-pill interactive"
             @click="scrollToBottom(false)"
           >
-            回到底部查看最新进展 ↓
+            回到底部查看最新进展 <ArrowDown :size="14" aria-hidden="true" />
           </button>
         </section>
 
         <!-- ── Persistent Composer Stack (Centered on New Session, Bottom-Docked After) ── -->
         <footer key="persistent-composer-dock" class="composer-dock" aria-label="输入区">
           <div class="composer-frame">
-            <div v-if="!isExternalSession && (effectiveWorkspacePath || effectiveSkill || effectiveMode === 'isolated' || draftIntent !== 'normal' || executionMode === 'plan' || parallelIntent)"
+            <div v-if="isCenteredComposer || parallelIntent" class="composer-mode-row">
+              <fieldset v-if="isCenteredComposer" class="composer-modes" aria-label="工作模式" :disabled="isSending" :data-parallel="parallelIntent">
+                <label><input type="radio" name="work-mode" :checked="!parallelIntent" @change="cancelParallel(false)" /><MessageSquare :size="15" aria-hidden="true" />对话</label>
+                <label><input type="radio" name="work-mode" :checked="parallelIntent" @change="startParallelFromComposer(false)" /><Network :size="15" aria-hidden="true" />并行</label>
+              </fieldset>
+              <span v-else class="parallel-token"><Network :size="14" />并行<button type="button" aria-label="取消并行任务草稿" :disabled="isSending" @click="cancelParallel()"><X :size="12" /></button></span>
+              <Transition name="mode-action"><button v-if="parallelIntent" type="button" class="mode-config" aria-controls="swarm-pane" :aria-expanded="showTeamPane" @click="showTeamPane ? stageMode='conversation' : configureParallel()"><SlidersHorizontal :size="14" />配置分工</button></Transition>
+            </div>
+            <div v-if="!isExternalSession && (effectiveWorkspacePath || (!parallelIntent && (effectiveSkill || draftIntent !== 'normal')) || effectiveMode === 'isolated' || executionMode === 'plan')"
               class="composer-context-bar" aria-label="当前任务选项">
-              <span v-if="parallelIntent" class="parallel-token"><button type="button" title="配置分工" @click="stageMode='team'">并行工作</button><button type="button" aria-label="移除并行模式" @click="parallelIntent=false"><X :size="12" /></button></span>
               <span v-if="executionMode==='plan'" class="context-trigger">只读规划</span>
-              <button v-if="draftIntent !== 'normal'" type="button" class="context-trigger interactive" @click="draftIntent='normal'">
+              <button v-if="!parallelIntent && draftIntent !== 'normal'" type="button" class="context-trigger interactive" @click="draftIntent='normal'">
                 {{ getIntentMeta(draftIntent).label }} <X :size="13" aria-label="移除" />
               </button>
               <button v-if="effectiveWorkspacePath" type="button" class="context-trigger interactive" :title="effectiveWorkspacePath"
@@ -3305,7 +3337,7 @@ onBeforeUnmount(() => {
               <button v-if="effectiveMode === 'isolated'" type="button" class="context-trigger interactive" :disabled="isContinuingSession" @click="draftMode='ask'">
                 {{ getModeMeta(effectiveMode).label }} <X v-if="!isContinuingSession" :size="13" aria-label="移除" />
               </button>
-              <button v-if="effectiveSkill" type="button" class="context-trigger interactive" :disabled="isContinuingSession" @click="draftSkillId=null">
+              <button v-if="effectiveSkill && !parallelIntent" type="button" class="context-trigger interactive" :disabled="isContinuingSession" @click="draftSkillId=null">
                 {{ effectiveSkill.name }} <X v-if="!isContinuingSession" :size="13" aria-label="移除技能" />
               </button>
             </div>
@@ -3388,8 +3420,8 @@ onBeforeUnmount(() => {
                 v-model="draftText"
                 class="composer-textarea"
                 rows="2"
-                placeholder=""
-                :aria-label="draftIntent === 'goal' ? '目标内容' : '任务输入'"
+                :placeholder="parallelIntent ? '交给团队的任务' : ''"
+                :aria-label="parallelIntent ? '并行任务' : draftIntent === 'goal' ? '目标内容' : '任务输入'"
                 @input="resizeComposerTextarea"
                 @blur="handleComposerBlur"
                 @keydown="handleComposerKeydown"
@@ -3402,7 +3434,7 @@ onBeforeUnmount(() => {
                     aria-haspopup="menu" :aria-expanded="activePopup==='plus'" @click="togglePopup('plus')">
                     <Plus :size="19" aria-hidden="true" />
                   </button>
-                  <ComposerPlusMenu :open="activePopup==='plus'" :anchor-el="plusTriggerRef" :is-continuing-session="isContinuingSession"
+                  <ComposerPlusMenu :open="activePopup==='plus'" :anchor-el="plusTriggerRef" :is-continuing-session="isContinuingSession" :can-start-parallel="isContinuingSession && !parallelIntent" :parallel="parallelIntent"
                     :planning="executionMode==='plan' || effectiveMode==='plan'" :intent="draftIntent" :mode="effectiveMode" :workspace-path="effectiveWorkspacePath" :skills="skills" :selected-skill-id="effectiveSkill?.id ?? null"
                     @close="closePlus" @toggle-intent="setIntent" @pick-workspace="handlePickOrAttachWorkspace" @open-files="openSessionFiles" @start-parallel="startParallelFromComposer"
                     @toggle-isolated="draftMode=draftMode==='isolated'?'ask':'isolated'; closePlus(true)"
@@ -3474,19 +3506,20 @@ onBeforeUnmount(() => {
         <!-- ============================================================ -->
         <!-- 3. RIGHT CONTEXTUAL INSPECTOR (Diff / Review / Apply / Plan) -->
         <!-- ============================================================ -->
-        <aside v-show="stageMode==='team'" class="swarm-pane" aria-label="并行面板">
-          <header class="swarm-pane-head"><b>并行工作</b>
-            <select v-if="sortedTeams.length>1 || (sortedTeams.length && !activeTeamRunId)" aria-label="本会话的并行任务" :value="activeTeamRunId ?? ''" @change="parallelIntent=false;openTeamGoalFromSidebar(($event.target as HTMLSelectElement).value)"><option disabled value="">选择分工</option><option v-for="t in sortedTeams" :key="t.id" :value="t.id">{{ t.goal }}</option></select>
+        <Transition name="swarm-panel">
+        <aside v-show="showTeamPane" id="swarm-pane" class="swarm-pane" aria-label="并行面板">
+          <header class="swarm-pane-head"><b>{{ parallelIntent ? '分工设置' : '并行看板' }}</b>
+            <select v-if="!parallelIntent && sortedTeams.length>1" aria-label="本会话的并行任务" :value="activeTeamRunId ?? ''" @change="parallelIntent=false;openTeamGoalFromSidebar(($event.target as HTMLSelectElement).value)"><option disabled value="">选择分工</option><option v-for="t in sortedTeams" :key="t.id" :value="t.id">{{ t.goal }}</option></select>
             <button class="icon-btn interactive" aria-label="关闭并行面板" @click="stageMode='conversation'"><X :size="16" /></button></header>
-          <div v-if="stageMode==='team' && effectiveActivityNodes.some(n=>n.id!==n.sessionId)" class="team-view-switch" aria-label="并行视图">
+          <div v-if="showTeamPane && !parallelIntent && sortedTeams.length && hasNativeAgents" class="team-view-switch" aria-label="并行视图">
             <button :aria-pressed="teamPane==='tasks'" @click="teamPane='tasks'">团队任务</button>
             <button :aria-pressed="teamPane==='graph'" @click="teamPane='graph';fetchActivity()">原生子代理</button>
           </div>
 
             <KeepAlive :key="ownerId ?? blankGeneration" :max="1"><TeamWorkbench
-              ref="teamEditor" v-if="(stageMode==='team' || parallelIntent) && !isExternalSession"
+              ref="teamEditor" v-if="parallelIntent || (showTeamPane && teamPane==='tasks' && activeTeamRunId)"
               v-show="teamPane === 'tasks'"
-              :active="parallelIntent || (teamPane==='tasks' && stageMode==='team')" :composing="parallelIntent" :goal-text="draftText" @configure="stageMode='team'" @start="startNewTeamGoal"
+              :active="parallelIntent || (teamPane==='tasks' && stageMode==='team')" :composing="parallelIntent" :goal-text="draftText" @configure="configureParallel" @select-model="openModelPicker()"
               :key="ownerId ?? 'new'"
               :current-session="activeSessionId" :return-view="teamReturnView" :parent-session-id="ownerId" :read-only="executionMode==='plan'" @created="adoptRun"
               :changed="teamChanged"
@@ -3501,23 +3534,16 @@ onBeforeUnmount(() => {
               @settings="settingsPage='connections';showConnectionsModal=true"
               @session="(id,view) => { if(view) teamReturnView=view; if(id===ownerId) selectSession(id); else visitChild(id) }"
               @update:selected-run-id="selectRun"
-              @teams-loaded="(list) => (teams = list)"
               @toast="pushToast"
             /></KeepAlive>
-          <p v-if="stageMode==='team' && isExternalSession && teamPane==='tasks'">导入记录仅供查看。</p>
           <section
-            v-if="stageMode === 'team' && teamPane==='graph'"
+            v-if="showTeamPane && teamPane==='graph' && hasNativeAgents"
             class="team-stage"
             :class="{ 'team-stage--empty': effectiveActivityNodes.length === 0 }"
             aria-label="并行工作"
           >
             <div class="team-canvas-scroll">
-              <div v-if="effectiveActivityNodes.length === 0" class="team-empty-state">
-                暂无并行任务
-              </div>
-
               <div
-                v-else
                 class="spatial-board"
                 :style="{
                   width: `${teamGraph.canvasWidth}px`,
@@ -3821,6 +3847,7 @@ onBeforeUnmount(() => {
         </section>
 
         </aside>
+        </Transition>
         <aside
           v-if="inspectorOpen && activeSession"
           class="inspector-drawer"

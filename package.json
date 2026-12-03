@@ -1,6 +1,6 @@
 {
   "name": "@shift-run/cli",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Local service for the Shift desktop agent harness.",
   "keywords": [
     "ai",

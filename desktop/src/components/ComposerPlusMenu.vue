@@ -26,6 +26,8 @@ const props = defineProps<{
   open: boolean;
   anchorEl: HTMLElement | null;
   isContinuingSession: boolean;
+  canStartParallel: boolean;
+  parallel: boolean;
   planning:boolean;
   intent: MessageIntent;
   mode: SessionMode;
@@ -63,7 +65,7 @@ const showGitIsolation = computed(
   () => !props.isContinuingSession && Boolean(props.workspacePath),
 );
 
-const showSkillsSection = computed(() => !props.isContinuingSession);
+const showSkillsSection = computed(() => !props.parallel && !props.isContinuingSession);
 
 const filteredSkills = computed(() => {
   const q = skillQuery.value.trim().toLowerCase();
@@ -245,7 +247,7 @@ watch(
       @keydown="handleRootKeydown"
     >
       <button
-        v-if="!planning" type="button" role="menuitem" class="plus-item interactive"
+        v-if="!planning && !parallel" type="button" role="menuitem" class="plus-item interactive"
         :class="{ 'plus-item--active': intent === 'goal' }"
         @click="emit('toggle-intent', 'goal')"
       >
@@ -261,7 +263,7 @@ watch(
         type="button"
         role="menuitem"
         class="plus-item interactive"
-        @click="emit('start-parallel')"
+        v-if="canStartParallel" @click="emit('start-parallel')"
       >
         <Network :size="15" class="plus-item-icon" aria-hidden="true" />
         <span class="plus-item-body">
@@ -271,7 +273,7 @@ watch(
         <ChevronRight :size="14" class="plus-item-arrow" aria-hidden="true" />
       </button>
 
-      <div class="plus-divider" role="separator"></div>
+      <div v-if="(!planning && !parallel) || canStartParallel" class="plus-divider" role="separator"></div>
 
       <button
         type="button"

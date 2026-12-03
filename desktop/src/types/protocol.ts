@@ -421,6 +421,7 @@ export type ShiftEvent =
   | ShiftEventBase<'route.result', RouteResultEventData>;
 
 export interface SessionSnapshot {
+  teamMember?: { slot:number; employeeId?:string };
   session: Session;
   events: ShiftEvent[];
 }

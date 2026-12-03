@@ -1,6 +1,6 @@
 {
   "name": "@shift-run/desktop",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "private": true,
   "description": "Shift Windows desktop client",
   "license": "MIT",
