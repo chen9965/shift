@@ -64,7 +64,13 @@ export class Teams {
     const run = this.get(id);
     run.attention = {};
     for (const task of run.tasks) {
-      for (const a of task.attempts) this.restoreArtifacts(a);
+      for (const a of task.attempts) {
+        this.restoreArtifacts(a);
+        if (a.turnId && !a.reportedModel) {
+          const reported=this.store.db.prepare("SELECT json_extract(data,'$.model') AS model FROM events WHERE sessionId=? AND turnId=? AND kind='model' AND json_type(data,'$.model')='text' ORDER BY seq DESC LIMIT 1").get(a.sessionId,a.turnId);
+          if (typeof reported?.model === 'string') a.reportedModel=reported.model.slice(0,256);
+        }
+      }
       const live = task.attempts.at(-1);
       if (live?.status !== 'running' || !live.turnId) continue;
       const rows = this.store.db.prepare(

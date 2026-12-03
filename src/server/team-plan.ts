@@ -109,7 +109,7 @@ export function automaticProposal(text: string, model: string, connectionId: str
   const items = parsed.data.tasks.map(({ employeeId, ...task }, index) => {
     const employee = employeeId ? employees.find(w => w.employeeId === employeeId) : undefined;
     if (employeeId && !employee) fail(422, 'unknown_employee', '分工引用了当前团队中不可用的员工。');
-    const worker = employee ?? { id: task.id, name: task.title ?? '', skillId: null, model, connectionId };
+    const worker = employee ?? { id: task.id, name: '', skillId: null, model, connectionId };
     const workerId = employee ? 'e-' + employee.employeeId : 't-' + (index + 1);
     workers.set(workerId, { ...worker, id: workerId });
     return { ...task, workerId };
@@ -126,7 +126,9 @@ export function plannerPrompt(
   skills: { id: string; name: string; description: string }[],
   employees: Worker[] = [],
 ) {
+  const preserveSubject = '分工时保留用户所指的对象与用意。用户对 AI 说“你自己”时，让执行模型依据本次模型身份完成任务。席位、技能和作者名只说明分工与方法。';
   if (run.automatic) return [
+    preserveSubject,
     '用户明确选择并行。找出至少两项可以从现在开始、能各自产出有用结果的独立工作，交给不同员工。只在确实要消费另一项产物时才声明依赖。控制总体工作量；避免重复解答和例行的总结调用。需要共同交付一个文件时明确唯一写入者。任务说明应给子代理足够上下文。',
     '可以调用 delegate_tasks 时直接一次派出整批任务，收到派工回执后结束本轮。没有此工具时返回 JSON 对象。tasks 为数组。每项包含 id（唯一的字母数字编号）、title（工作简称）、instruction（职责与交付）、access（只读分析为 read，需要修改文件为 write）、dependsOn（直接依赖编号）。按目标语言命名。没有合适的已聘员工时由新的子代理承担。',
     ...(employees.length ? ['可用员工，可用 employeeId 指派。其余任务省略 employeeId。\n' + JSON.stringify(employees.map(w => ({ employeeId: w.employeeId, name: w.name, skill: skills.find(s => s.id === w.skillId)?.description.slice(0, 400) })))] : []),
@@ -137,6 +139,7 @@ export function plannerPrompt(
     return { id, name, model, ...(s ? { skill: s.name, expertise: s.description.slice(0, 800) } : {}) };
   });
   return [
+    preserveSubject,
     '将目标分解为可交付的工作，按所列席位分派。只有确实用到上游成果才建立依赖。仅返回 JSON 对象。',
     'tasks 数组每项包含 id（唯一英文或数字编号）、workerId（使用已有席位的 id）、instruction（交付要求）、dependsOn（直接前置任务 id 数组）。',
     '可用席位\n' + JSON.stringify(available),
@@ -162,6 +165,8 @@ export function workerPrompt(run: TeamRun, task: TeamTask, files: { taskId: stri
 }
 
 export function captureReceipt(attempt: Attempt, events: Event[]) {
+  const reported = events.filter(e => e.kind === 'model' && typeof e.data.model === 'string' && e.data.model.trim()).at(-1);
+  if (reported) attempt.reportedModel=String(reported.data.model).slice(0,256);
   const final = events
     .filter((e) => e.kind === 'assistant.message' && typeof e.data.text === 'string')
     .at(-1);

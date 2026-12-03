@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const { version } = JSON.parse(await readFile(path.join(root, 'desktop/package.json'), 'utf8'));
-const tag = process.argv[2] || 'desktop-v' + version + '-preview.1';
+const tag = process.argv[2] || process.env.SHIFT_RELEASE_TAG || 'desktop-v' + version + '-preview.1';
 if (!/^[\w.-]+$/.test(tag)) throw new Error('Invalid release tag');
 const build = path.join(root, 'desktop', 'release', version);
 const dir = path.join(build, 'publish');
@@ -47,7 +47,7 @@ const body = [
   '',
   '把本页的 AGENTS.md 交给正在使用的 Agent，它可以安装同版本的桌面程序，接入你指定的模型，并读回模型目录。',
   '',
-  '在对话里选择「＋ → 并行工作」并发送目标。独立员工可同时执行，点头像看过程，点交付文件看预览。技能市场支持将已启用的技能聘为员工。',
+  '在对话里选择「＋ → 并行工作」并发送目标。独立子代理可同时执行，点模型看过程，点交付文件看预览。技能市场支持将已启用的技能聘为员工。',
   '',
   '[SHA-256 清单](' + url + 'SHA256SUMS)',
 ];

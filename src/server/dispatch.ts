@@ -23,6 +23,7 @@ export async function dispatch(
       actualModel: string | null = null;
     const scoped: Context = {
       ...ctx,
+      modelIdentity: () => ({ requestedModel:p.model || null, reportedModel:actualModel }),
       responseStarted: () => {
         accepted = true;
       },

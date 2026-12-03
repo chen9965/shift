@@ -262,7 +262,7 @@ function validTasks(items: Assignment[]): boolean {
 }
 
 function seatName(w: Pick<Worker, 'name'>, i: number): string {
-  return w.name || `执行席位 ${i + 1}`;
+  return w.name || ('model' in w && typeof w.model==='string' ? w.model : `执行席位 ${i + 1}`);
 }
 
 function owner(id: string): string {
@@ -1012,7 +1012,7 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
             </details>
             <p v-if="!latestOutputs.length" class="tw-note">员工交付后，结果会出现在这里。</p>
             <section v-for="out in latestOutputs.filter(o => o.final || o.attempt.artifacts?.length)" :key="out.task.id" class="team-delivery">
-              <header><h4>{{ out.task.title || owner(out.task.workerId) || out.task.instruction }}</h4>
+              <header><h4>{{ out.task.title || out.attempt.reportedModel || owner(out.task.workerId) || out.task.instruction }}</h4>
                 <button v-if="run.workspacePath" type="button" class="tw-link" @click="emit('changes',out.attempt.sessionId)">工作区改动</button>
                 <button type="button" class="tw-link" @click="emit('session',out.attempt.sessionId)">查看过程<ArrowUpRight :size="13" /></button></header>
               <ResultDocument v-if="out.final && out.attempt.result" :text="out.attempt.result" @preview="target=>emit('preview',target)" />
@@ -1177,7 +1177,8 @@ async function revealAttemptArtifact(attempt: TeamAttempt, artifact: TeamAttempt
               <div v-else class="tw-attempt-body">
                 <div class="tw-attempt-meta">
                   <span>{{ direct(selectedTaskAttempt.connectionId)?.label || selectedTaskAttempt.connectionId }}</span>
-                  <span>· <b>{{ selectedTaskAttempt.model }}</b></span>
+                  <span>· <b>{{ selectedTaskAttempt.reportedModel || selectedTaskAttempt.model }}</b></span>
+                  <span v-if="selectedTaskAttempt.reportedModel && selectedTaskAttempt.reportedModel !== selectedTaskAttempt.model">请求标识 {{ selectedTaskAttempt.model }}</span>
                   <span>· {{ names[selectedTaskAttempt.status] }}</span>
                   <span v-if="selectedTaskAttempt.endedAt !== null">
                     · {{ ((selectedTaskAttempt.endedAt - selectedTaskAttempt.startedAt) / 1000).toFixed(1) }} 秒

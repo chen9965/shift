@@ -46,6 +46,7 @@ export interface Attempt extends TeamModel {
   status: JobStatus;
   error: string | null;
   result: string;
+  reportedModel?: string;
   reportedUsd?: number;
   usage: { inputTokens: number | null; outputTokens: number | null; source: string } | null;
 }

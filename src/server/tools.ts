@@ -10,6 +10,10 @@ import { parallelWork } from './team-plan.js';
 
 const shortPath = z.string().min(1).max(2048);
 const specs = {
+  model_info: {
+    description: 'Read this execution’s requested model identifier and the identifier reported by its service so far. Use when the user asks about the executing model. A gateway alias may be all the service discloses.',
+    schema: z.object({}).strict(),
+  },
   delegate_tasks: {
     description: 'Start independent child sessions in the background for work that benefits from parallelism. In one call supply distinct, self-contained assignments with a title, instruction, access (read or write) and dependsOn IDs. Use only genuine input dependencies. Each child returns its own deliverable to the parent chat. Avoid duplicate work; direct answers need no delegation. After acceptance you may continue independent work. No polling is needed.',
     schema: parallelWork,
@@ -84,6 +88,7 @@ export interface Context {
   readSkillResource?: (path: string) => Promise<string>;
   findSkills?: (query: string) => unknown;
   useSkill?: (id: string, path?: string) => Promise<string>;
+  modelIdentity?: () => { requestedModel: string | null; reportedModel: string | null };
   delegateTasks?: (work: z.infer<typeof parallelWork>) => Promise<unknown>;
   readHandoff?: (seq: number, offset: number) => Promise<unknown>;
   emit(kind: string, data: Data): void;
@@ -91,7 +96,8 @@ export interface Context {
 }
 export function toolsFor(ctx: Context) {
   return toolSpecs.filter(
-    (t) => t.function.name === 'delegate_tasks' ? !!ctx.delegateTasks :
+    (t) => t.function.name === 'model_info' ? !!ctx.modelIdentity :
+      t.function.name === 'delegate_tasks' ? !!ctx.delegateTasks :
       t.function.name === 'read_handoff' ? !!ctx.readHandoff :
       t.function.name === 'find_skills' ? !!ctx.findSkills :
       t.function.name === 'use_skill' ? !!ctx.useSkill :
@@ -260,7 +266,10 @@ export async function runTool(
   try {
     let result: unknown;
     const root = ctx.session.executionPath;
-    if (name === 'delegate_tasks') {
+    if (name === 'model_info' && ctx.modelIdentity) {
+      specs.model_info.schema.parse(input);
+      result=ctx.modelIdentity();
+    } else if (name === 'delegate_tasks') {
       if (!ctx.delegateTasks) throw new Error('当前会话没有派工权限。');
       result = await ctx.delegateTasks(parallelWork.parse(input));
     } else if (name === 'find_skills' && ctx.findSkills) {
