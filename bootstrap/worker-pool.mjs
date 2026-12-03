@@ -14,8 +14,9 @@ if (!wtPath || !task || !workerName || !model) {
   process.exit(1);
 }
 
-const BASE = 'http://192.168.31.159:7864/v1';
-const KEY = 'wbk_sAvYVX5ArGbMLHbQQbzg_uxtLZr35KQlDmlf7OAXEMg';
+const BASE = process.env.SHIFT_RESEARCH_BASE_URL?.trim().replace(/\/+$/, '');
+const KEY = process.env.SHIFT_RESEARCH_API_KEY;
+if (!BASE || !KEY) throw new Error('Configure SHIFT_RESEARCH_BASE_URL and SHIFT_RESEARCH_API_KEY locally.');
 
 async function callLLM(messages, maxTokens = 3000) {
   const r = await fetch(`${BASE}/chat/completions`, {
