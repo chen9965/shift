@@ -1,0 +1,58 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import path from 'node:path';
+const execFileAsync = promisify(execFile);
+export const gitExclusions = [':(top,exclude).shift-worktrees', ':(top,exclude).shift'];
+export async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv) {
+  const result = await execFileAsync(
+    'git',
+    ['--no-optional-locks', '-c', 'core.quotepath=false', ...args],
+    {
+      cwd,
+      windowsHide: true,
+      maxBuffer: 12 * 1024 * 1024,
+      timeout: 120000,
+      encoding: 'utf8',
+      env: env ?? process.env,
+    },
+  );
+  return result.stdout;
+}
+export async function gitBlob(cwd: string, id: string, env: NodeJS.ProcessEnv, limit: number) {
+  const { stdout } = await execFileAsync('git', ['cat-file', 'blob', id], {
+    cwd, env, windowsHide: true, encoding: 'buffer', maxBuffer: limit + 1, timeout: 30000,
+  });
+  return stdout;
+}
+// A private index and object directory capture tracked, untracked and binary files.
+// Git can compare the snapshot with real history without populating the user's index or object store.
+export async function withGitSnapshot<T>(
+  dir: string,
+  base: string,
+  tempDir: string,
+  work: (tree: string, temp: string, env: NodeJS.ProcessEnv) => Promise<T>,
+) {
+  const temp = await mkdtemp(path.join(tempDir, 'shift-index-'));
+  try {
+    const objects = path.join(temp, 'objects');
+    await mkdir(objects);
+    const reference = (
+      await git(dir, ['rev-parse', '--path-format=absolute', '--git-path', 'objects'])
+    ).trimEnd();
+    const env = {
+      ...process.env,
+      GIT_INDEX_FILE: path.join(temp, 'index'),
+      GIT_OBJECT_DIRECTORY: objects,
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: [reference, process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES]
+        .filter(Boolean)
+        .join(path.delimiter),
+    };
+    await git(dir, ['read-tree', base], env);
+    await git(dir, ['add', '-A', '--', '.', ...gitExclusions], env);
+    const tree = (await git(dir, ['write-tree'], env)).trim();
+    return await work(tree, temp, env);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+}

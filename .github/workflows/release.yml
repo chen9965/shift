@@ -1,0 +1,104 @@
+name: Release Windows x64
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v0.2.0). Defaults to v<package.json version>.'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  package-win:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Install desktop dependencies
+        run: npm --prefix desktop ci
+
+      - name: Typecheck desktop
+        run: npm --prefix desktop run typecheck
+
+      - name: Run automated tests
+        run: npm test
+
+      - name: Resolve release version and tag
+        id: meta
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          $tag = "${{ inputs.tag }}"
+          if (-not $tag) {
+            if ("${{ github.ref_type }}" -eq "tag") {
+              $tag = "${{ github.ref_name }}"
+            } else {
+              $tag = "v$version"
+            }
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Package Windows x64 installer and SHA256SUMS
+        env:
+          SHIFT_RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npm run package:win
+
+      - name: Verify SHA256SUMS manifest
+        shell: pwsh
+        run: |
+          $pub = "desktop/release/${{ steps.meta.outputs.version }}/publish"
+          $manifest = Get-Content -Encoding UTF8 -LiteralPath (Join-Path $pub 'SHA256SUMS')
+          foreach ($line in $manifest) {
+            if (-not $line.Trim()) { continue }
+            $expected = $line.Substring(0, 64)
+            $file = $line.Substring(66)
+            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $pub $file)).Hash
+            if ($actual -ine $expected) { throw "SHA-256 mismatch for $file" }
+            Write-Host "Verified $file ($actual)"
+          }
+
+      - name: Stage cross-platform standalone npm tarball
+        shell: pwsh
+        run: |
+          npm run pack:web
+          $pub = "desktop/release/${{ steps.meta.outputs.version }}/publish"
+          npm pack --pack-destination $pub
+          Get-ChildItem $pub -Filter "*.tgz"
+
+      - name: Publish GitHub Release with Windows x64 installer & cross-platform npm tarball
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Shift ${{ steps.meta.outputs.tag }}
+          body_path: desktop/release/${{ steps.meta.outputs.version }}/publish/release-notes.md
+          draft: false
+          prerelease: ${{ contains(steps.meta.outputs.tag, '-') }}
+          make_latest: ${{ !contains(steps.meta.outputs.tag, '-') }}
+          files: |
+            desktop/release/${{ steps.meta.outputs.version }}/publish/Shift-Setup-${{ steps.meta.outputs.version }}-x64.exe
+            desktop/release/${{ steps.meta.outputs.version }}/publish/shift-run-cli-${{ steps.meta.outputs.version }}.tgz
+            desktop/release/${{ steps.meta.outputs.version }}/publish/Install-Shift.ps1
+            desktop/release/${{ steps.meta.outputs.version }}/publish/Connect-Shift.ps1
+            desktop/release/${{ steps.meta.outputs.version }}/publish/AGENTS.md
+            desktop/release/${{ steps.meta.outputs.version }}/publish/SHA256SUMS

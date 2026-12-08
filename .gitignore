@@ -1,0 +1,24 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+desktop/dist/
+desktop/dist-electron/
+desktop/release/
+desktop/*.tsbuildinfo
+*.log
+
+# Shift local runtime state
+.shift/
+.shift-worktrees/
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+
+# Local benchmark run logs & scratch outputs
+experiments/runs/
+
+# OS & editor files
+.DS_Store
+Thumbs.db

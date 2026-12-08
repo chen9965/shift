@@ -1,0 +1,1305 @@
+/* Shift desktop surfaces and motion. */
+
+:root {
+  --shift-hairline-top: inset 0 1px 0 rgba(255, 255, 255, 0.88);
+  --shift-hairline-subtle: inset 0 1px 0 rgba(255, 255, 255, 0.62);
+  --shift-composer-halo: #f9f9f9;
+  --shift-composer-halo-focus: #f4f4f5;
+  --shift-shadow-card:
+    0 1px 2px rgba(15, 23, 36, 0.045),
+    0 6px 16px -6px rgba(15, 23, 36, 0.075);
+  --shift-shadow-composer:
+    var(--shift-hairline-top),
+    0 0 0 4px var(--shift-composer-halo),
+    0 1px 2px rgba(15, 23, 36, 0.05),
+    0 8px 20px -6px rgba(15, 23, 36, 0.085);
+  --shift-shadow-composer-focus:
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 0 0 4px var(--shift-composer-halo-focus),
+    0 2px 5px rgba(15, 23, 36, 0.065),
+    0 12px 24px -8px rgba(15, 23, 36, 0.11);
+  --shift-shadow-menu:
+    inset 0 1px 0 rgba(255, 255, 255, 0.82),
+    0 2px 6px -1px rgba(15, 23, 36, 0.07),
+    0 14px 30px -8px rgba(15, 23, 36, 0.14);
+  --shift-shadow-dialog:
+    inset 0 1px 0 rgba(255, 255, 255, 0.86),
+    0 4px 12px -2px rgba(15, 23, 36, 0.08),
+    0 20px 42px -12px rgba(15, 23, 36, 0.18);
+  --shift-shadow-btn:
+    inset 0 1px 0 rgba(255, 255, 255, 0.76),
+    0 1px 2px rgba(15, 23, 36, 0.05);
+  --shift-shadow-primary:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 1px 2px rgba(15, 23, 36, 0.18),
+    0 4px 10px -3px rgba(15, 23, 36, 0.16);
+  --shift-popover-bg: rgba(252, 253, 255, 0.86);
+  --shift-popover-border: rgba(191, 203, 218, 0.88);
+  --shift-focus-ring: 0 0 0 1.5px var(--surface), 0 0 0 3.5px var(--key);
+  --shift-ease-press: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.dark {
+  --shift-hairline-top: inset 0 1px 0 rgba(255, 255, 255, 0.065);
+  --shift-hairline-subtle: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --shift-composer-halo: rgb(255 255 255 / 2%);
+  --shift-composer-halo-focus: rgb(255 255 255 / 5%);
+  --shift-shadow-card:
+    var(--shift-hairline-subtle),
+    0 2px 4px rgba(0, 0, 0, 0.32),
+    0 8px 18px -6px rgba(0, 0, 0, 0.44);
+  --shift-shadow-composer:
+    var(--shift-hairline-top),
+    0 0 0 4px var(--shift-composer-halo),
+    0 2px 4px rgba(0, 0, 0, 0.36),
+    0 10px 22px -6px rgba(0, 0, 0, 0.50);
+  --shift-shadow-composer-focus:
+    inset 0 1px 0 rgba(255, 255, 255, 0.085),
+    0 0 0 4px var(--shift-composer-halo-focus),
+    0 3px 6px rgba(0, 0, 0, 0.42),
+    0 14px 26px -8px rgba(0, 0, 0, 0.58);
+  --shift-shadow-menu:
+    inset 0 1px 0 rgba(255, 255, 255, 0.075),
+    0 3px 8px -2px rgba(0, 0, 0, 0.44),
+    0 16px 34px -8px rgba(0, 0, 0, 0.64);
+  --shift-shadow-dialog:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 6px 16px -4px rgba(0, 0, 0, 0.48),
+    0 22px 46px -12px rgba(0, 0, 0, 0.72);
+  --shift-shadow-btn:
+    var(--shift-hairline-subtle),
+    0 1px 2px rgba(0, 0, 0, 0.32);
+  --shift-shadow-primary:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    0 1px 2px rgba(0, 0, 0, 0.38),
+    0 4px 10px -3px rgba(0, 0, 0, 0.34);
+  --shift-popover-bg: #131317;
+  --shift-popover-border: rgb(255 255 255 / 8.5%);
+  --shift-focus-ring: 0 0 0 1.5px var(--bg), 0 0 0 3.5px var(--key);
+}
+
+#app .ctrl-chip .lucide-chevron-down { transition: transform var(--dur-1) var(--ease-out); }
+#app .ctrl-chip[aria-expanded="true"] .lucide-chevron-down { transform: rotate(180deg); }
+
+/* ── Unified 2px Accessible Focus Ring (Keyboard Only) ──────────────────── */
+
+#app :focus-visible,
+body .agy-popover-surface :focus-visible,
+dialog.skill-market.skill-market :focus-visible,
+body .modal-backdrop :focus-visible {
+  outline: none;
+  box-shadow: var(--shift-focus-ring);
+}
+
+#app .composer-textarea:focus-visible,
+body .agy-popover-surface .model-search-input:focus-visible,
+dialog.skill-market.skill-market .market-search input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+/* ── Shared Interactive Feedback (Pointer-Gated Hover & Crisp Press) ────── */
+
+#app .interactive::after,
+body .agy-popover-surface .interactive::after,
+body .modal-backdrop .interactive::after {
+  transition: opacity var(--dur-1) var(--ease-out);
+}
+
+@media (hover: none), (pointer: coarse) {
+  #app .interactive:not(:disabled):hover::after,
+  body .agy-popover-surface .interactive:not(:disabled):hover::after,
+  body .modal-backdrop .interactive:not(:disabled):hover::after {
+    opacity: 0;
+  }
+}
+
+#app .btn {
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  transition:
+    transform var(--dur-1) var(--shift-ease-press),
+    background-color var(--dur-1) var(--ease-out),
+    border-color var(--dur-1) var(--ease-out),
+    color var(--dur-1) var(--ease-out),
+    box-shadow var(--dur-1) var(--ease-out),
+    opacity var(--dur-1) var(--ease-out);
+}
+
+#app .btn-primary,
+body .modal-backdrop .btn-primary {
+  box-shadow: var(--shift-shadow-primary);
+}
+
+#app .btn-secondary,
+body .modal-backdrop .btn-secondary {
+  box-shadow: var(--shift-shadow-btn);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  #app .btn-secondary:not(:disabled):hover,
+  body .modal-backdrop .btn-secondary:not(:disabled):hover {
+    border-color: var(--line-strong);
+  }
+}
+
+#app .btn:not(:disabled):active,
+body .modal-backdrop .btn:not(:disabled):active {
+  transform: scale(0.975);
+}
+
+#app .icon-btn,
+body .modal-backdrop .icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-md);
+  transition:
+    transform var(--dur-1) var(--shift-ease-press),
+    color var(--dur-1) var(--ease-out),
+    background-color var(--dur-1) var(--ease-out);
+}
+
+#app .icon-btn:not(:disabled):active,
+body .modal-backdrop .icon-btn:not(:disabled):active {
+  transform: scale(0.93);
+}
+
+/* ── Desktop Left Sidebar Rail ──────────────────────────────────────────── */
+
+#app .sidebar-rail {
+  background: var(--bg-subtle);
+  border-right: 1px solid var(--line);
+  min-width: 0;
+}
+
+#app .sidebar-top {
+  height: 44px;
+  padding: 0 10px 0 14px;
+}
+
+#app .brand-name {
+  font-size: 14px;
+  font-weight: 550;
+  letter-spacing: -0.015em;
+}
+
+#app .sidebar-switcher {
+  margin: 2px 10px 8px;
+  padding: 3px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-2) 78%, var(--bg-subtle));
+  border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+}
+
+#app .sidebar-switcher .seg-btn {
+  height: 28px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 450;
+  border: 1px solid transparent;
+  transition:
+    transform var(--dur-1) var(--shift-ease-press),
+    color var(--dur-1) var(--ease-out),
+    background-color var(--dur-1) var(--ease-out),
+    box-shadow var(--dur-1) var(--ease-out);
+}
+
+#app .sidebar-switcher .seg-btn--active {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 500;
+  border-color: color-mix(in srgb, var(--line) 85%, transparent);
+  box-shadow: var(--shift-shadow-btn);
+}
+
+#app .sidebar-switcher .seg-btn:not(:disabled):active {
+  transform: scale(0.98);
+}
+
+/* New Task button: calm neutral elevation, avoiding competing pre-highlight with focused composer */
+#app .new-session-btn {
+  height: 34px;
+  padding: 0 11px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shift-shadow-btn);
+  font-size: 13px;
+  font-weight: 500;
+  transition:
+    transform var(--dur-1) var(--shift-ease-press),
+    border-color var(--dur-1) var(--ease-out),
+    background-color var(--dur-1) var(--ease-out),
+    box-shadow var(--dur-1) var(--ease-out);
+}
+
+#app .new-session-btn.new-session-btn--current {
+  border-color: var(--line-strong);
+  background: var(--surface);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  #app .new-session-btn:not(:disabled):hover {
+    border-color: var(--line-strong);
+  }
+}
+
+#app .new-session-btn:not(:disabled):active {
+  transform: scale(0.985);
+}
+
+#app .kbd-hint {
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--faint);
+}
+
+#app .sessions-scroll {
+  padding: 4px 8px 12px;
+  gap: 2px;
+}
+
+#app .session-row {
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  transition:
+    transform var(--dur-1) var(--shift-ease-press),
+    background-color var(--dur-1) var(--ease-out),
+    border-color var(--dur-1) var(--ease-out);
+}
+
+#app .session-row.session-row--active {
+  background: color-mix(in srgb, var(--surface-2) 85%, var(--surface));
+  border-color: color-mix(in srgb, var(--line) 80%, transparent);
+  box-shadow: var(--shift-hairline-subtle);
+}
+
+#app .session-row:not(:disabled):active {
+  transform: scale(0.99);
+}
+
+#app .session-row-title {
+  font-size: 13px;
+  font-weight: 430;
+  letter-spacing: -0.005em;
+}
+
+#app .session-row.session-row--active .session-row-title {
+  font-weight: 520;
+}
+
+#app .meta-time {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Sidebar shortcuts */
+#app .sidebar-footer {
+  padding: 10px;
+  gap: 3px;
+  min-width: 0;
+}
+
+#app .sidebar-footer .footer-action {
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  gap: 8px;
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  font-weight: 480;
+  white-space: nowrap;
+  transition:
+    transform var(--dur-1) var(--shift-ease-press),
+    color var(--dur-1) var(--ease-out),
+    background-color var(--dur-1) var(--ease-out);
+}
+
+#app .sidebar-footer .footer-action span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  #app .sidebar-footer .footer-action:not(:disabled):hover {
+    color: var(--ink);
+  }
+}
+
+#app .sidebar-footer .footer-action:not(:disabled):active {
+  transform: scale(0.97);
+}
+
+/* ── Top Window Header & Overflow Resilience ────────────────────────────── */
+
+#app .topbar {
+  height: 44px;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+#app .topbar.topbar--minimal {
+  border-bottom-color: transparent;
+}
+
+#app .topbar-left {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+#app .topbar-title {
+  flex: 0 1 auto;
+  min-width: 48px;
+  max-width: 100%;
+  font-size: 14px;
+  font-weight: 520;
+  letter-spacing: -0.01em;
+}
+
+#app .topbar-right {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+#app .workspace-chip {
+  height: 28px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shift-shadow-btn);
+}
+
+#app .telemetry-strip {
+  height: 26px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shift-hairline-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── First-Screen Hero, Docked Composer & Tactile Input Card ────────────── */
+
+#app .center-stage-col {
+  min-width: 0;
+}
+
+#app .empty-hero {
+  margin-bottom: 24px;
+}
+
+#app .empty-hero-name { font-size:30px; font-weight:600; letter-spacing:-.03em; }
+
+/* Docked conversation composer bar (preserves exact centered empty flow) */
+#app .center-stage-col:not(.center-stage-col--empty) .composer-dock {
+  padding: 6px 24px 16px;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--bg) 0%, transparent) 0%,
+    var(--bg) 14px
+  );
+}
+
+#app .composer-frame {
+  min-width: 0;
+  --ease-composer:cubic-bezier(.22,1,.36,1);
+}
+
+#app .composer-context-bar {
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+#app .context-trigger {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--radius-md);
+  font-size: 12.5px;
+  font-weight: 480;
+  color: var(--muted);
+  max-width: 240px;
+  transition:
+    transform var(--dur-1) var(--shift-ease-press),
+    color var(--dur-1) var(--ease-out),
+    background-color var(--dur-1) var(--ease-out);
+}
+
+#app .context-trigger span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#app .context-trigger[aria-expanded='true'] {
+  color: var(--ink);
+  background: var(--surface-2);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  #app .context-trigger:not(:disabled):hover {
+    color: var(--ink);
+    background: color-mix(in srgb, var(--surface-2) 72%, transparent);
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  #app .context-trigger:not(:disabled):hover {
+    background: transparent;
+    color: var(--muted);
+  }
+}
+
+#app .context-trigger:not(:disabled):active {
+  transform: scale(0.98);
+}
+
+/* Antigravity CSS 13581 tactile composer surface:
+   backdrop-filter off, 4px same-tone outer halo, crisp hairline, inner top specular, short soft shadow */
+#app .tactile-composer {
+  border-radius: 20px;
+  background: var(--surface);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid var(--line);
+  box-shadow: var(--shift-shadow-composer);
+  padding: 13px 14px 11px 16px;
+  transition:
+    border-color var(--dur-2) var(--ease-composer),
+    box-shadow var(--dur-2) var(--ease-composer);
+}
+
+.dark #app .tactile-composer {
+  border-color: var(--line-strong);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  #app .tactile-composer:hover {
+    border-color: var(--line-strong);
+  }
+}
+
+#app .tactile-composer:focus-within {
+  border-color: var(--line-strong);
+  box-shadow: var(--shift-shadow-composer-focus);
+}
+
+.dark #app .tactile-composer:focus-within {
+  border-color: color-mix(in srgb, var(--line-strong) 74%, var(--muted));
+}
+
+#app .composer-textarea {
+  font-size: 14px;
+  font-weight: 410;
+  line-height: 1.56;
+  caret-color: var(--key);
+}
+
+#app .composer-controls {
+  margin-top: 8px;
+  min-height: 32px;
+  gap: 8px;
+  min-width: 0;
+}
+
+#app .composer-controls-left,
+#app .composer-controls-right {
+  min-width: 0;
+}
+
+#app .ctrl-chip {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 480;
+  max-width: 240px;
+  transition:
+    transform var(--dur-1) var(--shift-ease-press),
+    color var(--dur-1) var(--ease-out),
+    background-color var(--dur-1) var(--ease-out),
+    border-color var(--dur-1) var(--ease-out);
+}
+
+#app .ctrl-chip > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#app .ctrl-chip.ctrl-chip--accent {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
+  background: var(--accent-soft);
+}
+
+#app .ctrl-chip.ctrl-chip--plain {
+  border-color: transparent;
+  background: transparent;
+  padding: 0 8px 0 10px;
+  gap: 4px;
+  color: var(--muted);
+}
+
+#app .ctrl-chip.ctrl-chip--plain[aria-expanded='true'],
+#app .ctrl-chip[aria-expanded='true'] {
+  color: var(--ink);
+  background: var(--surface-2);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  #app .ctrl-chip:not(:disabled):hover {
+    color: var(--ink);
+    border-color: var(--line-strong);
+  }
+
+  #app .ctrl-chip.ctrl-chip--plain:not(:disabled):hover {
+    color: var(--ink);
+    border-color: transparent;
+    background: color-mix(in srgb, var(--surface-2) 76%, transparent);
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  #app .ctrl-chip.ctrl-chip--plain:not(:disabled):hover {
+    background: transparent;
+  }
+}
+
+#app .ctrl-chip:not(:disabled):active {
+  transform: scale(0.975);
+}
+
+/* Tactile Send Circle: quiet at rest when empty, crisp primary CTA when actionable */
+#app .composer-send-circle {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-pill);
+  background: var(--primary);
+  color: var(--on-primary);
+  box-shadow: var(--shift-shadow-primary);
+  transition:
+    transform var(--dur-1) var(--shift-ease-press),
+    background-color var(--dur-1) var(--ease-out),
+    color var(--dur-1) var(--ease-out),
+    box-shadow var(--dur-1) var(--ease-out),
+    opacity var(--dur-1) var(--ease-out);
+}
+
+#app .composer-send-circle:disabled {
+  background: var(--surface-2);
+  color: var(--faint);
+  box-shadow: none;
+  opacity: 0.72;
+}
+
+#app .composer-send-circle:not(:disabled):active {
+  transform: scale(0.93);
+}
+
+#app .docked-approval-strip,
+#app .composer-error-strip,
+#app .external-composer-bar {
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shift-shadow-card);
+  min-width: 0;
+}
+
+/* ── Conversation Cards, Tool Traces & Inspector Polish ─────────────────── */
+
+#app .transcript-column {
+  min-width: 0;
+}
+
+#app .msg-user-bubble {
+  border-radius: 14px 14px 4px 14px;
+  background: color-mix(in srgb, var(--surface-2) 86%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  box-shadow: var(--shift-hairline-subtle);
+}
+
+#app .tool-trace-card,
+#app .approval-card,
+#app .inline-plan-bar,
+#app .md-code-card {
+  box-shadow: var(--shift-hairline-subtle);
+}
+
+#app .tool-detail {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+#app .jump-bottom-pill {
+  background: var(--shift-popover-bg);
+  backdrop-filter: blur(16px) saturate(1.5);
+  -webkit-backdrop-filter: blur(16px) saturate(1.5);
+  border: 1px solid var(--shift-popover-border);
+  box-shadow: var(--shift-shadow-menu);
+  transition:
+    transform var(--dur-1) var(--shift-ease-press),
+    background-color var(--dur-1) var(--ease-out);
+}
+
+#app .jump-bottom-pill:active {
+  transform: translateX(-50%) scale(0.97);
+}
+
+#app .actor-station {
+  box-shadow: var(--shift-shadow-card);
+  transition:
+    border-color var(--dur-1) var(--ease-out),
+    box-shadow var(--dur-1) var(--ease-out);
+}
+
+/* ── Anchored Popovers & Model Picker Menu ─────────────────────────────── */
+
+body .agy-popover-surface.no-drag,
+#app .anchored-menu {
+  max-width: calc(100vw - 24px);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  background: var(--shift-popover-bg);
+  backdrop-filter: blur(20px) saturate(1.6);
+  -webkit-backdrop-filter: blur(20px) saturate(1.6);
+  border: 1px solid var(--shift-popover-border);
+  box-shadow: var(--shift-shadow-menu);
+}
+
+body .agy-popover-surface .model-menu .source-strip {
+  padding: 6px;
+  gap: 4px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+  scrollbar-width: none;
+}
+
+body .agy-popover-surface .model-menu .source-strip::-webkit-scrollbar {
+  display: none;
+}
+
+body .agy-popover-surface .model-menu .source-pill {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 480;
+  transition:
+    transform var(--dur-1) var(--shift-ease-press),
+    color var(--dur-1) var(--ease-out),
+    background-color var(--dur-1) var(--ease-out),
+    border-color var(--dur-1) var(--ease-out),
+    box-shadow var(--dur-1) var(--ease-out);
+}
+
+body .agy-popover-surface .model-menu .source-pill.source-pill--active {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 520;
+  border-color: var(--line);
+  box-shadow: var(--shift-shadow-btn);
+}
+
+.dark body .agy-popover-surface .model-menu .source-pill.source-pill--active {
+  background: var(--surface-2);
+  border-color: var(--line-strong);
+}
+
+body .agy-popover-surface .model-menu .source-pill:not(:disabled):active {
+  transform: scale(0.97);
+}
+
+body .agy-popover-surface .model-menu .model-search-row {
+  height: 36px;
+  padding: 0 10px;
+  background: color-mix(in srgb, var(--bg) 42%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+}
+
+body .agy-popover-surface .model-menu .model-list-scroll {
+  padding: 5px;
+  gap: 2px;
+}
+
+body .agy-popover-surface .model-menu .model-option {
+  min-height: 34px;
+  padding: 6px 9px;
+  border-radius: var(--radius-md);
+  transition:
+    transform var(--dur-1) var(--shift-ease-press),
+    background-color var(--dur-1) var(--ease-out),
+    color var(--dur-1) var(--ease-out);
+}
+
+body .agy-popover-surface .model-menu .model-option.model-option--active {
+  background: color-mix(in srgb, var(--surface-2) 88%, var(--surface));
+  color: var(--ink);
+}
+
+body .agy-popover-surface .model-menu .model-option:active {
+  transform: scale(0.99);
+}
+
+body .agy-popover-surface .model-menu .model-opt-badge {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--surface-2) 70%, transparent);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 480;
+  color: var(--muted);
+}
+
+body .agy-popover-surface .model-menu .model-menu-footer {
+  padding: 5px 8px 5px 11px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+}
+
+body .agy-popover-surface .model-menu .model-settings-btn:active,
+body .agy-popover-surface .model-menu .model-custom-apply:active,
+body .agy-popover-surface .model-menu .model-retry-btn:active {
+  transform: scale(0.96);
+}
+
+#app .anchored-menu .menu-option {
+  border-radius: var(--radius-md);
+  transition:
+    transform var(--dur-1) var(--shift-ease-press),
+    background-color var(--dur-1) var(--ease-out);
+}
+
+#app .anchored-menu .menu-option:active,
+#app .anchored-menu .menu-action:active {
+  transform: scale(0.985);
+}
+
+/* ── Connections Modal, Quota Progress & Toast Surface ──────────────────── */
+
+body .modal-backdrop {
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+body .modal-backdrop .connections-modal.modal-card {
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--shift-popover-border);
+  box-shadow: var(--shift-shadow-dialog);
+}
+
+body .modal-backdrop .conn-card {
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--bg) 72%, var(--surface));
+  box-shadow: var(--shift-hairline-subtle);
+  transition: border-color var(--dur-1) var(--ease-out);
+}
+
+body .modal-backdrop .conn-card.conn-card--selected {
+  border-color: var(--line-strong);
+  background: color-mix(in srgb, var(--surface-2) 45%, var(--surface));
+}
+
+body .modal-backdrop .quota-body progress {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 5px;
+  margin: 5px 0 3px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+body .modal-backdrop .quota-body progress::-webkit-progress-bar {
+  background: var(--surface-2);
+  border-radius: var(--radius-pill);
+}
+
+body .modal-backdrop .quota-body progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: var(--radius-pill);
+  transition: width var(--dur-2) var(--ease-out);
+}
+
+body .modal-backdrop .quota-refresh {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  transition:
+    transform var(--dur-1) var(--shift-ease-press),
+    color var(--dur-1) var(--ease-out),
+    background-color var(--dur-1) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  body .modal-backdrop .quota-refresh:hover {
+    color: var(--ink);
+    background: var(--surface-2);
+  }
+}
+
+body .modal-backdrop .quota-refresh:active {
+  transform: scale(0.96);
+}
+
+body .toast-host .toast-item {
+  border-radius: var(--radius-lg);
+  background: var(--shift-popover-bg);
+  backdrop-filter: blur(18px) saturate(1.5);
+  -webkit-backdrop-filter: blur(18px) saturate(1.5);
+  border: 1px solid var(--shift-popover-border);
+  box-shadow: var(--shift-shadow-menu);
+}
+
+/* ── Skill Market Dialog Refinement (Buttons, Rows & Back Transition) ───── */
+
+dialog.skill-market.skill-market {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--shift-popover-border);
+  border-radius: var(--radius-xl);
+  width: min(660px, calc(100vw - 36px));
+  max-height: min(696px, calc(100vh - 44px));
+  box-shadow: var(--shift-shadow-dialog);
+  transition:
+    opacity var(--dur-2) var(--ease-menu),
+    transform var(--dur-2) var(--ease-menu);
+}
+
+@starting-style {
+  dialog.skill-market.skill-market[open] {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+}
+
+dialog.skill-market.skill-market::backdrop {
+  background: var(--backdrop);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: opacity 150ms var(--ease-out);
+}
+
+@starting-style {
+  dialog.skill-market.skill-market[open]::backdrop {
+    opacity: 0;
+  }
+}
+
+dialog.skill-market.skill-market .market-head {
+  min-height: 54px;
+  padding: 14px 18px 12px;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+dialog.skill-market.skill-market .market-head h2 {
+  font-size: 16px;
+  font-weight: 540;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+}
+
+dialog.skill-market.skill-market .market-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-md);
+  color: var(--muted);
+  font-size: 20px;
+  line-height: 1;
+  flex-shrink: 0;
+  transition:
+    opacity 140ms var(--ease-menu),
+    transform var(--dur-1) var(--shift-ease-press),
+    color var(--dur-1) var(--ease-out),
+    background-color var(--dur-1) var(--ease-out);
+}
+
+@starting-style {
+  dialog.skill-market.skill-market .market-head .market-icon:not(.close) {
+    opacity: 0;
+    transform: translateX(4px);
+  }
+}
+
+dialog.skill-market.skill-market .market-description,
+dialog.skill-market.skill-market .market-meta,
+dialog.skill-market.skill-market .market-actions {
+  transition: opacity 130ms var(--ease-out);
+}
+
+@starting-style {
+  dialog.skill-market.skill-market .market-description,
+  dialog.skill-market.skill-market .market-meta,
+  dialog.skill-market.skill-market .market-actions {
+    opacity: 0;
+  }
+}
+
+
+@media (hover: hover) and (pointer: fine) {
+  dialog.skill-market.skill-market .market-icon:not(:disabled):hover {
+    color: var(--ink);
+    background: var(--surface-2);
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  dialog.skill-market.skill-market .market-icon:hover,
+  dialog.skill-market.skill-market .market-select:hover,
+  dialog.skill-market.skill-market .market-link:hover {
+    background: transparent;
+  }
+}
+
+dialog.skill-market.skill-market .market-icon:not(:disabled):active {
+  transform: scale(0.92);
+}
+
+dialog.skill-market.skill-market .market-tabs {
+  gap: 18px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg-subtle) 45%, var(--surface));
+}
+
+dialog.skill-market.skill-market .market-tabs button {
+  padding: 10px 2px 9px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+  transition:
+    color var(--dur-1) var(--ease-out),
+    border-color var(--dur-1) var(--ease-out);
+}
+
+dialog.skill-market.skill-market .market-tabs button[aria-selected='true'],
+dialog.skill-market.skill-market .market-tabs [aria-current] {
+  color: var(--ink);
+  border-bottom-color: var(--accent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  dialog.skill-market.skill-market .market-tabs button:hover {
+    color: var(--ink);
+  }
+}
+
+dialog.skill-market.skill-market .market-scroll {
+  padding: 12px 18px 20px;
+}
+
+dialog.skill-market.skill-market .market-search {
+  height: 38px;
+  padding: 0 8px 0 12px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line);
+  background: var(--bg);
+  box-shadow: var(--shift-hairline-subtle);
+  transition:
+    border-color var(--dur-1) var(--ease-out),
+    box-shadow var(--dur-1) var(--ease-out);
+}
+
+dialog.skill-market.skill-market .market-search .lucide {
+  color: var(--faint);
+}
+
+dialog.skill-market.skill-market .market-search input {
+  font-size: 13px;
+}
+
+dialog.skill-market.skill-market .market-search:focus-within {
+  outline: none;
+  border-color: var(--key);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--key) 16%, transparent);
+}
+
+dialog.skill-market.skill-market .market-row {
+  padding: 10px 10px;
+  margin: 2px 0;
+  border-radius: var(--radius-md);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+  transition:
+    transform var(--dur-1) var(--shift-ease-press),
+    background-color var(--dur-1) var(--ease-out);
+}
+
+dialog.skill-market.skill-market .market-row:last-of-type {
+  border-bottom-color: transparent;
+}
+
+dialog.skill-market.skill-market .market-row strong,
+dialog.skill-market.skill-market .market-entry strong {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  dialog.skill-market.skill-market .market-select:not(:disabled):hover,
+  dialog.skill-market.skill-market div.market-row:hover {
+    background: color-mix(in srgb, var(--surface-2) 78%, transparent);
+  }
+
+  dialog.skill-market.skill-market .market-link:not(:disabled):hover {
+    color: var(--ink);
+    background: var(--surface-2);
+  }
+}
+
+dialog.skill-market.skill-market .market-select:not(:disabled):active,
+dialog.skill-market.skill-market .market-entry:not(:disabled):active {
+  transform: scale(0.992);
+}
+
+dialog.skill-market.skill-market .market-link {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  font-weight: 500;
+  transition:
+    transform var(--dur-1) var(--shift-ease-press),
+    color var(--dur-1) var(--ease-out),
+    background-color var(--dur-1) var(--ease-out);
+}
+
+
+dialog.skill-market.skill-market .market-link:not(:disabled):active {
+  transform: scale(0.97);
+}
+
+dialog.skill-market.skill-market .market-primary,
+dialog.skill-market.skill-market .market-secondary {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--radius-md);
+  font-size: 13px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition:
+    transform var(--dur-1) var(--shift-ease-press),
+    background-color var(--dur-1) var(--ease-out),
+    border-color var(--dur-1) var(--ease-out),
+    box-shadow var(--dur-1) var(--ease-out);
+}
+
+dialog.skill-market.skill-market .market-primary {
+  background: var(--primary);
+  color: var(--on-primary);
+  box-shadow: var(--shift-shadow-primary);
+}
+
+dialog.skill-market.skill-market .market-secondary {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  box-shadow: var(--shift-shadow-btn);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  dialog.skill-market.skill-market .market-secondary:not(:disabled):hover {
+    border-color: var(--line-strong);
+  }
+}
+
+dialog.skill-market.skill-market .market-primary:not(:disabled):active,
+dialog.skill-market.skill-market .market-secondary:not(:disabled):active {
+  transform: scale(0.975);
+}
+
+dialog.skill-market.skill-market button:focus-visible,
+dialog.skill-market.skill-market .market-disclosure summary:focus-visible {
+  outline: none;
+  box-shadow: var(--shift-focus-ring);
+}
+
+dialog.skill-market.skill-market .market-disclosure summary {
+  padding: 4px 2px;
+  border-radius: var(--radius-xs);
+  font-weight: 500;
+  color: var(--ink);
+}
+
+dialog.skill-market.skill-market .market-disclosure pre,
+dialog.skill-market.skill-market .market-meta code,
+dialog.skill-market.skill-market .market-disclosure code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+dialog.skill-market.skill-market .market-disclosure pre {
+  margin: 8px 0 2px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--code-bg);
+  border: 1px solid var(--line);
+}
+
+/* ── Responsive Workbench Resilience (1240px Standard & 780px Compact) ──── */
+
+@media (max-width: 1180px) {
+  #app .inspector-drawer {
+    width: min(388px, 42vw);
+  }
+}
+
+@media (max-width: 900px) {
+  :root {
+    --sidebar-w: 224px;
+  }
+
+  #app .topbar {
+    padding: 0 8px 0 12px;
+    gap: 8px;
+  }
+
+  #app .topbar-left {
+    gap: 6px;
+  }
+
+  #app .topbar-right {
+    gap: 4px;
+  }
+
+  #app .topbar-right .btn-ghost {
+    padding: 0 7px;
+  }
+
+  #app .telemetry-tokens {
+    display: none;
+  }
+
+  #app .workspace-chip-open {
+    max-width: 112px;
+    padding: 0 7px;
+  }
+
+  #app .workspace-chip-switch {
+    padding: 0 6px;
+  }
+
+  #app .transcript-scroll {
+    padding: 18px 16px 12px;
+  }
+
+  #app .center-stage-col--empty {
+    padding: 0 16px 36px;
+  }
+
+  #app .center-stage-col:not(.center-stage-col--empty) .composer-dock {
+    padding: 6px 16px 12px;
+  }
+
+  #app .sidebar-footer {
+    padding: 6px;
+  }
+
+  #app .sidebar-footer .footer-action {
+    padding: 0 5px;
+    gap: 3px;
+  }
+}
+
+@media (max-width: 640px) {
+  body .modal-backdrop .form-row-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ── High-Contrast & Reduced-Motion Accessibility Preferences ───────────── */
+
+@media (prefers-contrast: more) {
+  :root,
+  .dark {
+    --shift-popover-bg: var(--surface);
+    --shift-popover-border: var(--line-strong);
+  }
+
+  #app .tactile-composer,
+  #app .new-session-btn,
+  body .agy-popover-surface.no-drag,
+  dialog.skill-market.skill-market,
+  body .modal-backdrop .connections-modal.modal-card {
+    border-color: var(--line-strong);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shift-symbol,
+  #app .btn,
+  #app .icon-btn,
+  #app .seg-btn,
+  #app .new-session-btn,
+  #app .session-row,
+  #app .footer-action,
+  #app .context-trigger,
+  #app .tactile-composer,
+  #app .ctrl-chip,
+  #app .composer-send-circle,
+  #app .jump-bottom-pill,
+  body .agy-popover-surface .source-pill,
+  body .agy-popover-surface .model-option,
+  dialog.skill-market.skill-market,
+  dialog.skill-market.skill-market::backdrop,
+  dialog.skill-market.skill-market .market-icon,
+  dialog.skill-market.skill-market .market-row,
+  dialog.skill-market.skill-market .market-link,
+  dialog.skill-market.skill-market .market-primary,
+  dialog.skill-market.skill-market .market-secondary {
+    transition-duration: 1ms !important;
+  }
+
+  #app .btn:not(:disabled):active,
+  #app .icon-btn:not(:disabled):active,
+  #app .sidebar-switcher .seg-btn:not(:disabled):active,
+  #app .new-session-btn:not(:disabled):active,
+  #app .session-row:not(:disabled):active,
+  #app .sidebar-footer .footer-action:not(:disabled):active,
+  #app .context-trigger:not(:disabled):active,
+  #app .ctrl-chip:not(:disabled):active,
+  #app .composer-send-circle:not(:disabled):active,
+  body .agy-popover-surface .model-menu .source-pill:not(:disabled):active,
+  body .agy-popover-surface .model-menu .model-option:active,
+  body .modal-backdrop .btn:not(:disabled):active,
+  body .modal-backdrop .icon-btn:not(:disabled):active,
+  body .modal-backdrop .quota-refresh:active,
+  dialog.skill-market.skill-market .market-icon:not(:disabled):active,
+  dialog.skill-market.skill-market .market-select:not(:disabled):active,
+  dialog.skill-market.skill-market .market-entry:not(:disabled):active,
+  dialog.skill-market.skill-market .market-link:not(:disabled):active,
+  dialog.skill-market.skill-market .market-primary:not(:disabled):active,
+  dialog.skill-market.skill-market .market-secondary:not(:disabled):active {
+    transform: none !important;
+  }
+
+  #app .jump-bottom-pill:active {
+    transform: translateX(-50%) !important;
+  }
+
+  @starting-style {
+    dialog.skill-market.skill-market[open],
+    dialog.skill-market.skill-market .market-head .market-icon:not(.close),
+    dialog.skill-market.skill-market .market-description,
+    dialog.skill-market.skill-market .market-meta,
+    dialog.skill-market.skill-market .market-actions {
+      opacity: 1;
+      transform: none;
+    }
+  }
+}
