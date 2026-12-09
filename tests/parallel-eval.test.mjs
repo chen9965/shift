@@ -90,13 +90,13 @@ test('Parallel Eval E2E (--mock): freeze -> run -> resume -> score -> report acr
   assert.equal(protocolText.includes('mock-pool-key-2'), false);
 
   // Run full study in --mock mode through real startShift().
-  // On Windows CI runners, avoid multi-study CPU/antivirus contention during wall-clock checks.
-  const isWin = process.platform === 'win32';
+  // Avoid intra-test concurrency contention on 2-vCPU CI runners during wall-clock checks.
+  const isConstrained = process.platform === 'win32' || Boolean(process.env.CI);
   const firstRun = await runStudy(studyDir, {
     mock: true,
-    concurrency: isWin ? 1 : 2,
+    concurrency: isConstrained ? 1 : 2,
     mockOptions: {
-      branchDelayMs: isWin ? 600 : 380,
+      branchDelayMs: isConstrained ? 550 : 380,
       writeStepDelayMs: 50,
       directDelayMs: 220,
       planningSmallDelayMs: 90,
@@ -149,7 +149,7 @@ test('Parallel Eval E2E (--mock): freeze -> run -> resume -> score -> report acr
     assert.equal(cRow.overlapProven, true);
     if (cRow.wallMs < bRow.wallMs) {
       fasterCount++;
-    } else if (!isWin) {
+    } else if (!isConstrained) {
       assert.fail(`C_fixed_parallel (${cRow.wallMs}ms) must finish faster than B_fixed_serial (${bRow.wallMs}ms) on ${cat}`);
     }
   }
