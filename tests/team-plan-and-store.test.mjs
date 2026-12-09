@@ -313,7 +313,11 @@ test('proposal extracts JSON tolerantly from fenced or raw responses with surrou
 test('Store schema migration (backup + v11), interrupted recovery, and previousRequest idempotency/conflict', async (t) => {
   await t.test('Store migrates from v10 to v11 with backup, model_context_v2 index, and workspace_applied table', async (st) => {
     const dir = await makeTempDir('shift-store-mig-');
-    st.after(() => rm(dir, { recursive: true, force: true }));
+    let store = null;
+    st.after(async () => {
+      store?.close();
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    });
 
     // Create a minimal realistic v10 database first.
     const raw = new DatabaseSync(path.join(dir, 'shift.sqlite'));
@@ -325,8 +329,7 @@ test('Store schema migration (backup + v11), interrupted recovery, and previousR
     `);
     raw.close();
 
-    const store = new Store(dir);
-    st.after(() => store.close());
+    store = new Store(dir);
 
     const version = Number(store.db.prepare('PRAGMA user_version').get().user_version);
     assert.equal(version, 12, 'Store must upgrade v10 database to schema v12');
@@ -362,7 +365,7 @@ test('Store schema migration (backup + v11), interrupted recovery, and previousR
 
   await t.test('Store rejects future schema version', async (st) => {
     const dir = await makeTempDir('shift-store-future-');
-    st.after(() => rm(dir, { recursive: true, force: true }));
+    st.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
     const raw = new DatabaseSync(path.join(dir, 'shift.sqlite'));
     raw.exec('PRAGMA user_version=999;');
@@ -373,10 +376,13 @@ test('Store schema migration (backup + v11), interrupted recovery, and previousR
 
   await t.test('Store.recover interrupts running & awaiting_approval sessions, resolves pending approvals, ignores external', async (st) => {
     const dir = await makeTempDir('shift-store-recover-');
-    st.after(() => rm(dir, { recursive: true, force: true }));
+    let store = null;
+    st.after(async () => {
+      store?.close();
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    });
 
-    const store = new Store(dir);
-    st.after(() => store.close());
+    store = new Store(dir);
 
     const mkSession = (id, connectionId, status) =>
       store.create({
