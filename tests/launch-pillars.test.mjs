@@ -23,7 +23,7 @@ import { apiTurn } from '../dist/server/api-model.js';
 import { createShiftClient } from './helpers/shift-client.mjs';
 
 function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 }
 
 test('approval-policy: classifies read, safe-dev, write, and dangerous commands accurately', () => {

@@ -13,7 +13,7 @@ import { startShift } from '../dist/server/index.js';
 import { createShiftClient, extractBootstrapToken } from './helpers/shift-client.mjs';
 
 function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 }
 
 test('native-ui: resolves OS-specific default data dirs and respects SHIFT_DATA_DIR / XDG_DATA_HOME', () => {
@@ -49,7 +49,7 @@ test('native-ui: resolves OS-specific default data dirs and respects SHIFT_DATA_
     fs.writeFileSync(path.join(stagedWeb, 'index.html'), '<!doctype html><title>Shift</title>', 'utf8');
     assert.equal(resolveWebRoot({ moduleDir: fakeDist, cwd: pkgDir, env: {} }), stagedWeb);
   } finally {
-    fs.rmSync(pkgDir, { recursive: true, force: true });
+    fs.rmSync(pkgDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -64,14 +64,14 @@ test('web mode: startShift pre-grants initialWorkspaces, exposes defaultWorkspac
   try {
     const state = await client.get('/api/state');
     assert.equal(state.status, 200);
-    assert.equal(state.data.defaultWorkspace, fs.realpathSync(grantedDir));
+    assert.equal(state.data.defaultWorkspace, fs.realpathSync.native(grantedDir));
 
     const okSession = await client.post('/api/sessions', {
       connectionId: 'codex',
       workspacePath: grantedDir,
     });
     assert.equal(okSession.status, 200);
-    assert.equal(okSession.data.workspacePath, fs.realpathSync(grantedDir));
+    assert.equal(okSession.data.workspacePath, fs.realpathSync.native(grantedDir));
 
     const blocked = await client.post('/api/sessions', {
       connectionId: 'codex',
@@ -168,7 +168,7 @@ test('cli: cross-platform local web mode auto-detects webRoot, bootstraps sessio
     });
     assert.equal(stateRes.status, 200);
     const stateBody = await stateRes.json();
-    assert.equal(stateBody.data.defaultWorkspace, fs.realpathSync(wsDir));
+    assert.equal(stateBody.data.defaultWorkspace, fs.realpathSync.native(wsDir));
   } finally {
     const exited = new Promise((resolve) => child.once('exit', resolve));
     child.kill('SIGTERM');

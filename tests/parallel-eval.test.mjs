@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -47,12 +47,12 @@ test('Parallel Eval Baseline: all 12 frozen tasks fail on starterFiles and 100% 
 });
 
 test('Parallel Eval E2E (--mock): freeze -> run -> resume -> score -> report across 4 categories & 5 arms', async (t) => {
-  const workDir = await mkdtemp(path.join(os.tmpdir(), 'shift-peval-e2e-'));
+  const workDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'shift-peval-e2e-')));
   const studyDir = path.join(workDir, 'study');
   const videoJsonPath = path.join(workDir, 'eval-data.json');
 
   t.after(async () => {
-    await rm(workDir, { recursive: true, force: true });
+    await rm(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   // Select 1 representative task from each of the 4 categories.
@@ -202,9 +202,9 @@ test('Parallel Eval E2E (--mock): freeze -> run -> resume -> score -> report acr
 });
 
 test('Pool config priority, secret redaction, automatic delegate_tasks + 429 routing-group failover, and crash-safety lock', async (t) => {
-  const workDir = await mkdtemp(path.join(os.tmpdir(), 'shift-peval-pool-'));
+  const workDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'shift-peval-pool-')));
   t.after(async () => {
-    await rm(workDir, { recursive: true, force: true });
+    await rm(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   // 1. JSON pool config priority & strict secret sanitization.

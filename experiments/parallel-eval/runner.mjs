@@ -1177,7 +1177,7 @@ async function runSingleAssignment({
   }
 
   const isMock = protocol.mode === 'mock-dry-run';
-  const tempRoot = await mkdtemp(path.join(os.tmpdir(), `shift-eval-${assignment.taskId}-`));
+  const tempRoot = await realpath(await mkdtemp(path.join(os.tmpdir(), `shift-eval-${assignment.taskId}-`)));
   const dataDir = path.join(tempRoot, 'data');
   const repoDir = path.join(tempRoot, 'repo');
   await mkdir(dataDir, { recursive: true });
@@ -1945,7 +1945,7 @@ export async function runBaseline({ taskIds = null, quiet = false } = {}) {
 
   const results = [];
   for (const task of selected) {
-    const tmp = await mkdtemp(path.join(os.tmpdir(), `shift-baseline-${task.id}-`));
+    const tmp = await realpath(await mkdtemp(path.join(os.tmpdir(), `shift-baseline-${task.id}-`)));
     const starterDir = path.join(tmp, 'starter');
     const refDir = path.join(tmp, 'reference');
     try {

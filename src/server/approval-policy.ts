@@ -250,7 +250,12 @@ function normalizeProgram(program: string): string {
 
 function normalizeWorkspaceKey(workspacePath?: string | null): string | null {
   if (!workspacePath || !workspacePath.trim()) return null;
-  const resolved = path.resolve(workspacePath.trim());
+  let resolved = path.resolve(workspacePath.trim());
+  try {
+    resolved = fs.realpathSync.native(resolved);
+  } catch {
+    // Path may not exist yet (e.g. unit test fixtures); fall back to path.resolve.
+  }
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
