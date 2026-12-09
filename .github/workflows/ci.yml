@@ -10,7 +10,11 @@ env:
 
 jobs:
   build-and-test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -40,4 +44,25 @@ jobs:
         run: npm --prefix desktop run build
 
       - name: Run automated tests
-        run: npm test
+        shell: bash
+        run: |
+          set +e
+          node --test --test-reporter=tap tests/*.test.mjs > test-output.tap 2>&1
+          code=$?
+          cat test-output.tap
+          if [ "$code" -ne 0 ]; then
+            node -e "
+              const fs = require('node:fs');
+              const lines = fs.readFileSync('test-output.tap', 'utf8').split(/\r?\n/);
+              let count = 0;
+              for (let i = 0; i < lines.length && count < 8; i++) {
+                if (/^\s*not ok\b/.test(lines[i])) {
+                  const block = lines.slice(i, Math.min(lines.length, i + 12)).join(' | ').replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+                  console.log('::error title=Failed Test::' + block.slice(0, 900));
+                  count++;
+                }
+              }
+            "
+          fi
+          rm -f test-output.tap
+          exit $code
