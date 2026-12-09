@@ -39,6 +39,9 @@ jobs:
       - name: Typecheck desktop
         run: npm --prefix desktop run typecheck
 
+      - name: Build web renderer
+        run: npm run build:web
+
       - name: Run automated tests
         run: npm test
 

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { deflateSync } from 'node:zlib';
 
 const execFileAsync = promisify(execFile);
 
@@ -1176,17 +1177,175 @@ os.makedirs(os.path.dirname(out_png), exist_ok=True)
 img.save(out_png, 'PNG', optimize=True)
 `;
 
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const typeBuf = Buffer.from(type, 'ascii');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(data.length, 0);
+  const crcInput = Buffer.concat([typeBuf, data]);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(crcInput), 0);
+  return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+}
+
+function hexToRgb(hex) {
+  const clean = String(hex || '#38BDF8').replace('#', '');
+  const n = Number.parseInt(clean, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+async function renderOverviewPngPureNode(summary, outPngPath) {
+  const W = 1600;
+  const H = 960;
+  const stride = W * 3 + 1;
+  const raw = Buffer.alloc(stride * H);
+  const bg = hexToRgb('#0A0F15');
+
+  for (let y = 0; y < H; y++) {
+    const row = y * stride;
+    raw[row] = 0; // PNG filter type 0 (None)
+    for (let x = 0; x < W; x++) {
+      const idx = row + 1 + x * 3;
+      raw[idx] = bg[0];
+      raw[idx + 1] = bg[1];
+      raw[idx + 2] = bg[2];
+    }
+  }
+
+  const fillRect = (x0, y0, w, h, hex) => {
+    const [r, g, b] = hexToRgb(hex);
+    const sx = Math.max(0, Math.round(x0));
+    const sy = Math.max(0, Math.round(y0));
+    const ex = Math.min(W, Math.round(x0 + w));
+    const ey = Math.min(H, Math.round(y0 + h));
+    for (let y = sy; y < ey; y++) {
+      const row = y * stride + 1;
+      for (let x = sx; x < ex; x++) {
+        const idx = row + x * 3;
+        raw[idx] = r;
+        raw[idx + 1] = g;
+        raw[idx + 2] = b;
+      }
+    }
+  };
+
+  const drawCard = (x, y, w, h, fill = '#101822', border = '#1E2B3A') => {
+    fillRect(x, y, w, h, border);
+    fillRect(x + 1, y + 1, w - 2, h - 2, fill);
+  };
+
+  // Header accent and 4 dashboard cards (Sanctuary Dark)
+  fillRect(0, 0, W, 4, '#38BDF8');
+  fillRect(48, 28, 320, 26, '#101822');
+  fillRect(48, 28, 6, 26, summary.isMock ? '#F59E0B' : '#34D399');
+
+  drawCard(48, 108, 736, 372);
+  drawCard(816, 108, 736, 372);
+  drawCard(48, 504, 736, 392);
+  drawCard(816, 504, 736, 392);
+
+  const activeArms = Array.isArray(summary.activeArms) ? summary.activeArms : [];
+  const arms = summary.arms || {};
+  const maxWall = Math.max(
+    1,
+    ...activeArms.map((id) => Number(arms[id]?.medianWallMs || 0)),
+  );
+
+  // Panel 1: Pass rate horizontal bars; Panel 2: Wall-clock latency horizontal bars
+  for (let i = 0; i < activeArms.length; i++) {
+    const id = activeArms[i];
+    const arm = arms[id] || {};
+    const color = ARM_META[id]?.color || '#38BDF8';
+    const y = 172 + i * 56;
+    fillRect(72, y, 688, 28, '#0D141D');
+    const passW = Math.max(4, Math.round(688 * Math.min(1, Math.max(0, Number(arm.acceptRate ?? 0)))));
+    fillRect(72, y, passW, 28, color);
+
+    fillRect(840, y, 688, 28, '#0D141D');
+    const wallW = Math.max(4, Math.round(688 * Math.min(1, Math.max(0, Number(arm.medianWallMs ?? 0) / maxWall))));
+    fillRect(840, y, wallW, 28, color);
+  }
+
+  // Panel 3: Category grid rows; Panel 4: Paired comparison accent strips
+  const catIds = Object.keys(summary.byCategory || {});
+  for (let r = 0; r < catIds.length; r++) {
+    const cy = 568 + r * 74;
+    drawCard(72, cy, 688, 58, '#0D141D', '#1E2B3A');
+    const cat = summary.byCategory[catIds[r]];
+    for (let c = 0; c < activeArms.length; c++) {
+      const id = activeArms[c];
+      const cell = cat?.arms?.[id];
+      const bx = 92 + c * 130;
+      const fill = cell?.runs ? (ARM_META[id]?.color || '#38BDF8') : '#1E2B3A';
+      const ratio = cell?.runs ? Math.min(1, Math.max(0.15, Number(cell.accepted ?? 0) / cell.runs)) : 0.15;
+      fillRect(bx, cy + 16, Math.round(112 * ratio), 26, fill);
+    }
+  }
+
+  const pairAccents = ['#38BDF8', '#2DD4BF', '#F59E0B', '#34D399'];
+  for (let i = 0; i < pairAccents.length; i++) {
+    const sy = 568 + i * 68;
+    drawCard(840, sy, 688, 54, '#0D141D', '#1E2B3A');
+    fillRect(840, sy, 6, 54, pairAccents[i]);
+  }
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(W, 0);
+  ihdr.writeUInt32BE(H, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const compressed = deflateSync(raw, { level: 6 });
+  const png = Buffer.concat([
+    signature,
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', compressed),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+  await writeFile(outPngPath, png);
+}
+
 export async function renderOverviewPng(summary, outPngPath) {
   await mkdir(path.dirname(outPngPath), { recursive: true });
+  if (process.env.SHIFT_EVAL_PURE_NODE_PNG === '1') {
+    await renderOverviewPngPureNode(summary, outPngPath);
+    return;
+  }
   const tmpFile = path.join(
     os.tmpdir(),
     `shift-eval-summary-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.json`,
   );
   await writeFile(tmpFile, JSON.stringify(summary), 'utf8');
   try {
-    await execFileAsync('python3', ['-c', PILLOW_RENDER_SCRIPT, tmpFile, outPngPath], {
+    const pyBin = process.platform === 'win32' ? 'python' : 'python3';
+    await execFileAsync(pyBin, ['-c', PILLOW_RENDER_SCRIPT, tmpFile, outPngPath], {
       maxBuffer: 4 * 1024 * 1024,
     });
+  } catch {
+    await renderOverviewPngPureNode(summary, outPngPath);
   } finally {
     await rm(tmpFile, { force: true });
   }

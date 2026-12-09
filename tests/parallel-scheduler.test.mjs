@@ -29,6 +29,7 @@ async function initGitRepo(dir) {
   await git(dir, ['init']);
   await git(dir, ['config', 'user.name', 'Shift Test']);
   await git(dir, ['config', 'user.email', 'shift-test@example.com']);
+  await git(dir, ['config', 'core.autocrlf', 'false']);
   await writeFile(path.join(dir, 'README.md'), '# Shift Repo\n', 'utf8');
   await git(dir, ['add', 'README.md']);
   await git(dir, ['commit', '-m', 'Initial commit']);

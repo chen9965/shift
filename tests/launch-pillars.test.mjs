@@ -132,44 +132,58 @@ test('subscription hardening: runnerEnv strips nested-session & API key vars and
   }
 
   // Test executable() discovery in ~/.local/bin (Unix) and hoisted Windows .exe + .cmd shim
-  const fakeHome = makeTempDir('shift-home-');
-  try {
-    const localBin = path.join(fakeHome, '.local', 'bin');
-    fs.mkdirSync(localBin, { recursive: true });
-    const unixClaude = path.join(localBin, 'claude');
-    fs.writeFileSync(unixClaude, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const unixHome = '/home/dev';
+  const unixClaude = '/home/dev/.local/bin/claude';
+  assert.equal(
+    executable('claude', {
+      platform: 'linux',
+      env: { PATH: '' },
+      homeDir: unixHome,
+      exists: (p) => p === unixClaude,
+    }),
+    unixClaude,
+  );
 
-    assert.equal(
-      executable('claude', { platform: 'linux', env: { PATH: '' }, homeDir: fakeHome }),
-      unixClaude,
-    );
+  if (process.platform !== 'win32') {
+    const fakeHome = makeTempDir('shift-home-');
+    try {
+      const localBin = path.join(fakeHome, '.local', 'bin');
+      fs.mkdirSync(localBin, { recursive: true });
+      const realUnixClaude = path.join(localBin, 'claude');
+      fs.writeFileSync(realUnixClaude, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
 
-    const winHoistedCodex = 'C:\\Users\\dev\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\codex\\codex.exe';
-    assert.equal(
-      executable('codex', {
-        platform: 'win32',
-        arch: 'x64',
-        env: { PATH: '', USERPROFILE: 'C:\\Users\\dev', APPDATA: 'C:\\Users\\dev\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local' },
-        homeDir: 'C:\\Users\\dev',
-        exists: (p) => p === winHoistedCodex,
-      }),
-      winHoistedCodex,
-    );
-
-    const winCmdShim = 'C:\\Users\\dev\\.local\\bin\\codex.cmd';
-    assert.equal(
-      executable('codex', {
-        platform: 'win32',
-        arch: 'x64',
-        env: { PATH: '', USERPROFILE: 'C:\\Users\\dev', APPDATA: 'C:\\Users\\dev\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local' },
-        homeDir: 'C:\\Users\\dev',
-        exists: (p) => p === winCmdShim,
-      }),
-      winCmdShim,
-    );
-  } finally {
-    fs.rmSync(fakeHome, { recursive: true, force: true });
+      assert.equal(
+        executable('claude', { platform: 'linux', env: { PATH: '' }, homeDir: fakeHome }),
+        realUnixClaude,
+      );
+    } finally {
+      fs.rmSync(fakeHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   }
+
+  const winHoistedCodex = 'C:\\Users\\dev\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\codex\\codex.exe';
+  assert.equal(
+    executable('codex', {
+      platform: 'win32',
+      arch: 'x64',
+      env: { PATH: '', USERPROFILE: 'C:\\Users\\dev', APPDATA: 'C:\\Users\\dev\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local' },
+      homeDir: 'C:\\Users\\dev',
+      exists: (p) => p === winHoistedCodex,
+    }),
+    winHoistedCodex,
+  );
+
+  const winCmdShim = 'C:\\Users\\dev\\.local\\bin\\codex.cmd';
+  assert.equal(
+    executable('codex', {
+      platform: 'win32',
+      arch: 'x64',
+      env: { PATH: '', USERPROFILE: 'C:\\Users\\dev', APPDATA: 'C:\\Users\\dev\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local' },
+      homeDir: 'C:\\Users\\dev',
+      exists: (p) => p === winCmdShim,
+    }),
+    winCmdShim,
+  );
 });
 
 test('api hardening: apiRoot normalization, sameOriginFetch redirect guard, and redacted httpFailure bodies', async () => {
@@ -478,8 +492,8 @@ test('end-to-end: approvalPolicy upgrade via rememberPolicy auto-approves writes
   } finally {
     await client.close();
     mockApi.close();
-    fs.rmSync(dataDir, { recursive: true, force: true });
-    fs.rmSync(workspaceDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    fs.rmSync(workspaceDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -650,12 +664,12 @@ test('end-to-end: rememberRule persists prefix auto-allow, deny rules block imme
           res.write(`data: ${JSON.stringify({ model: 'mock-coder', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'r1', type: 'function', function: { name: 'run_command', arguments: JSON.stringify({ program: 'git', args: ['push', 'origin', 'main'] }) } }] }, finish_reason: null }] })}\n\n`);
           res.write(`data: ${JSON.stringify({ model: 'mock-coder', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
         } else if (step === 2) {
-          // Step 2: non-dangerous write command (`node --version` is safe-dev, use `touch` which is write with suggestedRule `run_command(touch *)`)
-          res.write(`data: ${JSON.stringify({ model: 'mock-coder', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'r2', type: 'function', function: { name: 'run_command', arguments: JSON.stringify({ program: 'touch', args: ['one.txt'] }) } }] }, finish_reason: null }] })}\n\n`);
+          // Step 2: non-dangerous cross-platform write command (`git init` is write with suggestedRule `run_command(git init *)`)
+          res.write(`data: ${JSON.stringify({ model: 'mock-coder', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'r2', type: 'function', function: { name: 'run_command', arguments: JSON.stringify({ program: 'git', args: ['init', 'one'] }) } }] }, finish_reason: null }] })}\n\n`);
           res.write(`data: ${JSON.stringify({ model: 'mock-coder', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
         } else if (step === 3) {
-          // Step 3: repeat `touch two.txt` -> MUST auto-approve via persisted `rememberRule` even in 'ask' mode!
-          res.write(`data: ${JSON.stringify({ model: 'mock-coder', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'r3', type: 'function', function: { name: 'run_command', arguments: JSON.stringify({ program: 'touch', args: ['two.txt'] }) } }] }, finish_reason: null }] })}\n\n`);
+          // Step 3: repeat `git init two` -> MUST auto-approve via persisted `rememberRule` even in 'ask' mode!
+          res.write(`data: ${JSON.stringify({ model: 'mock-coder', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'r3', type: 'function', function: { name: 'run_command', arguments: JSON.stringify({ program: 'git', args: ['init', 'two'] }) } }] }, finish_reason: null }] })}\n\n`);
           res.write(`data: ${JSON.stringify({ model: 'mock-coder', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
         } else if (step === 4) {
           // Step 4: sensitive write to `.env` -> MUST prompt with risk='dangerous' even after switching to 'auto'! We will deny with reason.
@@ -723,18 +737,18 @@ test('end-to-end: rememberRule persists prefix auto-allow, deny rules block imme
       throw new Error('Timed out waiting for event');
     };
 
-    // Step 1 (`git push`) was auto-denied immediately, so the FIRST approval.request must be Step 2 (`touch one.txt`)!
-    const touchReq = await waitForEvent((e) => e.kind === 'approval.request' && e.data?.name === 'run_command');
-    assert.equal(touchReq.found.data.suggestedRule, 'run_command(touch *)');
+    // Step 1 (`git push`) was auto-denied immediately, so the FIRST approval.request must be Step 2 (`git init one`)!
+    const initReq = await waitForEvent((e) => e.kind === 'approval.request' && e.data?.name === 'run_command');
+    assert.equal(initReq.found.data.suggestedRule, 'run_command(git init *)');
     assert.ok(
-      touchReq.snap.events.some((e) => e.kind === 'approval.auto' && e.data?.denied === true),
+      initReq.snap.events.some((e) => e.kind === 'approval.auto' && e.data?.denied === true),
       'Explicit deny rule must record an auditable denied approval.auto event without prompting',
     );
 
-    // Approve Step 2 with rememberRule -> persists `run_command(touch *)` and auto-allows Step 3 (`touch two.txt`)
+    // Approve Step 2 with rememberRule -> persists `run_command(git init *)` and auto-allows Step 3 (`git init two`)
     const appr2 = await client.post(
-      `/api/sessions/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(touchReq.found.data.id)}`,
-      { allow: true, rememberRule: touchReq.found.data.suggestedRule, rememberScope: 'workspace' },
+      `/api/sessions/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(initReq.found.data.id)}`,
+      { allow: true, rememberRule: initReq.found.data.suggestedRule, rememberScope: 'workspace' },
     );
     assert.equal(appr2.ok, true);
     assert.ok(appr2.data.ruleId);
@@ -742,8 +756,8 @@ test('end-to-end: rememberRule persists prefix auto-allow, deny rules block imme
     // Even if we switch session policy to 'auto', Step 4 (`.env`) MUST still prompt as dangerous!
     const envReq = await waitForEvent((e) => e.kind === 'approval.request' && e.data?.name === 'write_file');
     assert.equal(envReq.found.data.risk, 'dangerous');
-    assert.equal(fs.existsSync(path.join(workspaceDir, 'one.txt')), true);
-    assert.equal(fs.existsSync(path.join(workspaceDir, 'two.txt')), true);
+    assert.equal(fs.existsSync(path.join(workspaceDir, 'one', '.git')), true);
+    assert.equal(fs.existsSync(path.join(workspaceDir, 'two', '.git')), true);
 
     // Deny `.env` with explicit user feedback reason
     const denyEnv = await client.post(
@@ -769,7 +783,7 @@ test('end-to-end: rememberRule persists prefix auto-allow, deny rules block imme
   } finally {
     await client.close();
     mockApi.close();
-    fs.rmSync(dataDir, { recursive: true, force: true });
-    fs.rmSync(workspaceDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    fs.rmSync(workspaceDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

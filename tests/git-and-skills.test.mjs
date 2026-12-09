@@ -27,6 +27,7 @@ async function initGitRepo(dir, withInitialCommit = true) {
   await git(dir, ['init']);
   await git(dir, ['config', 'user.name', 'Shift Test']);
   await git(dir, ['config', 'user.email', 'shift-test@example.com']);
+  await git(dir, ['config', 'core.autocrlf', 'false']);
   if (withInitialCommit) {
     await writeFile(path.join(dir, 'keep.txt'), 'keep line 1\nkeep line 2\n', 'utf8');
     const renameBody = Array.from({ length: 12 }, (_, i) => `renameable line ${i + 1}`).join('\n') + '\n';

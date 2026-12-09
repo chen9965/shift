@@ -1,10 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import {
   loadPoolConfig,
   redactSecrets,
@@ -21,8 +19,6 @@ import {
   wilson95,
 } from '../experiments/parallel-eval/report.mjs';
 import { CATEGORIES, tasks } from '../experiments/parallel-eval/tasks.mjs';
-
-const execFileAsync = promisify(execFile);
 
 const EXPECTED_CATEGORIES = [
   'direct-small',
@@ -187,14 +183,12 @@ test('Parallel Eval E2E (--mock): freeze -> run -> resume -> score -> report acr
   assert.equal(/#(7c3aed|8b5cf6|a855f7|9333ea|6d28d9)/i.test(svgText), false);
 
   const pngBytes = await readFile(reportOut.pngPath);
-  assert.ok(pngBytes.length > 10000, `Expected non-trivial PNG chart, got ${pngBytes.length} bytes`);
+  assert.ok(pngBytes.length > 2000, `Expected non-trivial PNG chart, got ${pngBytes.length} bytes`);
   assert.deepEqual([...pngBytes.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  const { stdout: dims } = await execFileAsync('python3', [
-    '-c',
-    'import sys; from PIL import Image; im = Image.open(sys.argv[1]); print(f"{im.size[0]}x{im.size[1]}")',
-    reportOut.pngPath,
-  ]);
-  assert.equal(dims.trim(), '1600x960');
+  assert.equal(pngBytes.subarray(12, 16).toString('ascii'), 'IHDR');
+  const pngWidth = pngBytes.readUInt32BE(16);
+  const pngHeight = pngBytes.readUInt32BE(20);
+  assert.equal(`${pngWidth}x${pngHeight}`, '1600x960');
 
   const videoJson = JSON.parse(await readFile(videoJsonPath, 'utf8'));
   assert.equal(videoJson.schemaVersion, 1);

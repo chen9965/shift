@@ -3163,8 +3163,18 @@ try {
   await fs.writeFile(path.join(wsDir, 'src', 'ok.mjs'), 'export const x = 1;\\n');
   await fs.writeFile(path.join(wsDir, '.git', 'config'), '[core]\\n');
   await fs.writeFile(path.join(outsideDir, 'secret.txt'), 'secret');
-  await fs.symlink(outsideDir, path.join(wsDir, 'escape-dir'));
-  await fs.symlink(path.join(wsDir, '.git', 'config'), path.join(wsDir, 'notes.txt'));
+  await fs.symlink(outsideDir, path.join(wsDir, 'escape-dir'), process.platform === 'win32' ? 'junction' : 'dir');
+  let internalSymlinkTarget = 'notes.txt';
+  try {
+    await fs.symlink(path.join(wsDir, '.git', 'config'), path.join(wsDir, 'notes.txt'), 'file');
+  } catch (err) {
+    if (process.platform === 'win32' && (err?.code === 'EPERM' || err?.code === 'EACCES')) {
+      await fs.symlink(path.join(wsDir, '.git'), path.join(wsDir, 'notes-dir'), 'junction');
+      internalSymlinkTarget = 'notes-dir/config';
+    } else {
+      throw err;
+    }
+  }
 
   await check('guard-traversal-returns-denied', async () => {
     if (!guardMod.ok) throw new Error(guardMod.error);
@@ -3189,7 +3199,7 @@ try {
   await check('guard-internal-symlink-to-denied', async () => {
     if (!guardMod.ok) throw new Error(guardMod.error);
     const { guardWorkspacePath } = guardMod.mod;
-    const res = await guardWorkspacePath(wsDir, 'notes.txt');
+    const res = await guardWorkspacePath(wsDir, internalSymlinkTarget);
     assert.equal(res.allowed, false);
   });
 

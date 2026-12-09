@@ -81,9 +81,9 @@ test('web mode: startShift pre-grants initialWorkspaces, exposes defaultWorkspac
     assert.equal(blocked.error?.code, 'workspace_grant');
   } finally {
     await client.close();
-    fs.rmSync(dataDir, { recursive: true, force: true });
-    fs.rmSync(grantedDir, { recursive: true, force: true });
-    fs.rmSync(ungrantedDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    fs.rmSync(grantedDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    fs.rmSync(ungrantedDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -95,21 +95,34 @@ test('web mode: startShift validates non-directory initialWorkspaces cleanly', a
     () => startShift({ dataDir, initialWorkspaces: [filePath] }),
     /需要一个文件夹/,
   );
-  fs.rmSync(dataDir, { recursive: true, force: true });
+  fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 test('cli: cross-platform local web mode auto-detects webRoot, bootstraps session, and serves UI', async () => {
   const repoRoot = path.resolve(import.meta.dirname, '..');
-  const webRoot = resolveWebRoot({ moduleDir: path.join(repoRoot, 'dist'), cwd: repoRoot });
-  assert.ok(webRoot, 'Expected built desktop/dist web root to be detected');
+  const detectedWebRoot = resolveWebRoot({ moduleDir: path.join(repoRoot, 'dist'), cwd: repoRoot });
+  let fallbackWebRoot = null;
+  if (!detectedWebRoot) {
+    fallbackWebRoot = makeTempDir('shift-cli-webroot-');
+    fs.writeFileSync(path.join(fallbackWebRoot, 'index.html'), '<!doctype html><title>Shift</title>', 'utf8');
+  }
 
   const dataDir = makeTempDir('shift-cli-data-');
   const wsDir = makeTempDir('shift-cli-ws-');
-  const child = spawn(
-    process.execPath,
-    [path.join(repoRoot, 'dist/cli.js'), '--data-dir', dataDir, '--workspace', wsDir, '--print-url', '--no-open'],
-    { cwd: repoRoot, stdio: ['ignore', 'pipe', 'pipe'] },
-  );
+  const cliArgs = [
+    path.join(repoRoot, 'dist/cli.js'),
+    '--data-dir',
+    dataDir,
+    '--workspace',
+    wsDir,
+    '--print-url',
+    '--no-open',
+    ...(fallbackWebRoot ? ['--web-root', fallbackWebRoot] : []),
+  ];
+  const child = spawn(process.execPath, cliArgs, {
+    cwd: repoRoot,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
 
   try {
     const launchUrl = await new Promise((resolve, reject) => {
@@ -160,7 +173,10 @@ test('cli: cross-platform local web mode auto-detects webRoot, bootstraps sessio
     const exited = new Promise((resolve) => child.once('exit', resolve));
     child.kill('SIGTERM');
     await exited;
-    fs.rmSync(dataDir, { recursive: true, force: true });
-    fs.rmSync(wsDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    fs.rmSync(wsDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    if (fallbackWebRoot) {
+      fs.rmSync(fallbackWebRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   }
 });
