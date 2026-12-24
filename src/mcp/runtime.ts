@@ -136,6 +136,14 @@ const ENV_PROVIDER_PRESETS: EnvPreset[] = [
     model: 'deepseek/deepseek-chat',
     priority: 6,
   },
+  {
+    envName: 'AIGROW_API_KEY',
+    label: 'AIGROW (env)',
+    kind: 'openai-compatible',
+    baseUrl: 'https://aigrow.gg/v1',
+    model: 'claude-haiku-5.5',
+    priority: 7,
+  },
 ];
 
 export class HeadlessShift {

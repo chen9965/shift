@@ -86,7 +86,7 @@ npx -y https://github.com/chen9965/shift/releases/download/v0.4.0/shift-run-cli-
 
 重启 Claude Code，在 PowerShell 运行 `claude mcp get shift`，确认状态为 `Connected`。在 Claude Code 输入 `/mcp`，检查是否有 `shift_connections`、`shift_arena_solve`、`shift_parallel_run` 和 `shift_run_status`。开始任务前可调用 `shift_connections` 查看可用模型。
 
-可复用已登录的原生 CLI，或在启动 Claude Code 的环境中设置服务商密钥。请勿把密钥写入 JSON。[v0.4.0](src/mcp/runtime.ts) 自动识别 `DEEPSEEK_API_KEY`、`OPENROUTER_API_KEY`、`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY` 和 `AIMLAPI_API_KEY`。感谢 [@NikolayAIML](https://github.com/NikolayAIML) 在 [PR #5](https://github.com/chen9965/shift/pull/5) 中加入 AI/ML API 环境变量支持，并将其列入常用服务商。
+可复用已登录的原生 CLI，或在启动 Claude Code 的环境中设置服务商密钥。请勿把密钥写入 JSON。[v0.4.0](src/mcp/runtime.ts) 自动识别 `DEEPSEEK_API_KEY`、`OPENROUTER_API_KEY`、`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY` 和 `AIMLAPI_API_KEY`；`main` 分支还识别 `AIGROW_API_KEY`。感谢 [@NikolayAIML](https://github.com/NikolayAIML) 在 [PR #5](https://github.com/chen9965/shift/pull/5) 中加入 AI/ML API 环境变量支持，并将其列入常用服务商。
 
 #### MCP 数据流 (v0.4.0)
 

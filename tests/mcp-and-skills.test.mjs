@@ -9,6 +9,7 @@ import { auditUnifiedDiff, formatPatchAuditMarkdown } from '../dist/core/patch-a
 import { compactHandoffText } from '../dist/core/handoff-compact.js';
 import { buildPresetPlan, readyByDependencyDepth } from '../dist/server/team-plan.js';
 import { HeadlessShift } from '../dist/mcp/runtime.js';
+import { credentialNameHint, credentialVariable } from '../dist/server/provider-directory.js';
 import { createMcpHandler } from '../dist/mcp/server.js';
 import { createMockModelServer } from './helpers/mock-model-server.mjs';
 
@@ -262,4 +263,37 @@ test('cli & skills: shift mcp stdio subprocess responds cleanly and shift setup 
   assert.equal(responses[0].result.serverInfo.name, 'shift');
   assert.equal(responses[1].id, 11);
   assert.equal(responses[1].result.tools.length, 4);
+});
+
+test('AIGROW_API_KEY: headless runs get a connection, the provider picker offers the same variable', async (t) => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'shift-aigrow-env-'));
+  const url = 'https://aigrow.gg/v1';
+  const previous = process.env.AIGROW_API_KEY;
+  delete process.env.AIGROW_API_KEY;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.AIGROW_API_KEY;
+    else process.env.AIGROW_API_KEY = previous;
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  assert.equal(credentialNameHint(url), 'AIGROW_API_KEY');
+  assert.equal(credentialVariable(url), undefined);
+
+  const without = await HeadlessShift.open({ dataDir, env: {} });
+  assert.equal(without.listConnections().connections.some((c) => c.label === 'AIGROW (env)'), false);
+  await without.close();
+
+  process.env.AIGROW_API_KEY = 'aigrow-test-key';
+  assert.equal(credentialVariable(url), 'AIGROW_API_KEY');
+  const runtime = await HeadlessShift.open({ dataDir, env: { AIGROW_API_KEY: 'aigrow-test-key' } });
+  try {
+    const seeded = runtime.listConnections().connections.find((c) => c.label === 'AIGROW (env)');
+    assert.ok(seeded, 'the key in the environment creates the connection');
+    const saved = runtime.connections.get(seeded.id);
+    assert.equal(saved.baseUrl, url);
+    assert.equal(saved.envName, 'AIGROW_API_KEY');
+    assert.equal(saved.model, 'claude-haiku-5.5');
+  } finally {
+    await runtime.close();
+  }
 });
