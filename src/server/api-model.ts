@@ -176,7 +176,7 @@ async function* stream(url: string, body: Record<string, unknown>, key: string |
   const frame = () => {
     const data = lines.join('\n');
     lines = [];
-    return data && data !== '[DONE]' ? (JSON.parse(data) as Packet) : null;
+    return data;
   };
   const reader = response.body.getReader();
   try {
@@ -189,18 +189,20 @@ async function* stream(url: string, body: Record<string, unknown>, key: string |
         const line = buffer.slice(0, nl).replace(/\r$/, '');
         buffer = buffer.slice(nl + 1);
         if (line === '') {
-          const p = frame();
-          if (p) yield p;
+          const data = frame();
+          if (data === '[DONE]') return;
+          if (data) yield JSON.parse(data) as Packet;
         } else if (line.startsWith('data:')) lines.push(line.slice(5).replace(/^ /, ''));
       }
       if (done) {
         if (buffer.startsWith('data:')) lines.push(buffer.slice(5).trimStart());
-        const p = frame();
-        if (p) yield p;
+        const data = frame();
+        if (data && data !== '[DONE]') yield JSON.parse(data) as Packet;
         break;
       }
     }
   } finally {
+    void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }
@@ -300,12 +302,14 @@ export async function apiTurn(
             'OpenAI Responses · response.usage',
             usageUsd(ev.response?.usage),
           );
+          break;
         }
         if (ev.type === 'response.incomplete') {
           const reasonStr = String(ev.response?.incomplete_details?.reason || 'unknown');
           if (reasonStr === 'max_output_tokens') {
             finished = true;
             finishReason = 'length';
+            break;
           } else {
             throw new Error('模型输出未完成：' + reasonStr);
           }
