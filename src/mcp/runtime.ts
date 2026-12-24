@@ -403,7 +403,7 @@ export class HeadlessShift {
         clearTimeout(timer);
         clearInterval(poller);
       };
-      const check = () => {
+      const check = (timedOut = false) => {
         if (settled) return;
         try {
           const latest = this.teams.details(runId);
@@ -411,7 +411,7 @@ export class HeadlessShift {
           if (blocked && stopOnApproval) {
             throw new Error('Approval required. No action was approved. Open the run in Shift using the same data directory.');
           }
-          if (blocked || isTerminal(latest.status)) {
+          if (timedOut || blocked || isTerminal(latest.status)) {
             settled = true;
             cleanup();
             resolve(latest);
@@ -429,12 +429,7 @@ export class HeadlessShift {
       const poller = setInterval(check, 250);
       if (timeoutMs > 0) {
         poller.unref?.();
-        timer = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          resolve(this.teams.details(runId));
-        }, timeoutMs);
+        timer = setTimeout(() => check(true), timeoutMs);
         timer.unref?.();
       }
     });

@@ -263,3 +263,47 @@ test('cli & skills: shift mcp stdio subprocess responds cleanly and shift setup 
   assert.equal(responses[1].id, 11);
   assert.equal(responses[1].result.tools.length, 4);
 });
+
+test('MCP wait rejects a failed timeout lookup and releases its listener', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const runtime = Object.create(HeadlessShift.prototype);
+  runtime.listeners = new Set();
+  let reads = 0;
+  runtime.teams = { details() {
+    if (++reads > 1) throw new Error('run no longer available');
+    return { status: 'running', tasks: [], planning: [] };
+  } };
+  const waiting = runtime.waitForTerminal('run', 100);
+  const rejected = assert.rejects(waiting, /run no longer available/);
+  t.mock.timers.tick(100);
+  await rejected;
+  assert.equal(runtime.listeners.size, 0);
+  t.mock.timers.tick(500);
+  assert.equal(reads, 2);
+});
+
+test('MCP wait returns the latest running snapshot at the deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const runtime = Object.create(HeadlessShift.prototype);
+  runtime.listeners = new Set();
+  const latest = { status: 'running', tasks: [], planning: [] };
+  runtime.teams = { details: () => latest };
+  const waiting = runtime.waitForTerminal('run', 100);
+  t.mock.timers.tick(100);
+  assert.equal(await waiting, latest);
+  assert.equal(runtime.listeners.size, 0);
+});
+
+test('MCP wait respects stopOnApproval when the deadline beats the first poll', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const runtime = Object.create(HeadlessShift.prototype);
+  runtime.listeners = new Set();
+  const run = { status: 'running', tasks: [{ id: 'worker' }], planning: [] };
+  runtime.teams = { details: () => run };
+  const waiting = runtime.waitForTerminal('run', 100, true);
+  run.attention = { worker: { approval: true } };
+  const rejected = assert.rejects(waiting, /Approval required/);
+  t.mock.timers.tick(100);
+  await rejected;
+  assert.equal(runtime.listeners.size, 0);
+});
