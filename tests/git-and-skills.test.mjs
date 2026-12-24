@@ -658,3 +658,20 @@ test('Dynamic use_skill activation is accurately counted in GET /api/market/repo
     `Expected tasksWithAcceptedPatches === 1, got ${report.tasksWithAcceptedPatches}`,
   );
 });
+
+test('diff keeps truncated UTF-8 previews on a character boundary', async t => {
+  const dir = await makeTempDir('shift-utf8-diff-');
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await initGitRepo(dir);
+  const file = path.join(dir, 'large.txt');
+  const session = { executionPath: dir, baseline: null };
+  // Vary the alignment so at least one preview ends inside a multibyte character.
+  for (const prefix of ['', 'x']) {
+    await writeFile(file, prefix + '界'.repeat(150000) + '\n');
+    const result = await diff(session);
+    assert.equal(result.truncated, true);
+    assert.ok(result.patch.endsWith('界'));
+    assert.ok(Buffer.byteLength(result.patch) >= 449998);
+    assert.ok(Buffer.byteLength(result.patch) <= 450000);
+  }
+});

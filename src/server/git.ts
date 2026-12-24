@@ -144,8 +144,9 @@ export async function diff(s: StoredSession, tmp = os.tmpdir()): Promise<Diff> {
     let patch: string;
     try {
       const bytes = Buffer.alloc(Math.min(size, 450000));
-      await file.read(bytes, 0, bytes.length, 0);
-      patch = bytes.toString('utf8');
+      const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
+      // Leave an incomplete UTF-8 sequence buffered only when the preview is clipped.
+      patch = new TextDecoder().decode(bytes.subarray(0, bytesRead), { stream: bytesRead < size });
     } finally {
       await file.close();
     }
