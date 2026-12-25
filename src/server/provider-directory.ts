@@ -32,6 +32,7 @@ const environment: Record<string, string[]> = {
   'https://api.fireworks.ai/inference/v1': ['FIREWORKS_API_KEY'],
   'https://api.cerebras.ai/v1': ['CEREBRAS_API_KEY'],
   'https://api.aimlapi.com/v1': ['AIMLAPI_API_KEY'],
+  'https://api.trustedrouter.com/v1': ['TRUSTEDROUTER_API_KEY'],
 };
 export function credentialNameHint(url: string) { return environment[url]?.[0]; }
 export function credentialVariable(url: string) { return environment[url]?.find(key => !!process.env[key]); }

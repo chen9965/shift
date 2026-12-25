@@ -9,6 +9,7 @@ import { auditUnifiedDiff, formatPatchAuditMarkdown } from '../dist/core/patch-a
 import { compactHandoffText } from '../dist/core/handoff-compact.js';
 import { buildPresetPlan, readyByDependencyDepth } from '../dist/server/team-plan.js';
 import { HeadlessShift } from '../dist/mcp/runtime.js';
+import { ModelCatalogs } from '../dist/server/models.js';
 import { createMcpHandler } from '../dist/mcp/server.js';
 import { createMockModelServer } from './helpers/mock-model-server.mjs';
 
@@ -306,4 +307,38 @@ test('MCP wait respects stopOnApproval when the deadline beats the first poll', 
   t.mock.timers.tick(100);
   await rejected;
   assert.equal(runtime.listeners.size, 0);
+});
+
+test('TRUSTEDROUTER_API_KEY adds a connection that reads the live model list', async t => {
+  const dataDir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'shift-trustedrouter-')));
+  const prevKey = process.env.TRUSTEDROUTER_API_KEY;
+  process.env.TRUSTEDROUTER_API_KEY = 'mock-key';
+  const requested = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    requested.push(String(url));
+    return Response.json({ object: 'list', data: [
+      { id: 'anthropic/claude-sonnet-5.5', name: 'Claude Sonnet 5.5', context_length: 1000000, architecture: { output_modalities: ['text'] } },
+      { id: 'deepseek/deepseek-v4-flash', name: 'DeepSeek V4 Flash', context_length: 1048576, architecture: { output_modalities: ['text'] } },
+    ] });
+  });
+  const runtime = await HeadlessShift.open({ dataDir, env: { TRUSTEDROUTER_API_KEY: 'mock-key' } });
+  const catalogs = new ModelCatalogs(runtime.connections, dataDir);
+  t.after(async () => {
+    if (prevKey === undefined) delete process.env.TRUSTEDROUTER_API_KEY;
+    else process.env.TRUSTEDROUTER_API_KEY = prevKey;
+    await catalogs.close();
+    await runtime.close();
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  const connection = runtime.listConnections().connections.find(c => c.label === 'TrustedRouter (env)');
+  assert.equal(runtime.connections.get(connection.id).baseUrl, 'https://api.trustedrouter.com/v1');
+  assert.equal(connection.model, 'deepseek/deepseek-v4-flash');
+  const catalog = await catalogs.get(connection.id);
+  assert.deepEqual(requested, ['https://api.trustedrouter.com/v1/models']);
+  assert.deepEqual(catalog.models.map(m => [m.id, m.label]), [
+    ['anthropic/claude-sonnet-5.5', 'Claude Sonnet 5.5'],
+    ['deepseek/deepseek-v4-flash', 'DeepSeek V4 Flash'],
+  ]);
+  assert.equal(catalog.allowCustomModel, true);
 });

@@ -86,7 +86,7 @@ With Node.js 24+ and `npx` on PATH, merge the `shift` entry into the top-level `
 
 Restart Claude Code. In PowerShell, run `claude mcp get shift` and look for `Connected`. In Claude Code, open `/mcp` and check for `shift_connections`, `shift_arena_solve`, `shift_parallel_run` and `shift_run_status`. Call `shift_connections` to check available models before starting a task.
 
-Use a signed-in native CLI or set a provider key in the environment that launches Claude Code. Keep secrets out of the JSON. [v0.4.0](src/mcp/runtime.ts) detects `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` and `AIMLAPI_API_KEY`. Thanks to [@NikolayAIML](https://github.com/NikolayAIML) for adding AI/ML API environment support and featuring it in the provider picker in [PR #5](https://github.com/chen9965/shift/pull/5).
+Use a signed-in native CLI or set a provider key in the environment that launches Claude Code. Keep secrets out of the JSON. [v0.4.0](src/mcp/runtime.ts) detects `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` and `AIMLAPI_API_KEY`; builds from `main` also detect `TRUSTEDROUTER_API_KEY`. Thanks to [@NikolayAIML](https://github.com/NikolayAIML) for adding AI/ML API environment support and featuring it in the provider picker in [PR #5](https://github.com/chen9965/shift/pull/5).
 
 #### MCP data flow (v0.4.0)
 
