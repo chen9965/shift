@@ -96,33 +96,31 @@ interface ParsedFileDiff {
 function parseDiffByFile(patch: string): ParsedFileDiff[] {
   const files: ParsedFileDiff[] = [];
   let current: ParsedFileDiff | null = null;
-  let newLine = 0;
+  let newLine: number | null = null;
 
   for (const rawLine of patch.split(/\r?\n/)) {
     if (rawLine.startsWith('diff --git ')) {
       const match = /^diff --git a\/(.+?) b\/(.+)$/.exec(rawLine);
       current = { path: match ? match[2]! : '', added: [], removed: [] };
       files.push(current);
-      newLine = 0;
+      newLine = null;
       continue;
     }
     if (!current) continue;
-    if (rawLine.startsWith('+++ b/')) {
-      current.path = rawLine.slice(6).trim();
-      continue;
-    }
-    if (rawLine.startsWith('+++ /dev/null')) {
-      continue;
-    }
     if (rawLine.startsWith('@@ ')) {
       const hunk = /\+(\d+)(?:,\d+)?/.exec(rawLine);
       newLine = hunk ? Number(hunk[1]) : 0;
       continue;
     }
-    if (rawLine.startsWith('+') && !rawLine.startsWith('+++')) {
+    // Only file headers precede the first hunk. Inside a hunk, +++ and --- are content.
+    if (newLine === null) {
+      if (rawLine.startsWith('+++ b/')) current.path = rawLine.slice(6).trim();
+      continue;
+    }
+    if (rawLine.startsWith('+')) {
       current.added.push({ line: newLine || 1, text: rawLine.slice(1) });
       newLine++;
-    } else if (rawLine.startsWith('-') && !rawLine.startsWith('---')) {
+    } else if (rawLine.startsWith('-')) {
       current.removed.push({ text: rawLine.slice(1) });
     } else if (!rawLine.startsWith('\\')) {
       newLine++;
