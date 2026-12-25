@@ -10,6 +10,7 @@ import { compactHandoffText } from '../dist/core/handoff-compact.js';
 import { buildPresetPlan, readyByDependencyDepth } from '../dist/server/team-plan.js';
 import { HeadlessShift } from '../dist/mcp/runtime.js';
 import { ModelCatalogs } from '../dist/server/models.js';
+import { titleHeaders } from '../dist/server/provider-endpoints.js';
 import { createMcpHandler } from '../dist/mcp/server.js';
 import { createMockModelServer } from './helpers/mock-model-server.mjs';
 
@@ -314,8 +315,9 @@ test('TRUSTEDROUTER_API_KEY adds a connection that reads the live model list', a
   const prevKey = process.env.TRUSTEDROUTER_API_KEY;
   process.env.TRUSTEDROUTER_API_KEY = 'mock-key';
   const requested = [];
-  t.mock.method(globalThis, 'fetch', async url => {
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
     requested.push(String(url));
+    assert.equal(new Headers(init.headers).get('x-title'), 'Shift');
     return Response.json({ object: 'list', data: [
       { id: 'anthropic/claude-sonnet-5.5', name: 'Claude Sonnet 5.5', context_length: 1000000, architecture: { output_modalities: ['text'] } },
       { id: 'deepseek/deepseek-v4-flash', name: 'DeepSeek V4 Flash', context_length: 1048576, architecture: { output_modalities: ['text'] } },
@@ -336,6 +338,7 @@ test('TRUSTEDROUTER_API_KEY adds a connection that reads the live model list', a
   assert.equal(connection.model, 'deepseek/deepseek-v4-flash');
   const catalog = await catalogs.get(connection.id);
   assert.deepEqual(requested, ['https://api.trustedrouter.com/v1/models']);
+  assert.deepEqual(titleHeaders('https://openrouter.ai/api/v1/models'), {});
   assert.deepEqual(catalog.models.map(m => [m.id, m.label]), [
     ['anthropic/claude-sonnet-5.5', 'Claude Sonnet 5.5'],
     ['deepseek/deepseek-v4-flash', 'DeepSeek V4 Flash'],

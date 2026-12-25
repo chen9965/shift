@@ -7,7 +7,7 @@ import { Connections, executable, runnerEnv, type Profile, type Runner, type Cat
 import { publicProfile } from './provider-directory.js';
 import { ApiError, fail, modelId } from './protocol.js';
 import { clientInfo, Lines, Rpc, type Wire } from './runner-transport.js';
-import { httpFailure, endpointHeaders, sameOriginFetch } from './provider-endpoints.js';
+import { httpFailure, endpointHeaders, sameOriginFetch, titleHeaders } from './provider-endpoints.js';
 
 interface Catalog {
   connectionId: string;
@@ -149,7 +149,7 @@ export class ModelCatalogs {
     const google = p.kind === 'google-generative';
     const anthropic = p.kind === 'anthropic-messages';
     const url = new URL(p.baseUrl + '/models');
-    const headers = { Accept: 'application/json', ...endpointHeaders(p.kind, key) };
+    const headers = { Accept: 'application/json', ...titleHeaders(url), ...endpointHeaders(p.kind, key) };
     const models: Model[] = [];
     const seen = new Set<string>();
     let preferred: string | null = null;
