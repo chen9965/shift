@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { realpath } from 'node:fs/promises';
 import { basename, relative } from 'node:path';
 import { git, withGitSnapshot } from '../core/git-index.js';
-import { auditUnifiedDiff } from '../core/patch-audit.js';
+import { auditUnifiedDiff, snapshotAuditFiles, type PatchAuditReport } from '../core/patch-audit.js';
 import { isSensitiveWorkspacePath } from './approval-policy.js';
 import type { ArenaReview, TeamRun, TeamTask } from '../shared/team.js';
 import type { Event, StoredSession } from './protocol.js';
@@ -35,8 +35,8 @@ export async function testTree(dir: string) {
   catch { return null; } // An unobservable tree can never yield evidence.
 }
 
-export function reviewDiff(patch: string) {
-  const audit = auditUnifiedDiff(patch);
+export function reviewDiff(patch: string, files?: PatchAuditReport['files']) {
+  const audit = auditUnifiedDiff(patch, files);
   const blockers = new Set(audit.findings.filter(f => f.severity === 'blocker').map(f => f.rule));
   const sensitive = audit.files.some(file => isSensitiveWorkspacePath(file.path)) ||
     /^(?:--- a\/|\+\+\+ b\/)(?:.*\/)?(?:\.env(?:\..*)?|[^/]+\.(?:key|pem))\s*$/im.test(patch) ||
@@ -55,7 +55,8 @@ export async function candidateSnapshot(session: StoredSession) {
   return withGitSnapshot(dir, baseline, tmpdir(), async (tree, _, env) => {
     const patch = await git(dir, ['diff','--binary','--full-index','--no-ext-diff','--no-textconv',
       '--no-color',baseline,tree,'--','.'], env);
-    return { tree, baseline, ...reviewDiff(patch) };
+    const files = patch ? await snapshotAuditFiles(dir, baseline, tree, env) : [];
+    return { tree, baseline, ...reviewDiff(patch, files) };
   });
 }
 

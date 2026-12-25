@@ -362,6 +362,13 @@ function parseNameStatus(output: string): { path: string; status: string; from?:
   return files;
 }
 
+const diffArgs = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--find-renames'];
+
+export async function snapshotAuditFiles(dir: string, base: string, tree: string, env: NodeJS.ProcessEnv) {
+  const output = await git(dir, [...diffArgs, '--relative', '--name-status', '-z', base, tree, '--', '.'], env);
+  return parseNameStatus(output);
+}
+
 export async function auditWorkspacePatch(
   workspacePath: string,
   options: { baseRef?: string | null; maxPatchBytes?: number } = {},
@@ -404,9 +411,7 @@ export async function auditWorkspacePatch(
   const tempRoot = path.join(os.tmpdir(), 'shift-audit-tmp');
   await mkdir(tempRoot, { recursive: true });
   const { files, patch, truncated } = await withGitSnapshot(dir, base, tempRoot, async (tree, _temp, env) => {
-    const diffArgs = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--find-renames'];
-    const nameOut = await git(dir, [...diffArgs, '--relative', '--name-status', '-z', base, tree, '--', '.'], env);
-    const fileList = parseNameStatus(nameOut);
+    const fileList = await snapshotAuditFiles(dir, base, tree, env);
     const fullPatch = await git(dir, [...diffArgs, '--relative', base, tree, '--', '.'], env);
     const isTrunc = Buffer.byteLength(fullPatch, 'utf8') > maxBytes;
     const clipped = isTrunc ? fullPatch.slice(0, maxBytes) + '\n... [diff truncated]\n' : fullPatch;
