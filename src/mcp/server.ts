@@ -29,7 +29,7 @@ const MCP_TOOLS = [
         },
         workspacePath: {
           type: 'string',
-          description: 'Absolute path to the target Git repository (defaults to current working directory).',
+          description: 'Absolute path to the target Git repository. Defaults to the server workspace, if configured.',
         },
         tier: {
           type: 'string',
@@ -180,7 +180,9 @@ export function formatRunMarkdown(result: RunStatusPayload): string {
   return lines.join('\n');
 }
 
-export function createMcpHandler(runtime: HeadlessShift, version: string, defaultWorkspace?: string | null) {
+export function createMcpHandler(runtime: HeadlessShift, version: string, defaultWorkspace: string | null = process.cwd()) {
+  const resolveWorkspace = (value: unknown) =>
+    (typeof value === 'string' && value.trim()) || defaultWorkspace;
   return async function handleMessage(msg: JsonRpcRequest): Promise<JsonRpcResponse | null> {
     const id = msg.id ?? null;
     const isNotification = msg.id === undefined;
@@ -232,7 +234,8 @@ export function createMcpHandler(runtime: HeadlessShift, version: string, defaul
           const name = String(msg.params?.name ?? '');
           const args = (msg.params?.arguments as Record<string, string> | undefined) ?? {};
           const goal = args.goal || '<describe the task>';
-          const ws = args.workspacePath || defaultWorkspace || process.cwd();
+          const ws = resolveWorkspace(args.workspacePath);
+          const target = ws ? `workspacePath="${ws}"` : 'readOnly=true';
           if (name === 'shift-arena-fast' || name === 'shift-arena-full') {
             const tier = name === 'shift-arena-full' ? 'full' : 'fast';
             return {
@@ -245,7 +248,7 @@ export function createMcpHandler(runtime: HeadlessShift, version: string, defaul
                     role: 'user',
                     content: {
                       type: 'text',
-                      text: `Use the \`shift_arena_solve\` tool with tier="${tier}", workspacePath="${ws}", and goal:\n\n${goal}\n\nCheck the review status and test evidence. Inspect each candidate diff before applying changes.`,
+                      text: `Use the \`shift_arena_solve\` tool with tier="${tier}", ${target}, and goal:\n\n${goal}\n\nCheck the review status and test evidence. Inspect each candidate diff before applying changes.`,
                     },
                   },
                 ],
@@ -279,10 +282,7 @@ export function createMcpHandler(runtime: HeadlessShift, version: string, defaul
           if (name === 'shift_arena_solve') {
             const goal = typeof args.goal === 'string' ? args.goal : '';
             const tier = args.tier === 'full' ? 'arena' : 'arena-fast';
-            const workspacePath =
-              typeof args.workspacePath === 'string' && args.workspacePath.trim()
-                ? args.workspacePath.trim()
-                : defaultWorkspace ?? process.cwd();
+            const workspacePath = resolveWorkspace(args.workspacePath);
             const result = await runtime.runParallel({
               goal,
               workspacePath,
@@ -304,10 +304,7 @@ export function createMcpHandler(runtime: HeadlessShift, version: string, defaul
 
           if (name === 'shift_parallel_run') {
             const goal = typeof args.goal === 'string' ? args.goal : '';
-            const workspacePath =
-              typeof args.workspacePath === 'string' && args.workspacePath.trim()
-                ? args.workspacePath.trim()
-                : defaultWorkspace ?? process.cwd();
+            const workspacePath = resolveWorkspace(args.workspacePath);
             const result = await runtime.runParallel({
               goal,
               workspacePath,

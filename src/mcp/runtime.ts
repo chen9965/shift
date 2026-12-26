@@ -8,7 +8,7 @@ import { Store } from '../server/store.js';
 import { Connections } from '../server/connections.js';
 import { SkillMarket } from '../server/market.js';
 import { Engine } from '../server/engine.js';
-import { Teams } from '../server/teams.js';
+import { currentPlannerDelivery, Teams } from '../server/teams.js';
 import { diff } from '../server/git.js';
 import { candidateSnapshot, isArena } from '../server/team-arena.js';
 import type { ApprovalPolicy, Connection, SecretStorage } from '../server/protocol.js';
@@ -551,8 +551,9 @@ export class HeadlessShift {
     if (arenaReview?.status === 'checks-passed' && application === 'applied') {
       arenaReview = { ...arenaReview, summary:'Shift recorded application of this version after local checks.' };
     }
+    const synthesis = !arena && run.status === 'completed' ? currentPlannerDelivery(run)?.result : undefined;
     const finalSummary = arena && (run.status !== 'completed' || arenaReview?.status === 'needs-review')
-      ? arenaReview?.summary ?? '' : finalTask?.attempts.at(-1)?.result?.trim() ?? '';
+      ? arenaReview?.summary ?? '' : synthesis ?? finalTask?.attempts.at(-1)?.result?.trim() ?? '';
     const verdict = arena ? null : parseVerdictFromRun(run);
 
     return {
