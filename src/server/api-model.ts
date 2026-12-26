@@ -176,7 +176,7 @@ async function* stream(url: string, body: Record<string, unknown>, key: string |
   const frame = () => {
     const data = lines.join('\n');
     lines = [];
-    return data && data !== '[DONE]' ? (JSON.parse(data) as Packet) : null;
+    return data;
   };
   const reader = response.body.getReader();
   try {
@@ -189,18 +189,20 @@ async function* stream(url: string, body: Record<string, unknown>, key: string |
         const line = buffer.slice(0, nl).replace(/\r$/, '');
         buffer = buffer.slice(nl + 1);
         if (line === '') {
-          const p = frame();
-          if (p) yield p;
+          const data = frame();
+          if (data === '[DONE]') return;
+          if (data) yield JSON.parse(data) as Packet;
         } else if (line.startsWith('data:')) lines.push(line.slice(5).replace(/^ /, ''));
       }
       if (done) {
         if (buffer.startsWith('data:')) lines.push(buffer.slice(5).trimStart());
-        const p = frame();
-        if (p) yield p;
+        const data = frame();
+        if (data && data !== '[DONE]') yield JSON.parse(data) as Packet;
         break;
       }
     }
   } finally {
+    void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }
@@ -287,25 +289,36 @@ export async function apiTurn(
           const items = Array.isArray(ev.response?.output) && ev.response.output.length
             ? ev.response.output
             : streamedOutputItems;
+          // Some gateways send the assistant text only in the completed message.
+          if (!text) {
+            for (const item of items) {
+              if (item.type !== 'message' || item.role !== 'assistant' || !Array.isArray(item.content)) continue;
+              for (const part of item.content) {
+                if (part?.type === 'output_text' && typeof part.text === 'string') text += part.text;
+              }
+            }
+            if (text) ctx.emit('assistant.delta', { text });
+          }
           for (const item of items) {
             responseItems.push(item);
             if (item.type === 'function_call')
               calls.set(calls.size, { id: item.call_id, name: item.name, args: item.arguments ?? '{}' });
           }
           if (calls.size || ev.response?.usage?.output_tokens_details?.reasoning_tokens || responseItems.some((item) => item.type === 'reasoning')) sample.exclude();
-          report(
-            ev.response?.usage?.input_tokens,
-            ev.response?.usage?.output_tokens,
-            undefined,
-            'OpenAI Responses · response.usage',
-            usageUsd(ev.response?.usage),
-          );
+        }
+        if (ev.type === 'response.completed' || ev.type === 'response.incomplete') {
+          // A truncated round can still be billed, even if we continue automatically.
+          if (ev.type === 'response.incomplete') sample.exclude();
+          const usage = ev.response?.usage;
+          report(usage?.input_tokens, usage?.output_tokens, undefined, 'OpenAI Responses · response.usage', usageUsd(usage));
+          if (ev.type === 'response.completed') break;
         }
         if (ev.type === 'response.incomplete') {
           const reasonStr = String(ev.response?.incomplete_details?.reason || 'unknown');
           if (reasonStr === 'max_output_tokens') {
             finished = true;
             finishReason = 'length';
+            break;
           } else {
             throw new Error('模型输出未完成：' + reasonStr);
           }
@@ -369,7 +382,9 @@ export async function apiTurn(
     }
     const orderedCalls = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c);
     if (!orderedCalls.length) {
-      if (finishReason === 'length' && lengthNudges < 2 && round < 39) {
+      if (finishReason === 'length') {
+        if (lengthNudges >= 2 || round === 39)
+          throw new Error('模型达到输出上限，无法自动续写。请从已有内容继续。');
         lengthNudges++;
         if (responses) {
           if (text) messages.push({ role: 'assistant', content: text });
@@ -389,6 +404,11 @@ export async function apiTurn(
       if (!text && !anyProgress) throw new Error('模型返回了空结果。');
       return;
     }
+    // Check the whole batch before an earlier call can change the workspace.
+    if (finishReason === 'length')
+      throw new Error('模型达到输出上限，工具调用不完整。本轮工具尚未执行。');
+    if (orderedCalls.some(call => !call.id || !call.name))
+      throw new Error('模型返回了不完整的工具调用。');
     anyProgress = true;
     if (responses) messages.push(...responseItems);
     else
@@ -403,7 +423,6 @@ export async function apiTurn(
         })),
       });
     for (const call of orderedCalls) {
-      if (!call.id || !call.name) throw new Error('模型返回了不完整的工具调用。');
       let args: unknown;
       const trimmedArgs = (call.args || '').trim();
       if (!trimmedArgs) {
