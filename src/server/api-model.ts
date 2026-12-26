@@ -289,6 +289,16 @@ export async function apiTurn(
           const items = Array.isArray(ev.response?.output) && ev.response.output.length
             ? ev.response.output
             : streamedOutputItems;
+          // Some gateways send the assistant text only in the completed message.
+          if (!text) {
+            for (const item of items) {
+              if (item.type !== 'message' || item.role !== 'assistant' || !Array.isArray(item.content)) continue;
+              for (const part of item.content) {
+                if (part?.type === 'output_text' && typeof part.text === 'string') text += part.text;
+              }
+            }
+            if (text) ctx.emit('assistant.delta', { text });
+          }
           for (const item of items) {
             responseItems.push(item);
             if (item.type === 'function_call')
