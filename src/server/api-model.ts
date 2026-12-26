@@ -6,6 +6,9 @@ import { StreamSample } from './stream-metrics.js';
 
 export function history(events: Event[]) {
   const raw = events.flatMap((e) => {
+    // Include only the saved prefix of an interrupted stream, never individual chunks.
+    if (e.kind === 'assistant.delta' && e.data.snapshot === true && e.data.text)
+      return [{ role: 'assistant', content: '[Shift: interrupted response]\n' + String(e.data.text) }];
     if (e.kind === 'user.message' || e.kind === 'assistant.message' || e.kind === 'goal.continuation')
       return [{ role: e.kind === 'assistant.message' ? 'assistant' : 'user', content: String(e.data.text) }];
     if (e.kind === 'tool.result' || e.kind === 'team.finished') {
