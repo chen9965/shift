@@ -140,7 +140,9 @@ export async function sdkTurn(
           finished = true;
           continue;
         }
-        if (part.finishReason !== 'stop' && !(part.finishReason === 'length' && anyProgress))
+        if (part.finishReason === 'length')
+          throw new Error('模型达到输出上限，回答尚未完成。请从已有内容继续。');
+        if (part.finishReason !== 'stop')
           throw new Error(steps >= 40 ? '单轮已达到 40 次模型调用。' : '模型输出停止：' + part.finishReason);
         if (!stepText.trim() && !anyProgress) throw new Error('模型返回了空结果。');
         finished = true;
