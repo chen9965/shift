@@ -43,6 +43,11 @@ const signature = (value: unknown) => createHash('sha256').update(JSON.stringify
 function deliveryVersion(run: TeamRun) {
   return signature(run.tasks.map(t => [t.id, t.status, t.attempts.at(-1)?.sessionId]));
 }
+export function currentPlannerDelivery(run: TeamRun) {
+  const planner = run.planning.at(-1);
+  return planner?.status === 'completed' && planner.result && run.plannerDelivery === deliveryVersion(run)
+    ? planner : undefined;
+}
 function workerOutcome(run: TeamRun) {
   const completed = new Set(run.tasks.filter(t => t.status === 'completed').map(t => t.id));
   if (run.tasks.some(t => t.status === 'running' || (t.status === 'queued' && t.dependsOn.every(id => completed.has(id))))) return null;
@@ -291,6 +296,7 @@ export class Teams {
         const receipt = signature([run.status, planner?.sessionId,
           ...run.tasks.map(t => [t.status, t.attempts.at(-1)?.sessionId])]);
         if (receipt !== run.parentReceipt) {
+          const delivery = currentPlannerDelivery(run);
           if (run.dispatched && !run.automatic) {
             this.store.event(parentId, run.id, 'team.finished', { runId:run.id, status:run.status });
           } else if (arenaRun(run)) {
@@ -307,8 +313,8 @@ export class Teams {
               : [review?.summary ?? '并行工作已停止。', conclusion].filter(Boolean).join('\n\n');
             this.store.event(parentId, run.id, 'assistant.message', { text, teamRunId:run.id,
               ...(review?.deliverySessionId ? {deliverySessionId:review.deliverySessionId} : {}) });
-          } else if (planner?.status === 'completed' && planner.result && run.plannerDelivery === deliveryVersion(run)) {
-            this.store.event(parentId, run.id, 'assistant.message', { text: planner.result, teamRunId: run.id, ...(planner.deliverySessionId ? { deliverySessionId:planner.deliverySessionId } : {}) });
+          } else if (delivery) {
+            this.store.event(parentId, run.id, 'assistant.message', { text: delivery.result, teamRunId: run.id, ...(delivery.deliverySessionId ? { deliverySessionId:delivery.deliverySessionId } : {}) });
           } else {
             const delivered = run.tasks.filter(t => t.status === 'completed');
             const consumed = new Set(delivered.flatMap(t => t.dependsOn));
