@@ -297,16 +297,14 @@ export function workerPrompt(
 export function captureReceipt(attempt: Attempt, events: Event[]) {
   const reported = events.filter(e => e.kind === 'model' && typeof e.data.model === 'string' && e.data.model.trim()).at(-1);
   if (reported) attempt.reportedModel=String(reported.data.model).slice(0,256);
-  let result = '';
-  let final: Event | undefined;
+  const final = events
+    .filter((e) => e.kind === 'assistant.message' && typeof e.data.text === 'string')
+    .at(-1);
+  const result = String(final?.data.text ?? '').trim();
+  if (typeof final?.data.deliverySessionId === 'string') attempt.deliverySessionId = final.data.deliverySessionId;
   const outputs: string[] = [];
   attempt.artifacts = [];
   for (const e of events) {
-    if (e.kind === 'assistant.message' && typeof e.data.text === 'string') {
-      // Join only explicit output-limit continuations, preserving whitespace at the split.
-      result = e.data.continuation === true ? result + e.data.text : e.data.text;
-      final = e;
-    }
     if (e.kind !== 'tool.result' || e.data.name !== 'write_file' || e.data.ok !== true) continue;
     try {
       const value = JSON.parse(String(e.data.output));
@@ -317,8 +315,7 @@ export function captureReceipt(attempt: Attempt, events: Event[]) {
       /* Native runners can report plain text. The session keeps the original event. */
     }
   }
-  if (typeof final?.data.deliverySessionId === 'string') attempt.deliverySessionId = final.data.deliverySessionId;
-  attempt.result = result.trim() || [...new Set(outputs)].join('\n');
+  attempt.result = result || [...new Set(outputs)].join('\n');
   const data = events
     .filter(
       (e) =>

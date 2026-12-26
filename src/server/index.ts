@@ -689,12 +689,7 @@ export async function startShift(options: ServiceOptions) {
         if (overview) {
           const revision = Number(store.db.prepare('SELECT MAX(seq) AS n FROM events').get()?.n || 0);
           deliver(peer, { kind: 'activity.snapshot', seq: revision });
-        } else {
-          for (const event of store.events(id, after)) deliver(peer, event);
-          // Live deltas have no persisted cursor. Only the joining peer needs the current prefix.
-          const snapshot = engine.streamSnapshot(id);
-          if (snapshot) deliver(peer, snapshot);
-        }
+        } else for (const event of store.events(id, after)) deliver(peer, event);
       });
     } catch {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');

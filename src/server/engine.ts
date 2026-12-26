@@ -21,7 +21,6 @@ interface Pending {
 }
 interface Live {
   controller: AbortController;
-  pendingDelta: string;
   turnId: string;
   session: Context['session'] | null;
   decisions: Map<string, Pending>;
@@ -134,7 +133,6 @@ export class Engine {
     });
     const live: Live = {
       controller: new AbortController(),
-      pendingDelta: '',
       turnId,
       session: null,
       decisions: new Map(),
@@ -153,6 +151,7 @@ export class Engine {
     live.session = session;
     if (plan) session.mode = 'plan';
     const output = goal ? new GoalOutput() : null;
+    let pendingDelta = '';
     const ctx: Context = {
       session,
       turnId,
@@ -164,18 +163,18 @@ export class Engine {
         if (output && typeof data.text === 'string' && (kind === 'assistant.delta' || kind === 'assistant.message')) {
           const text = kind === 'assistant.delta' ? output.delta(data.text) : output.message(data.text);
           if (!text) {
-            if (kind === 'assistant.message') live.pendingDelta = '';
+            if (kind === 'assistant.message') pendingDelta = '';
             return;
           }
           data = { ...data, text };
         }
         const event = kind === 'agent.activity' ? { ...data, connectionId: session.connectionId } : data;
         if (kind === 'assistant.delta') {
-          if (typeof event.text === 'string') live.pendingDelta += event.text;
+          if (typeof event.text === 'string') pendingDelta += event.text;
           this.store.ephemeral(id, turnId, kind, event);
           return;
         }
-        if (kind === 'assistant.message') live.pendingDelta = '';
+        if (kind === 'assistant.message') pendingDelta = '';
         this.store.event(id, turnId, kind, event);
       },
       approve: (name, detail, meta) => {
@@ -285,7 +284,7 @@ export class Engine {
       await Promise.allSettled(ctx.pendingTools);
       this.live.delete(id);
       const next = this.store.atomic(() => {
-        if (live.pendingDelta) this.store.event(id, turnId, 'assistant.delta', { text: live.pendingDelta, snapshot: true });
+        if (pendingDelta) this.store.event(id, turnId, 'assistant.delta', { text: pendingDelta, snapshot: true });
         this.store.setStatus(id, turnId, state, detail);
         return output ? this.goals.finish(id, turnId, state, detail, output) : undefined;
       });
@@ -458,14 +457,6 @@ export class Engine {
     l.controller.abort();
     this.clearDecisions(id, l);
     return { cancelled: true };
-  }
-  streamSnapshot(id: string) {
-    const live = this.live.get(id);
-    if (!live?.pendingDelta) return;
-    return {
-      seq: -1, sessionId: id, turnId: live.turnId, kind: 'assistant.delta', at: Date.now(),
-      data: { text: live.pendingDelta, snapshot: true },
-    };
   }
   active(id: string) {
     return this.live.has(id) || this.redirects.has(id);

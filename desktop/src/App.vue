@@ -1286,7 +1286,7 @@ function reduceEventsIntoState(
         if (!chunk) {
           break;
         }
-        const isSnapshot = Boolean(ev.data?.snapshot);
+        const isSnapshot = Boolean((ev.data as { snapshot?: boolean } | undefined)?.snapshot);
         const isPersistedSnapshot = ev.seq > 0 && isSnapshot;
 
         if (openDeltaEntryKey) {
@@ -1309,7 +1309,7 @@ function reduceEventsIntoState(
               } else {
                 targetEntries[existingIdx] = {
                   ...prev,
-                  text: isSnapshot ? chunk : prev.text + chunk,
+                  text: prev.text + chunk,
                   at: ev.at,
                 };
               }
@@ -1860,7 +1860,8 @@ function reducePeekSnapshot(events: ShiftEvent[]): TimelineEntry[] {
     } else if (ev.kind === 'assistant.delta') {
       const t = ev.data?.text ?? '';
       if (!t) continue;
-      const isPersistedSnapshot = ev.seq > 0 && ev.data?.snapshot;
+      const isPersistedSnapshot =
+        ev.seq > 0 && Boolean((ev.data as { snapshot?: boolean } | undefined)?.snapshot);
       if (openIdx !== -1 && out[openIdx]?.type === 'assistant') {
         const prev = out[openIdx] as Extract<TimelineEntry, { type: 'assistant' }>;
         if (!prev.turnId || !ev.turnId || prev.turnId === ev.turnId) {
@@ -1873,7 +1874,7 @@ function reducePeekSnapshot(events: ShiftEvent[]): TimelineEntry[] {
                 at: ev.at,
                 text: t,
               }
-            : { ...prev, text: ev.data?.snapshot ? t : prev.text + t, at: ev.at };
+            : { ...prev, text: prev.text + t, at: ev.at };
           continue;
         }
         openIdx = -1;

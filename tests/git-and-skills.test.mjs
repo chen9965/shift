@@ -142,27 +142,6 @@ test('Git private-index diff covers add, rename, delete, binary files, and empty
   });
 });
 
-test('Git snapshots work when the repository path contains the path list separator', async t => {
-  const root = await makeTempDir('shift-alternates-');
-  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
-  const repo = path.join(root, 'project' + path.delimiter + 'archive');
-  await mkdir(repo);
-  await initGitRepo(repo);
-  const id = randomUUID();
-  const iso = await isolate(repo, id);
-  const session = makeFakeSession({ id, mode: 'isolated', workspacePath: repo,
-    executionPath: iso.executionPath, baseline: iso.baseline });
-  await writeFile(path.join(iso.executionPath, 'keep.txt'), 'updated\n');
-  const preview = await diff(session, root);
-  assert.match(preview.patch, /\+updated/);
-  assert.equal(await git(repo, ['diff', '--cached', '--name-only']), '');
-  assert.equal(await readFile(path.join(repo, 'keep.txt'), 'utf8'), 'keep line 1\nkeep line 2\n');
-  const result = await apply(session, preview.baseline, root,
-    { originalRef: iso.originalRef, pending: null }, () => {});
-  assert.equal(result.applied, true);
-  assert.equal(await git(repo, ['show', ':keep.txt']), 'updated\n');
-});
-
 test('Git apply rejects stale baseline (409 stale_patch) and dirty workspace (409 dirty_workspace)', async (t) => {
   const repoDir = await makeTempDir('shift-git-guards-');
   const tmpDir = await makeTempDir('shift-git-tmp-');

@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import { lstat, mkdtemp, open, realpath, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, open, realpath, rm, stat } from 'node:fs/promises';
 import { worktreesRoot } from '../core/config.js';
 import {
   addWorktree,
@@ -11,7 +11,7 @@ import {
   worktreePath,
 } from '../core/worktree.js';
 import { execOk } from '../core/shell.js';
-import { git, gitBlob, gitExclusions, privateIndexEnv, snapshotDiffArgs as diffArgs, withGitSnapshot } from '../core/git-index.js';
+import { git, gitBlob, gitExclusions, withGitSnapshot } from '../core/git-index.js';
 import { ShiftError } from '../util/log.js';
 import { fail, reason, type StoredSession } from './protocol.js';
 async function rootOf(dir: string) {
@@ -84,6 +84,7 @@ interface Diff {
 const empty: Diff = {
   isGit: false, files: [], patch: '', truncated: false, baseline: null, comparisonRef: null,
 };
+const diffArgs = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--find-renames'];
 function parseNameStatus(output: string): Diff['files'] {
   const names = output.split('\0');
   const files: Diff['files'] = [];
@@ -248,13 +249,24 @@ async function previewPatchedTree(
   baseTree: string,
   patchFile: string,
   tempDir: string,
-  whitespaceArgs: string[],
 ): Promise<string | null> {
   const scratch = await mkdtemp(path.join(tempDir, 'recover-'));
   try {
-    const env = await privateIndexEnv(repo, scratch);
+    const objects = path.join(scratch, 'objects');
+    await mkdir(objects);
+    const reference = (
+      await git(repo, ['rev-parse', '--path-format=absolute', '--git-path', 'objects'])
+    ).trimEnd();
+    const env = {
+      ...process.env,
+      GIT_INDEX_FILE: path.join(scratch, 'index'),
+      GIT_OBJECT_DIRECTORY: objects,
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: [reference, process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES]
+        .filter(Boolean)
+        .join(path.delimiter),
+    };
     await git(repo, ['read-tree', baseTree], env);
-    await git(repo, ['apply', '--cached', ...whitespaceArgs, '--binary', '--', patchFile], env);
+    await git(repo, ['apply', '--cached', '--binary', '--', patchFile], env);
     return (await git(repo, ['write-tree'], env)).trim() || null;
   } catch {
     return null;
@@ -340,9 +352,6 @@ export async function apply(
     if ((await git(original, ['symbolic-ref', 'HEAD'])).trim() !== intent.originalRef)
       fail(409, 'moved_branch', '原工作区已经切换分支。');
     const files = await snapshotFiles(dir, base, tree, env);
-    // Keep the reviewed bytes intact, including Markdown hard breaks. Honor reject-only policies.
-    const policy = (await git(original, ['config', '--default=warn', '--get', 'apply.whitespace'])).trim();
-    const whitespaceArgs = /^(fix|strip)$/i.test(policy) ? ['--whitespace=warn'] : [];
     let patchFile: string | null = null;
     const ensurePatch = async () => {
       if (patchFile) return patchFile;
@@ -371,7 +380,6 @@ export async function apply(
               options.acceptedIndexTree,
               candidatePatch,
               temp,
-              whitespaceArgs,
             );
             if (
               expectedStacked &&
@@ -406,9 +414,9 @@ export async function apply(
     }
     const patch = await ensurePatch();
     if (!(await stat(patch)).size) fail(409, 'empty_patch', '没有可以应用的改动。');
-    await runGitApply(original, ['apply', '--check', '--index', ...whitespaceArgs, '--binary', '--', patch]);
+    await runGitApply(original, ['apply', '--check', '--index', '--binary', '--', patch]);
     recordIntent();
-    await runGitApply(original, ['apply', '--index', ...whitespaceArgs, '--binary', '--', patch]);
+    await runGitApply(original, ['apply', '--index', '--binary', '--', patch]);
     const indexTree = (await git(original, ['write-tree'])).trim();
     return { applied: true, indexTree, files };
   });

@@ -29,7 +29,7 @@ const MCP_TOOLS = [
         },
         workspacePath: {
           type: 'string',
-          description: 'Absolute path to the target Git repository. Defaults to the server workspace, if configured.',
+          description: 'Absolute path to the target Git repository (defaults to current working directory).',
         },
         tier: {
           type: 'string',
@@ -39,7 +39,7 @@ const MCP_TOOLS = [
         },
         connectionId: {
           type: 'string',
-          description: 'Shift connection ID or unique label. Only select an opt-in connection when the user has chosen it.',
+          description: 'Optional Shift connection ID, label, or provider kind (uses the configured selection if omitted).',
         },
         model: {
           type: 'string',
@@ -66,7 +66,7 @@ const MCP_TOOLS = [
       properties: {
         goal: { type: 'string', description: 'Goal to decompose and run in parallel.' },
         workspacePath: { type: 'string', description: 'Optional workspace directory path.' },
-        connectionId: { type: 'string', description: 'Shift connection ID or unique label. Only select an opt-in connection when the user has chosen it.' },
+        connectionId: { type: 'string', description: 'Optional Shift connection ID or label.' },
         model: { type: 'string', description: 'Optional model ID override.' },
         readOnly: { type: 'boolean', description: 'Run in read-only plan mode.' },
         wait: { type: 'boolean', description: 'Wait for completion or an approval request (default: true).' },
@@ -90,7 +90,7 @@ const MCP_TOOLS = [
   {
     name: 'shift_connections',
     description:
-      'List model connections and their availability. If recommended is null, ask the user to choose a connection. Entries with requiresExplicitSelection need a user choice or a saved default.',
+      'List all available model connections detected by Shift (native subscriptions like Claude Code / Codex / OpenCode / Antigravity, configured APIs like DeepSeek / OpenRouter, local Ollama, and 429 failover routing groups) along with the recommended default for cheap parallel execution.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -180,9 +180,7 @@ export function formatRunMarkdown(result: RunStatusPayload): string {
   return lines.join('\n');
 }
 
-export function createMcpHandler(runtime: HeadlessShift, version: string, defaultWorkspace: string | null = process.cwd()) {
-  const resolveWorkspace = (value: unknown) =>
-    (typeof value === 'string' && value.trim()) || defaultWorkspace;
+export function createMcpHandler(runtime: HeadlessShift, version: string, defaultWorkspace?: string | null) {
   return async function handleMessage(msg: JsonRpcRequest): Promise<JsonRpcResponse | null> {
     const id = msg.id ?? null;
     const isNotification = msg.id === undefined;
@@ -234,8 +232,7 @@ export function createMcpHandler(runtime: HeadlessShift, version: string, defaul
           const name = String(msg.params?.name ?? '');
           const args = (msg.params?.arguments as Record<string, string> | undefined) ?? {};
           const goal = args.goal || '<describe the task>';
-          const ws = resolveWorkspace(args.workspacePath);
-          const target = ws ? `workspacePath="${ws}"` : 'readOnly=true';
+          const ws = args.workspacePath || defaultWorkspace || process.cwd();
           if (name === 'shift-arena-fast' || name === 'shift-arena-full') {
             const tier = name === 'shift-arena-full' ? 'full' : 'fast';
             return {
@@ -248,7 +245,7 @@ export function createMcpHandler(runtime: HeadlessShift, version: string, defaul
                     role: 'user',
                     content: {
                       type: 'text',
-                      text: `Use the \`shift_arena_solve\` tool with tier="${tier}", ${target}, and goal:\n\n${goal}\n\nCheck the review status and test evidence. Inspect each candidate diff before applying changes.`,
+                      text: `Use the \`shift_arena_solve\` tool with tier="${tier}", workspacePath="${ws}", and goal:\n\n${goal}\n\nCheck the review status and test evidence. Inspect each candidate diff before applying changes.`,
                     },
                   },
                 ],
@@ -282,7 +279,10 @@ export function createMcpHandler(runtime: HeadlessShift, version: string, defaul
           if (name === 'shift_arena_solve') {
             const goal = typeof args.goal === 'string' ? args.goal : '';
             const tier = args.tier === 'full' ? 'arena' : 'arena-fast';
-            const workspacePath = resolveWorkspace(args.workspacePath);
+            const workspacePath =
+              typeof args.workspacePath === 'string' && args.workspacePath.trim()
+                ? args.workspacePath.trim()
+                : defaultWorkspace ?? process.cwd();
             const result = await runtime.runParallel({
               goal,
               workspacePath,
@@ -304,7 +304,10 @@ export function createMcpHandler(runtime: HeadlessShift, version: string, defaul
 
           if (name === 'shift_parallel_run') {
             const goal = typeof args.goal === 'string' ? args.goal : '';
-            const workspacePath = resolveWorkspace(args.workspacePath);
+            const workspacePath =
+              typeof args.workspacePath === 'string' && args.workspacePath.trim()
+                ? args.workspacePath.trim()
+                : defaultWorkspace ?? process.cwd();
             const result = await runtime.runParallel({
               goal,
               workspacePath,

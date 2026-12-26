@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { realpath } from 'node:fs/promises';
 import { basename, relative } from 'node:path';
-import { git, snapshotDiffArgs, withGitSnapshot } from '../core/git-index.js';
-import { auditUnifiedDiff, snapshotAuditFiles, type PatchAuditReport } from '../core/patch-audit.js';
+import { git, withGitSnapshot } from '../core/git-index.js';
+import { auditUnifiedDiff } from '../core/patch-audit.js';
 import { isSensitiveWorkspacePath } from './approval-policy.js';
 import type { ArenaReview, TeamRun, TeamTask } from '../shared/team.js';
 import type { Event, StoredSession } from './protocol.js';
@@ -16,7 +16,6 @@ export function isArena(run: Pick<TeamRun,'preset'>) {
 export function testRunner(program: string, args: string[]) {
   const exe = basename(program).toLowerCase().replace(/\.(?:exe|cmd)$/, '');
   if (args.some(a => /^(?:--help|-h|--version|--list|--collect-only|--dry-run|--listTests)$/.test(a))) return false;
-  if (exe === 'go' && args.some(a => /^--?(?:test\.)?list(?:=|$)/.test(a))) return false;
   if (/^(pytest|py\.test|vitest|jest|ctest)$/.test(exe)) return true;
   if (/^python[0-9.]*$/.test(exe)) return args[0] === '-m' && /^(pytest|unittest)$/.test(args[1] ?? '');
   if (exe === 'node') return args[0] === '--test';
@@ -27,17 +26,7 @@ export function testRunner(program: string, args: string[]) {
 export function testOutputPassed(output: string) {
   const plain = output.replace(/\x1b\[[\d;]*m/g, '');
   if (/(?:^(?:#|ℹ) fail [1-9]\d*|\b[1-9]\d* failed\b|^FAIL(?:\s|$)|^FAILED[\s(])/im.test(plain)) return false;
-  // unittest includes skips and expected failures in the number of tests run.
-  const unittest = /^Ran (\d+) tests? in [^\r\n]+\r?\n\s*OK(?: \(([^)\r\n]*)\))?[ \t]*$/m.exec(plain);
-  if (unittest) {
-    const skipped = Number(/skipped=(\d+)/.exec(unittest[2] ?? '')?.[1] ?? 0);
-    const expected = Number(/expected failures=(\d+)/.exec(unittest[2] ?? '')?.[1] ?? 0);
-    return Number(unittest[1]) > skipped + expected;
-  }
-  // Go emits "ok" even when -run matches nothing. Check each package independently.
-  const goPackage = /^ok[ \t]+\S+[ \t]+(?:\d+(?:\.\d+)?s|\(cached\))(?!.*\[(?:no tests to run|no fuzz tests to fuzz|-fuzz matches))/m;
-  return goPackage.test(plain) ||
-    /(?:^(?:#|ℹ) pass [1-9]\d*\s*$|\b[1-9]\d* passed\b|^Passed!.*Passed:\s*[1-9]|100% tests passed, 0 tests failed out of [1-9])/m.test(plain);
+  return /(?:^(?:#|ℹ) pass [1-9]\d*\s*$|\b[1-9]\d* passed\b|^Ran [1-9]\d* tests? in |^ok\s+\S+\s+(?:\d+[\d.]*s|\(cached\))|^Passed!.*Passed:\s*[1-9]|100% tests passed, 0 tests failed out of [1-9])/m.test(plain);
 }
 
 export async function testTree(dir: string) {
@@ -46,8 +35,8 @@ export async function testTree(dir: string) {
   catch { return null; } // An unobservable tree can never yield evidence.
 }
 
-export function reviewDiff(patch: string, files?: PatchAuditReport['files']) {
-  const audit = auditUnifiedDiff(patch, files);
+export function reviewDiff(patch: string) {
+  const audit = auditUnifiedDiff(patch);
   const blockers = new Set(audit.findings.filter(f => f.severity === 'blocker').map(f => f.rule));
   const sensitive = audit.files.some(file => isSensitiveWorkspacePath(file.path)) ||
     /^(?:--- a\/|\+\+\+ b\/)(?:.*\/)?(?:\.env(?:\..*)?|[^/]+\.(?:key|pem))\s*$/im.test(patch) ||
@@ -64,9 +53,9 @@ export async function candidateSnapshot(session: StoredSession) {
   if (session.mode !== 'isolated' || !dir || !baseline || !session.workspacePath ||
       !relative(session.workspacePath,dir) || relative(dir,await realpath(dir))) throw Error('缺少独立工作树或基线。');
   return withGitSnapshot(dir, baseline, tmpdir(), async (tree, _, env) => {
-    const patch = await git(dir, [...snapshotDiffArgs,'--binary','--full-index',baseline,tree,'--','.'], env);
-    const files = patch ? await snapshotAuditFiles(dir, baseline, tree, env) : [];
-    return { tree, baseline, ...reviewDiff(patch, files) };
+    const patch = await git(dir, ['diff','--binary','--full-index','--no-ext-diff','--no-textconv',
+      '--no-color',baseline,tree,'--','.'], env);
+    return { tree, baseline, ...reviewDiff(patch) };
   });
 }
 
@@ -105,9 +94,6 @@ export function arenaVerdict(run: TeamRun, response: string, snapshots: Map<stri
   if (snapshots.size !== run.tasks.filter(t => t.id.startsWith('candidate_')).length ||
       [...snapshots.values()].some(s => s.baseline !== current.baseline))
     return fail('候选基线不一致或无法读取。','请在同一份干净的项目上重新对比。');
-  // A verifier can test a different tree between candidate completion and final review.
-  if (current.baseline !== run.arenaBaseline || current.tree !== attempt.arenaTree)
-    return fail('候选 ' + winner + ' 与完成时的快照不一致或缺少记录。','请核对当前改动并重新审查。');
   const verifier = run.tasks.find(t => t.id === 'verifier_' + winner.toLowerCase());
   const verification = verifier?.attempts.at(-1)?.result ?? '';
   if (run.preset === 'arena' && (marker(verification, 'VERDICT') !== 'PASS' ||

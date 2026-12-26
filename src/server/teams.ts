@@ -43,11 +43,6 @@ const signature = (value: unknown) => createHash('sha256').update(JSON.stringify
 function deliveryVersion(run: TeamRun) {
   return signature(run.tasks.map(t => [t.id, t.status, t.attempts.at(-1)?.sessionId]));
 }
-export function currentPlannerDelivery(run: TeamRun) {
-  const planner = run.planning.at(-1);
-  return planner?.status === 'completed' && planner.result && run.plannerDelivery === deliveryVersion(run)
-    ? planner : undefined;
-}
 function workerOutcome(run: TeamRun) {
   const completed = new Set(run.tasks.filter(t => t.status === 'completed').map(t => t.id));
   if (run.tasks.some(t => t.status === 'running' || (t.status === 'queued' && t.dependsOn.every(id => completed.has(id))))) return null;
@@ -55,9 +50,6 @@ function workerOutcome(run: TeamRun) {
 }
 function attemptFor(run: TeamRun, taskId: string | null) {
   return (taskId === null ? run.planning : run.tasks.find((t) => t.id === taskId)?.attempts)?.at(-1);
-}
-function summaryFailed(run: TeamRun) {
-  return run.plannerDelivery === deliveryVersion(run) && run.planning.at(-1)?.status !== 'completed';
 }
 
 export class Teams {
@@ -299,7 +291,6 @@ export class Teams {
         const receipt = signature([run.status, planner?.sessionId,
           ...run.tasks.map(t => [t.status, t.attempts.at(-1)?.sessionId])]);
         if (receipt !== run.parentReceipt) {
-          const delivery = currentPlannerDelivery(run);
           if (run.dispatched && !run.automatic) {
             this.store.event(parentId, run.id, 'team.finished', { runId:run.id, status:run.status });
           } else if (arenaRun(run)) {
@@ -316,8 +307,8 @@ export class Teams {
               : [review?.summary ?? '并行工作已停止。', conclusion].filter(Boolean).join('\n\n');
             this.store.event(parentId, run.id, 'assistant.message', { text, teamRunId:run.id,
               ...(review?.deliverySessionId ? {deliverySessionId:review.deliverySessionId} : {}) });
-          } else if (delivery) {
-            this.store.event(parentId, run.id, 'assistant.message', { text: delivery.result, teamRunId: run.id, ...(delivery.deliverySessionId ? { deliverySessionId:delivery.deliverySessionId } : {}) });
+          } else if (planner?.status === 'completed' && planner.result && run.plannerDelivery === deliveryVersion(run)) {
+            this.store.event(parentId, run.id, 'assistant.message', { text: planner.result, teamRunId: run.id, ...(planner.deliverySessionId ? { deliverySessionId:planner.deliverySessionId } : {}) });
           } else {
             const delivered = run.tasks.filter(t => t.status === 'completed');
             const consumed = new Set(delivered.flatMap(t => t.dependsOn));
@@ -784,14 +775,7 @@ export class Teams {
         if (occupied.has(t.workerId)) continue;
         const worker = run.workers.find((w) => w.id === t.workerId)!;
         const shared = this.sharedPath(run, t);
-        let nativeWrites = false;
-        try {
-          nativeWrites = !this.taskIsolated(run, t) && run.mode !== 'plan' && t.access !== 'read' && this.nativeWrites(worker);
-        } catch (error) {
-          if (!(error instanceof ApiError && error.code === 'connection_missing')) throw error;
-          // An idle connection can be removed while dependencies run. Let send()
-          // report the missing selection as a failed attempt for this worker.
-        }
+        const nativeWrites = !this.taskIsolated(run, t) && run.mode !== 'plan' && t.access !== 'read' && this.nativeWrites(worker);
         if (
           shared &&
           [...this.jobs.values()].some((j) => j.sharedPath && (nativeWrites || j.nativeWrites) && pathsOverlap(j.sharedPath, shared))
@@ -799,11 +783,12 @@ export class Teams {
           waitingForWorkspace = true;
           continue;
         }
-        this.launch(run, t, worker, nativeWrites);
+        this.launch(run, t, worker);
         occupied.add(t.workerId);
       }
       if (!this.hasLive(run.id) && !waitingForWorkspace) {
-        run.status = !summaryFailed(run) && workerOutcome(run) === 'completed' ? 'completed' : 'failed';
+        const summaryFailed = run.plannerDelivery === deliveryVersion(run) && run.planning.at(-1)?.status !== 'completed';
+        run.status = !summaryFailed && workerOutcome(run) === 'completed' ? 'completed' : 'failed';
         this.save(run);
       }
     }
@@ -858,7 +843,7 @@ export class Teams {
     return kind === 'routing-group' ? !!this.engine.connections.group(model.connectionId)?.connectionIds
       .some(id => native(this.engine.connections.get(id).kind)) : native(kind);
   }
-  private launch(run: TeamRun, task: TeamTask | null, model: TeamModel, nativeWrites = false) {
+  private launch(run: TeamRun, task: TeamTask | null, model: TeamModel) {
     const sessionId = randomUUID();
     const a: Attempt = {
       connectionId: model.connectionId,
@@ -876,12 +861,13 @@ export class Teams {
       task.status = 'running';
       task.attempts.push(a);
     } else run.planning.push(a);
+    const isolated = this.taskIsolated(run, task);
     const job: Job = {
       runId: run.id,
       taskId: task?.id ?? null,
       sessionId,
       sharedPath: task ? this.sharedPath(run, task) : null,
-      nativeWrites,
+      nativeWrites: !!task && !isolated && run.mode !== 'plan' && task.access !== 'read' && this.nativeWrites(model),
       stopped: false,
     };
     this.jobs.set(sessionId, job);
@@ -903,7 +889,6 @@ export class Teams {
     return snapshots;
   }
   private async send(job: Job, run: TeamRun, task: TeamTask | null, model: TeamModel) {
-    this.engine.connections.selection(model.connectionId, model.model);
     if (run.workspacePath && path.relative(run.workspacePath, await realpath(run.workspacePath)) !== '')
       throw new Error('工作目录指向已发生变化。');
     const worker = task ? run.workers.find((w) => w.id === task.workerId) : null;
@@ -1175,11 +1160,9 @@ export class Teams {
         changed = true;
       }
       if (run.status === 'running' || run.status === 'planning') {
-        if (run.tasks.length && run.tasks.every(t => t.status === 'completed')) {
-          run.status = summaryFailed(run) || (arenaRun(run) && !run.arenaReview) ? 'failed' : 'completed';
-        } else {
-          run.status = 'paused';
-        }
+        run.status =
+          run.tasks.length && run.tasks.every((t) => t.status === 'completed')
+            ? arenaRun(run) && !run.arenaReview ? 'failed' : 'completed' : 'paused';
         changed = true;
       }
       if (changed) this.save(run);

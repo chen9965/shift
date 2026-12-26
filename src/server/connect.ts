@@ -59,7 +59,7 @@ export class Connect {
   private endpoint(input: unknown): { id: string; created: boolean } {
     const p = connectionInput.parse(input);
     if (!('baseUrl' in p)) fail(400, 'connect_protocol', '请选择服务商或指定 API 地址。');
-    if (p.envName && !process.env[p.envName]?.trim())
+    if (p.envName && !process.env[p.envName])
       fail(409, 'missing_key', 'Shift 未检测到该环境变量。请设置后重新启动 Shift 服务。');
     const url = apiRoot(p.baseUrl, p.kind);
     const same = this.matches(p.kind, url).filter(r => r.label === p.label);

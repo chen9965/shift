@@ -51,7 +51,7 @@ Web UI Options:
 
 Arena / MCP Options:
       --tier <fast|full>  Arena tier: fast (5 seats, 2 worktrees) or full (12 seats, 3 worktrees + diff matrix)
-      --connection <id>   Connection ID or unique label. A protocol cannot select an opt-in relay.
+      --connection <id>   Connection ID, label, or provider kind (uses configured selection if omitted)
       --model <id>        Model ID override (e.g. deepseek-chat, qwen3-coder)
       --read-only         Run analysis only without writing files
       --json              Print structured JSON output (for shift arena)

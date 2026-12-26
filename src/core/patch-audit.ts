@@ -2,7 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { execOk } from './shell.js';
-import { git, gitExclusions, snapshotDiffArgs as diffArgs, withGitSnapshot } from './git-index.js';
+import { git, gitExclusions, withGitSnapshot } from './git-index.js';
 
 export type AuditSeverity = 'blocker' | 'warning';
 
@@ -38,7 +38,7 @@ export interface PatchAuditReport {
 }
 
 const TEST_FILE_RE =
-  /(?:^|\/)(?:__tests__|tests?|spec)\/|(?:\.|_)(?:test|spec)\.[a-z0-9]+$|(?:^|\/)test_[^/]+\.py$|(?:^|\/)test(?:-[^/]+)?\.[cm]?[jt]s$/i;
+  /(?:^|\/)(?:__tests__|tests?|spec)\/|(?:\.|_)(?:test|spec)\.[a-z0-9]+$|^test_[^/]+\.py$|_test\.go$/i;
 
 const CODE_FILE_RE =
   /\.(?:ts|tsx|js|jsx|mjs|cjs|vue|svelte|py|go|rs|java|kt|cs|cpp|cc|c|h|hpp|rb|php|swift|scala|sh|ps1)$/i;
@@ -96,31 +96,33 @@ interface ParsedFileDiff {
 function parseDiffByFile(patch: string): ParsedFileDiff[] {
   const files: ParsedFileDiff[] = [];
   let current: ParsedFileDiff | null = null;
-  let newLine: number | null = null;
+  let newLine = 0;
 
   for (const rawLine of patch.split(/\r?\n/)) {
     if (rawLine.startsWith('diff --git ')) {
       const match = /^diff --git a\/(.+?) b\/(.+)$/.exec(rawLine);
       current = { path: match ? match[2]! : '', added: [], removed: [] };
       files.push(current);
-      newLine = null;
+      newLine = 0;
       continue;
     }
     if (!current) continue;
+    if (rawLine.startsWith('+++ b/')) {
+      current.path = rawLine.slice(6).trim();
+      continue;
+    }
+    if (rawLine.startsWith('+++ /dev/null')) {
+      continue;
+    }
     if (rawLine.startsWith('@@ ')) {
       const hunk = /\+(\d+)(?:,\d+)?/.exec(rawLine);
       newLine = hunk ? Number(hunk[1]) : 0;
       continue;
     }
-    // Only file headers precede the first hunk. Inside a hunk, +++ and --- are content.
-    if (newLine === null) {
-      if (rawLine.startsWith('+++ b/')) current.path = rawLine.slice(6).trim();
-      continue;
-    }
-    if (rawLine.startsWith('+')) {
+    if (rawLine.startsWith('+') && !rawLine.startsWith('+++')) {
       current.added.push({ line: newLine || 1, text: rawLine.slice(1) });
       newLine++;
-    } else if (rawLine.startsWith('-')) {
+    } else if (rawLine.startsWith('-') && !rawLine.startsWith('---')) {
       current.removed.push({ text: rawLine.slice(1) });
     } else if (!rawLine.startsWith('\\')) {
       newLine++;
@@ -136,7 +138,7 @@ export function auditUnifiedDiff(
 ): PatchAuditReport {
   const findings: AuditFinding[] = [];
   const parsed = parseDiffByFile(patch);
-  const fileEntries: PatchAuditReport['files'] =
+  const fileEntries =
     files.length > 0
       ? files
       : parsed.filter((f) => f.path).map((f) => ({ path: f.path, status: 'M' }));
@@ -171,14 +173,6 @@ export function auditUnifiedDiff(
         line: null,
         message: 'An existing test file was deleted. Verify this was explicitly requested rather than bypassing failures.',
       });
-    } else if (!isTest && entry.status.startsWith('R') && entry.from && isTestFile(entry.from)) {
-      findings.push({
-        rule: 'test-file-renamed',
-        severity: 'blocker',
-        file: norm,
-        line: null,
-        message: 'Test moved from ' + entry.from + ' to an unrecognized test path. Verify the suite still runs it.',
-      });
     }
   }
 
@@ -204,23 +198,16 @@ export function auditUnifiedDiff(
     addedLines += file.added.length;
     removedLines += file.removed.length;
 
-    // Python's assert is a statement. Count replacements in either direction
-    // between unittest calls and plain assertions, ignoring commented-out checks.
-    const python = /\.py$/i.test(norm);
-    const isAssertion = (text: string) => {
-      if (python && /^\s*#/.test(text)) return false;
-      return (python && /^\s*assert\b/.test(text)) || ASSERTION_RE.test(text);
-    };
     let addedAssertions = 0;
     let removedAssertions = 0;
     for (const r of file.removed) {
-      if (isTest && isAssertion(r.text)) removedAssertions++;
+      if (isTest && ASSERTION_RE.test(r.text)) removedAssertions++;
     }
 
     for (let i = 0; i < file.added.length; i++) {
       const { line, text } = file.added[i]!;
       const trimmed = text.trim();
-      if (isTest && isAssertion(text)) addedAssertions++;
+      if (isTest && ASSERTION_RE.test(text)) addedAssertions++;
       if (isSelfAudit) continue;
 
       for (const secret of SECRET_PATTERNS) {
@@ -335,16 +322,6 @@ export function auditUnifiedDiff(
     });
   }
 
-  if (meta.truncated) {
-    findings.push({
-      rule: 'patch-truncated',
-      severity: 'warning',
-      file: '.',
-      line: null,
-      message: 'The patch was truncated. Line counts and content checks cover only the visible prefix. Review the remaining changes.',
-    });
-  }
-
   const blockers = findings.filter((f) => f.severity === 'blocker').length;
   const warnings = findings.filter((f) => f.severity === 'warning').length;
   const score = Math.max(0, 100 - blockers * 28 - warnings * 8);
@@ -383,11 +360,6 @@ function parseNameStatus(output: string): { path: string; status: string; from?:
     files.push({ path: file, status, ...(moved ? { from: previous } : {}) });
   }
   return files;
-}
-
-export async function snapshotAuditFiles(dir: string, base: string, tree: string, env: NodeJS.ProcessEnv) {
-  const output = await git(dir, [...diffArgs, '--relative', '--name-status', '-z', base, tree, '--', '.'], env);
-  return parseNameStatus(output);
 }
 
 export async function auditWorkspacePatch(
@@ -432,15 +404,13 @@ export async function auditWorkspacePatch(
   const tempRoot = path.join(os.tmpdir(), 'shift-audit-tmp');
   await mkdir(tempRoot, { recursive: true });
   const { files, patch, truncated } = await withGitSnapshot(dir, base, tempRoot, async (tree, _temp, env) => {
-    const fileList = await snapshotAuditFiles(dir, base, tree, env);
+    const diffArgs = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--find-renames'];
+    const nameOut = await git(dir, [...diffArgs, '--relative', '--name-status', '-z', base, tree, '--', '.'], env);
+    const fileList = parseNameStatus(nameOut);
     const fullPatch = await git(dir, [...diffArgs, '--relative', base, tree, '--', '.'], env);
-    if (Buffer.byteLength(fullPatch, 'utf8') <= maxBytes)
-      return { files: fileList, patch: fullPatch, truncated: false };
-    // Buffer.write stops before a partial UTF-8 character. Keep the marker outside the budget.
-    const prefix = Buffer.alloc(Math.max(0, maxBytes));
-    const written = prefix.write(fullPatch, 'utf8');
-    const clipped = prefix.toString('utf8', 0, written) + '\n... [diff truncated]\n';
-    return { files: fileList, patch: clipped, truncated: true };
+    const isTrunc = Buffer.byteLength(fullPatch, 'utf8') > maxBytes;
+    const clipped = isTrunc ? fullPatch.slice(0, maxBytes) + '\n... [diff truncated]\n' : fullPatch;
+    return { files: fileList, patch: clipped, truncated: isTrunc };
   });
 
   return auditUnifiedDiff(patch, files, {

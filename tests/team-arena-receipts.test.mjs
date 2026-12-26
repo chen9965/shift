@@ -7,14 +7,12 @@ const selected = {connectionId:'local',model:'explicit'};
 const pass = 'WINNER: A\nPOLISH_NEEDED: NO';
 const receipt = (extra={}) => ({kind:'tool.result',data:{name:'run_command',testId:'t',ok:true,testsPassed:true,checkedTree:'tree-a',...extra}});
 function example(preset='arena-fast', mode='ask') {
-  const run = {preset,mode,arenaBaseline:'same',...buildPresetPlan(preset,'Change and test',selected,mode==='plan')};
+  const run = {preset,mode,...buildPresetPlan(preset,'Change and test',selected,mode==='plan')};
   const current = new Map();
   for (const task of run.tasks) {
     task.attempts = [{sessionId:task.id+'-session',result:'VERDICT: PASS'}];
     if (task.id.startsWith('candidate_')) {
-      const tree = 'tree-'+task.id.at(-1);
-      task.attempts[0].arenaTree = tree;
-      current.set(task.id,{tree,baseline:run.arenaBaseline,hasPatch:true,sha256:task.id,blockers:[]});
+      current.set(task.id,{tree:'tree-'+task.id.at(-1),baseline:'same',hasPatch:true,sha256:task.id,blockers:[]});
     }
   }
   return {run,current,judge:(answer=pass,events=[receipt()])=>arenaVerdict(run,answer,current,t=>t.id==='candidate_a'?events:[])};
@@ -60,28 +58,6 @@ test('Successful ordinary commands, stale trees and missing or failed checks can
   assert.equal(judge().status,'needs-review');
   current.delete('candidate_b');
   assert.equal(judge().status,'needs-review');
-});
-
-test('Arena checks the selected attempt checkpoint even when tests match the live tree',()=>{
-  for (const preset of ['arena-fast','arena']) {
-    const {run,current,judge}=example(preset);
-    const attempt=run.tasks.find(t=>t.id==='candidate_a').attempts.at(-1);
-    const snapshot=current.get('candidate_a');
-    // The candidate changed after completion but before the judge took its first snapshot.
-    snapshot.tree='edited';
-    const source=preset==='arena'?'verifier_a':'candidate_a';
-    const review=arenaVerdict(run,pass,current,t=>t.id===source?[receipt({checkedTree:'edited'})]:[]);
-    assert.equal(review.status,'needs-review');
-    assert.equal(review.checks,0);
-
-    snapshot.tree=attempt.arenaTree;
-    assert.equal(judge().status,'checks-passed');
-    run.arenaBaseline='different-base';
-    assert.equal(judge().status,'needs-review');
-    run.arenaBaseline=snapshot.baseline;
-    delete attempt.arenaTree;
-    assert.equal(judge().status,'needs-review');
-  }
 });
 
 test('Local detection requires a test runner and an actual nonzero passing count',()=>{

@@ -66,12 +66,8 @@ const specs = {
     schema: z.object({ path: z.string().default('.') }),
   },
   read_file: {
-    description: 'Read a UTF-8 file and its full SHA-256. If truncated, pass nextOffset as offset and sha256 as expectedHash to continue. Read every page before replacing the file.',
-    schema: z.object({
-      path: shortPath,
-      offset: z.number().int().nonnegative().optional(),
-      expectedHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
-    }),
+    description: 'Read a UTF-8 file and its SHA-256 before modifying it.',
+    schema: z.object({ path: shortPath }),
   },
   search_text: {
     description: 'Search workspace text for a literal string.',
@@ -333,24 +329,16 @@ async function command(cwd: string, program: string, args: string[], signal: Abo
     detached: process.platform !== 'win32',
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  let timedOut = false;
-  const collect = (stream: NodeJS.ReadableStream) => {
-    const result = { text: '', truncated: false };
-    // Decode across chunks and measure the same units we slice. A false truncation
-    // flag would disqualify a complete test run from Arena evidence.
-    stream.setEncoding('utf8').on('data', (chunk: string) => {
-      if (result.truncated) return;
-      let remaining = 32000 - result.text.length;
-      if (chunk.length > remaining) {
-        result.truncated = true;
-        if (remaining && /[\uDC00-\uDFFF]/.test(chunk[remaining]!)) remaining--;
-      }
-      result.text += chunk.slice(0, remaining);
-    });
-    return result;
+  let stdout = '',
+    stderr = '',
+    limited = false,
+    timedOut = false;
+  const collect = (s: string, b: Buffer) => {
+    if (s.length + b.length > 32000) limited = true;
+    return s.length >= 32000 ? s : (s + b.toString('utf8')).slice(0, 32000);
   };
-  const stdout = collect(child.stdout);
-  const stderr = collect(child.stderr);
+  child.stdout.on('data', (b) => (stdout = collect(stdout, b)));
+  child.stderr.on('data', (b) => (stderr = collect(stderr, b)));
   const stop = () => {
     stopChild(child);
     if (process.platform !== 'win32' && child.pid && (child.exitCode !== null || child.signalCode !== null)) {
@@ -370,8 +358,7 @@ async function command(cwd: string, program: string, args: string[], signal: Abo
       child.once('close', resolve);
     });
     signal.throwIfAborted();
-    return { cwd, program, args, stdout: stdout.text, stderr: stderr.text, exitCode: code, timedOut,
-      truncated: stdout.truncated || stderr.truncated };
+    return { cwd, program, args, stdout, stderr, exitCode: code, timedOut, truncated: limited };
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort', stop);
@@ -442,22 +429,14 @@ export async function runTool(
           break;
         }
         case 'read_file': {
-          const { path: p, offset = 0, expectedHash } = specs.read_file.schema.parse(input);
+          const { path: p } = specs.read_file.schema.parse(input);
           const bytes = await readBytes(await checked(root, partsOf(p)));
-          const sha256 = digest(bytes);
-          if (expectedHash && sha256 !== expectedHash) throw new Error('文件内容已经改变，请从头重新读取。');
           const text = decode(bytes);
-          // Offsets use UTF-16 code units. Keep both halves of a surrogate pair on the same page.
-          const splitsPair = (at: number) => /[\uDC00-\uDFFF]/.test(text[at] ?? '');
-          if (offset > text.length || splitsPair(offset)) throw new Error('读取位置无效，请使用上页返回的 nextOffset。');
-          let end = Math.min(offset + 100000, text.length);
-          if (splitsPair(end)) end--;
           result = {
             path: p,
-            sha256,
-            text: text.slice(offset, end),
-            truncated: end < text.length,
-            nextOffset: end < text.length ? end : null,
+            sha256: digest(bytes),
+            text: text.slice(0, 100000),
+            truncated: text.length > 100000,
           };
           break;
         }

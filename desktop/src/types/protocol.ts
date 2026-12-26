@@ -363,7 +363,6 @@ export interface PlanItem {
 }
 
 export interface TextEventData {
-  snapshot?: boolean;
   teamRunId?: string;
   text: string;
 }
