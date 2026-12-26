@@ -322,6 +322,16 @@ export function auditUnifiedDiff(
     });
   }
 
+  if (meta.truncated) {
+    findings.push({
+      rule: 'patch-truncated',
+      severity: 'warning',
+      file: '.',
+      line: null,
+      message: 'The patch was truncated. Line counts and content checks cover only the visible prefix. Review the remaining changes.',
+    });
+  }
+
   const blockers = findings.filter((f) => f.severity === 'blocker').length;
   const warnings = findings.filter((f) => f.severity === 'warning').length;
   const score = Math.max(0, 100 - blockers * 28 - warnings * 8);
