@@ -66,8 +66,12 @@ const specs = {
     schema: z.object({ path: z.string().default('.') }),
   },
   read_file: {
-    description: 'Read a UTF-8 file and its SHA-256 before modifying it.',
-    schema: z.object({ path: shortPath }),
+    description: 'Read a UTF-8 file and its full SHA-256. If truncated, pass nextOffset as offset and sha256 as expectedHash to continue. Read every page before replacing the file.',
+    schema: z.object({
+      path: shortPath,
+      offset: z.number().int().nonnegative().optional(),
+      expectedHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    }),
   },
   search_text: {
     description: 'Search workspace text for a literal string.',
@@ -429,14 +433,22 @@ export async function runTool(
           break;
         }
         case 'read_file': {
-          const { path: p } = specs.read_file.schema.parse(input);
+          const { path: p, offset = 0, expectedHash } = specs.read_file.schema.parse(input);
           const bytes = await readBytes(await checked(root, partsOf(p)));
+          const sha256 = digest(bytes);
+          if (expectedHash && sha256 !== expectedHash) throw new Error('文件内容已经改变，请从头重新读取。');
           const text = decode(bytes);
+          // Offsets use UTF-16 code units. Keep both halves of a surrogate pair on the same page.
+          const splitsPair = (at: number) => /[\uDC00-\uDFFF]/.test(text[at] ?? '');
+          if (offset > text.length || splitsPair(offset)) throw new Error('读取位置无效，请使用上页返回的 nextOffset。');
+          let end = Math.min(offset + 100000, text.length);
+          if (splitsPair(end)) end--;
           result = {
             path: p,
-            sha256: digest(bytes),
-            text: text.slice(0, 100000),
-            truncated: text.length > 100000,
+            sha256,
+            text: text.slice(offset, end),
+            truncated: end < text.length,
+            nextOffset: end < text.length ? end : null,
           };
           break;
         }
