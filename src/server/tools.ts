@@ -333,16 +333,24 @@ async function command(cwd: string, program: string, args: string[], signal: Abo
     detached: process.platform !== 'win32',
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  let stdout = '',
-    stderr = '',
-    limited = false,
-    timedOut = false;
-  const collect = (s: string, b: Buffer) => {
-    if (s.length + b.length > 32000) limited = true;
-    return s.length >= 32000 ? s : (s + b.toString('utf8')).slice(0, 32000);
+  let timedOut = false;
+  const collect = (stream: NodeJS.ReadableStream) => {
+    const result = { text: '', truncated: false };
+    // Decode across chunks and measure the same units we slice. A false truncation
+    // flag would disqualify a complete test run from Arena evidence.
+    stream.setEncoding('utf8').on('data', (chunk: string) => {
+      if (result.truncated) return;
+      let remaining = 32000 - result.text.length;
+      if (chunk.length > remaining) {
+        result.truncated = true;
+        if (remaining && /[\uDC00-\uDFFF]/.test(chunk[remaining]!)) remaining--;
+      }
+      result.text += chunk.slice(0, remaining);
+    });
+    return result;
   };
-  child.stdout.on('data', (b) => (stdout = collect(stdout, b)));
-  child.stderr.on('data', (b) => (stderr = collect(stderr, b)));
+  const stdout = collect(child.stdout);
+  const stderr = collect(child.stderr);
   const stop = () => {
     stopChild(child);
     if (process.platform !== 'win32' && child.pid && (child.exitCode !== null || child.signalCode !== null)) {
@@ -362,7 +370,8 @@ async function command(cwd: string, program: string, args: string[], signal: Abo
       child.once('close', resolve);
     });
     signal.throwIfAborted();
-    return { cwd, program, args, stdout, stderr, exitCode: code, timedOut, truncated: limited };
+    return { cwd, program, args, stdout: stdout.text, stderr: stderr.text, exitCode: code, timedOut,
+      truncated: stdout.truncated || stderr.truncated };
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort', stop);
