@@ -369,7 +369,9 @@ export async function apiTurn(
     }
     const orderedCalls = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c);
     if (!orderedCalls.length) {
-      if (finishReason === 'length' && lengthNudges < 2 && round < 39) {
+      if (finishReason === 'length') {
+        if (lengthNudges >= 2 || round === 39)
+          throw new Error('模型达到输出上限，无法自动续写。请从已有内容继续。');
         lengthNudges++;
         if (responses) {
           if (text) messages.push({ role: 'assistant', content: text });
