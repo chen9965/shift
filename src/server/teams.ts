@@ -784,7 +784,14 @@ export class Teams {
         if (occupied.has(t.workerId)) continue;
         const worker = run.workers.find((w) => w.id === t.workerId)!;
         const shared = this.sharedPath(run, t);
-        const nativeWrites = !this.taskIsolated(run, t) && run.mode !== 'plan' && t.access !== 'read' && this.nativeWrites(worker);
+        let nativeWrites = false;
+        try {
+          nativeWrites = !this.taskIsolated(run, t) && run.mode !== 'plan' && t.access !== 'read' && this.nativeWrites(worker);
+        } catch (error) {
+          if (!(error instanceof ApiError && error.code === 'connection_missing')) throw error;
+          // An idle connection can be removed while dependencies run. Let send()
+          // report the missing selection as a failed attempt for this worker.
+        }
         if (
           shared &&
           [...this.jobs.values()].some((j) => j.sharedPath && (nativeWrites || j.nativeWrites) && pathsOverlap(j.sharedPath, shared))
@@ -792,7 +799,7 @@ export class Teams {
           waitingForWorkspace = true;
           continue;
         }
-        this.launch(run, t, worker);
+        this.launch(run, t, worker, nativeWrites);
         occupied.add(t.workerId);
       }
       if (!this.hasLive(run.id) && !waitingForWorkspace) {
@@ -851,7 +858,7 @@ export class Teams {
     return kind === 'routing-group' ? !!this.engine.connections.group(model.connectionId)?.connectionIds
       .some(id => native(this.engine.connections.get(id).kind)) : native(kind);
   }
-  private launch(run: TeamRun, task: TeamTask | null, model: TeamModel) {
+  private launch(run: TeamRun, task: TeamTask | null, model: TeamModel, nativeWrites = false) {
     const sessionId = randomUUID();
     const a: Attempt = {
       connectionId: model.connectionId,
@@ -869,13 +876,12 @@ export class Teams {
       task.status = 'running';
       task.attempts.push(a);
     } else run.planning.push(a);
-    const isolated = this.taskIsolated(run, task);
     const job: Job = {
       runId: run.id,
       taskId: task?.id ?? null,
       sessionId,
       sharedPath: task ? this.sharedPath(run, task) : null,
-      nativeWrites: !!task && !isolated && run.mode !== 'plan' && task.access !== 'read' && this.nativeWrites(model),
+      nativeWrites,
       stopped: false,
     };
     this.jobs.set(sessionId, job);
@@ -897,6 +903,7 @@ export class Teams {
     return snapshots;
   }
   private async send(job: Job, run: TeamRun, task: TeamTask | null, model: TeamModel) {
+    this.engine.connections.selection(model.connectionId, model.model);
     if (run.workspacePath && path.relative(run.workspacePath, await realpath(run.workspacePath)) !== '')
       throw new Error('工作目录指向已发生变化。');
     const worker = task ? run.workers.find((w) => w.id === task.workerId) : null;
