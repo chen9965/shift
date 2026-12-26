@@ -136,6 +136,14 @@ const ENV_PROVIDER_PRESETS: EnvPreset[] = [
     model: 'deepseek/deepseek-chat',
     priority: 6,
   },
+  {
+    envName: 'TRUSTEDROUTER_API_KEY',
+    label: 'TrustedRouter (env)',
+    kind: 'openai-compatible',
+    baseUrl: 'https://api.trustedrouter.com/v1',
+    model: 'deepseek/deepseek-v4-flash',
+    priority: 7,
+  },
 ];
 
 export class HeadlessShift {

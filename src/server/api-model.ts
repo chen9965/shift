@@ -1,7 +1,7 @@
 import type { Profile } from './connections.js';
 import { runTool, toolsFor, type Context } from './tools.js';
 import type { Event } from './protocol.js';
-import { EndpointFailure, httpFailure, endpointHeaders, sameOriginFetch } from './provider-endpoints.js';
+import { EndpointFailure, httpFailure, endpointHeaders, sameOriginFetch, titleHeaders } from './provider-endpoints.js';
 import { StreamSample } from './stream-metrics.js';
 
 export function history(events: Event[]) {
@@ -127,6 +127,7 @@ async function fetchStreamResponse(
           'Content-Type': 'application/json',
           Accept: 'text/event-stream',
           ...opencodeSticky,
+          ...titleHeaders(url),
           ...endpointHeaders('openai-compatible', key),
         },
         body: JSON.stringify(payload),

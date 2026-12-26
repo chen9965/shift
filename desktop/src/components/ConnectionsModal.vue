@@ -211,6 +211,7 @@ const POPULAR_PROVIDER_ORDER = [
   'api:anthropic',
   'api:google',
   'api:openrouter',
+  'api:trustedrouter',
   'api:moonshotai',
   'api:minimax',
   'api:zai',

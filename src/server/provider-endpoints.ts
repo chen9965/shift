@@ -155,6 +155,10 @@ export function endpointHeaders(kind: Kind, key?: string): Record<string, string
   if (kind === 'google-generative') return { ...client, ...(key ? { 'x-goog-api-key': key } : {}) };
   return { ...client, ...(key ? { Authorization: 'Bearer ' + key } : {}) };
 }
+/** App name for TrustedRouter's usage attribution; no other host receives it. */
+export function titleHeaders(url: string | URL): Record<string, string> {
+  return new URL(url).hostname === 'api.trustedrouter.com' ? { 'X-Title': 'Shift' } : {};
+}
 export class EndpointFailure extends Error {
   constructor(
     readonly status: number,
