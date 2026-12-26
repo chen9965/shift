@@ -2,7 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { execOk } from './shell.js';
-import { git, gitExclusions, withGitSnapshot } from './git-index.js';
+import { git, gitExclusions, snapshotDiffArgs as diffArgs, withGitSnapshot } from './git-index.js';
 
 export type AuditSeverity = 'blocker' | 'warning';
 
@@ -369,8 +369,6 @@ function parseNameStatus(output: string): { path: string; status: string; from?:
   }
   return files;
 }
-
-const diffArgs = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--find-renames'];
 
 export async function snapshotAuditFiles(dir: string, base: string, tree: string, env: NodeJS.ProcessEnv) {
   const output = await git(dir, [...diffArgs, '--relative', '--name-status', '-z', base, tree, '--', '.'], env);

@@ -11,7 +11,7 @@ import {
   worktreePath,
 } from '../core/worktree.js';
 import { execOk } from '../core/shell.js';
-import { git, gitBlob, gitExclusions, privateIndexEnv, withGitSnapshot } from '../core/git-index.js';
+import { git, gitBlob, gitExclusions, privateIndexEnv, snapshotDiffArgs as diffArgs, withGitSnapshot } from '../core/git-index.js';
 import { ShiftError } from '../util/log.js';
 import { fail, reason, type StoredSession } from './protocol.js';
 async function rootOf(dir: string) {
@@ -84,7 +84,6 @@ interface Diff {
 const empty: Diff = {
   isGit: false, files: [], patch: '', truncated: false, baseline: null, comparisonRef: null,
 };
-const diffArgs = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--find-renames'];
 function parseNameStatus(output: string): Diff['files'] {
   const names = output.split('\0');
   const files: Diff['files'] = [];
