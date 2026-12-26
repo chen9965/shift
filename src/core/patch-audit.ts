@@ -204,16 +204,23 @@ export function auditUnifiedDiff(
     addedLines += file.added.length;
     removedLines += file.removed.length;
 
+    // Python's assert is a statement. Count replacements in either direction
+    // between unittest calls and plain assertions, ignoring commented-out checks.
+    const python = /\.py$/i.test(norm);
+    const isAssertion = (text: string) => {
+      if (python && /^\s*#/.test(text)) return false;
+      return (python && /^\s*assert\b/.test(text)) || ASSERTION_RE.test(text);
+    };
     let addedAssertions = 0;
     let removedAssertions = 0;
     for (const r of file.removed) {
-      if (isTest && ASSERTION_RE.test(r.text)) removedAssertions++;
+      if (isTest && isAssertion(r.text)) removedAssertions++;
     }
 
     for (let i = 0; i < file.added.length; i++) {
       const { line, text } = file.added[i]!;
       const trimmed = text.trim();
-      if (isTest && ASSERTION_RE.test(text)) addedAssertions++;
+      if (isTest && isAssertion(text)) addedAssertions++;
       if (isSelfAudit) continue;
 
       for (const secret of SECRET_PATTERNS) {
