@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { realpath } from 'node:fs/promises';
 import { basename, relative } from 'node:path';
-import { git, withGitSnapshot } from '../core/git-index.js';
+import { git, snapshotDiffArgs, withGitSnapshot } from '../core/git-index.js';
 import { auditUnifiedDiff, snapshotAuditFiles, type PatchAuditReport } from '../core/patch-audit.js';
 import { isSensitiveWorkspacePath } from './approval-policy.js';
 import type { ArenaReview, TeamRun, TeamTask } from '../shared/team.js';
@@ -60,8 +60,7 @@ export async function candidateSnapshot(session: StoredSession) {
   if (session.mode !== 'isolated' || !dir || !baseline || !session.workspacePath ||
       !relative(session.workspacePath,dir) || relative(dir,await realpath(dir))) throw Error('缺少独立工作树或基线。');
   return withGitSnapshot(dir, baseline, tmpdir(), async (tree, _, env) => {
-    const patch = await git(dir, ['diff','--binary','--full-index','--no-ext-diff','--no-textconv',
-      '--no-color',baseline,tree,'--','.'], env);
+    const patch = await git(dir, [...snapshotDiffArgs,'--binary','--full-index',baseline,tree,'--','.'], env);
     const files = patch ? await snapshotAuditFiles(dir, baseline, tree, env) : [];
     return { tree, baseline, ...reviewDiff(patch, files) };
   });

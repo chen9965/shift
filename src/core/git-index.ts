@@ -4,6 +4,12 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 const execFileAsync = promisify(execFile);
 export const gitExclusions = [':(top,exclude).shift-worktrees', ':(top,exclude).shift'];
+// The audit parser expects a/ and b/ paths, and git apply requires context.
+// Keep machine-consumed patches independent of the user's diff display settings.
+export const snapshotDiffArgs = [
+  'diff', '--no-color', '--no-ext-diff', '--no-textconv', '--find-renames',
+  '--src-prefix=a/', '--dst-prefix=b/', '--unified=3',
+];
 export async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv) {
   const result = await execFileAsync(
     'git',
