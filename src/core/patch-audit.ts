@@ -421,9 +421,13 @@ export async function auditWorkspacePatch(
   const { files, patch, truncated } = await withGitSnapshot(dir, base, tempRoot, async (tree, _temp, env) => {
     const fileList = await snapshotAuditFiles(dir, base, tree, env);
     const fullPatch = await git(dir, [...diffArgs, '--relative', base, tree, '--', '.'], env);
-    const isTrunc = Buffer.byteLength(fullPatch, 'utf8') > maxBytes;
-    const clipped = isTrunc ? fullPatch.slice(0, maxBytes) + '\n... [diff truncated]\n' : fullPatch;
-    return { files: fileList, patch: clipped, truncated: isTrunc };
+    if (Buffer.byteLength(fullPatch, 'utf8') <= maxBytes)
+      return { files: fileList, patch: fullPatch, truncated: false };
+    // Buffer.write stops before a partial UTF-8 character. Keep the marker outside the budget.
+    const prefix = Buffer.alloc(Math.max(0, maxBytes));
+    const written = prefix.write(fullPatch, 'utf8');
+    const clipped = prefix.toString('utf8', 0, written) + '\n... [diff truncated]\n';
+    return { files: fileList, patch: clipped, truncated: true };
   });
 
   return auditUnifiedDiff(patch, files, {
