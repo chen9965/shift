@@ -21,6 +21,7 @@ export function viewState(store: Store, encodedKey: string, input?: unknown) {
   }
   let schema: z.ZodType = view;
   if (key === 'execution-mode') schema = z.enum(['normal','plan']);
+  else if (key === 'locale') schema = z.enum(['zh-CN', 'en']);
   else if (key === 'approval-policy') schema = approvalPolicy;
   else if (key !== 'view') {
     const [kind, id, extra] = key.split(':');
