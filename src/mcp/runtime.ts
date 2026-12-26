@@ -6,6 +6,7 @@ import path from 'node:path';
 import { headCommit } from '../core/worktree.js';
 import { Store } from '../server/store.js';
 import { Connections } from '../server/connections.js';
+import { ENV_PROVIDER_PRESETS, type EnvPreset } from '../server/provider-presets.js';
 import { SkillMarket } from '../server/market.js';
 import { Engine } from '../server/engine.js';
 import { Teams } from '../server/teams.js';
@@ -77,66 +78,6 @@ export interface RunStatusPayload {
   diffs: RunDiffArtifact[];
   execution: TeamRun['execution'] | null;
 }
-
-interface EnvPreset {
-  envName: string;
-  label: string;
-  kind: 'openai-compatible' | 'anthropic-messages' | 'google-generative';
-  baseUrl: string;
-  model: string;
-  priority: number;
-}
-
-const ENV_PROVIDER_PRESETS: EnvPreset[] = [
-  {
-    envName: 'DEEPSEEK_API_KEY',
-    label: 'DeepSeek (env)',
-    kind: 'openai-compatible',
-    baseUrl: 'https://api.deepseek.com/v1',
-    model: 'deepseek-chat',
-    priority: 1,
-  },
-  {
-    envName: 'OPENROUTER_API_KEY',
-    label: 'OpenRouter (env)',
-    kind: 'openai-compatible',
-    baseUrl: 'https://openrouter.ai/api/v1',
-    model: 'deepseek/deepseek-chat',
-    priority: 2,
-  },
-  {
-    envName: 'OPENAI_API_KEY',
-    label: 'OpenAI (env)',
-    kind: 'openai-compatible',
-    baseUrl: 'https://api.openai.com/v1',
-    model: 'gpt-4.1-mini',
-    priority: 3,
-  },
-  {
-    envName: 'ANTHROPIC_API_KEY',
-    label: 'Anthropic (env)',
-    kind: 'anthropic-messages',
-    baseUrl: 'https://api.anthropic.com',
-    model: 'claude-sonnet-4-5',
-    priority: 4,
-  },
-  {
-    envName: 'GEMINI_API_KEY',
-    label: 'Google Gemini (env)',
-    kind: 'google-generative',
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    model: 'gemini-2.5-flash',
-    priority: 5,
-  },
-  {
-    envName: 'AIMLAPI_API_KEY',
-    label: 'AI/ML API (env)',
-    kind: 'openai-compatible',
-    baseUrl: 'https://api.aimlapi.com/v1',
-    model: 'deepseek/deepseek-chat',
-    priority: 6,
-  },
-];
 
 export class HeadlessShift {
   readonly dataDir: string;
@@ -248,8 +189,11 @@ export class HeadlessShift {
     }
   }
 
-  listConnections(): { connections: Connection[]; recommended: { connectionId: string; model: string } | null } {
-    const connections = this.connections.list();
+  listConnections() {
+    const connections = this.connections.list().map(c => ({
+      ...c,
+      requiresExplicitSelection: this.connections.automaticPriority(c.id) === null,
+    }));
     const recommended = this.resolveSelection(undefined, undefined, false);
     return { connections, recommended };
   }
@@ -260,55 +204,55 @@ export class HeadlessShift {
     throwOnMissing = true,
   ): { connectionId: string; model: string } | null {
     const all = this.connections.list();
-    if (connectionId) {
-      const match = all.find(
-        (c) =>
-          c.id === connectionId ||
-          c.label.toLowerCase() === connectionId.toLowerCase() ||
-          c.kind.toLowerCase() === connectionId.toLowerCase(),
-      );
-      if (!match) {
-        if (throwOnMissing) {
-          throw new Error(`Connection not found: "${connectionId}". Run shift_connections to inspect available connections.`);
-        }
-        return null;
-      }
-      const resolvedModel = model?.trim() || this.connections.chooseModel(match.id) || match.model || '';
-      if (!resolvedModel) {
-        if (throwOnMissing) throw new Error(`Connection "${match.label}" requires an explicit model ID.`);
-        return null;
-      }
-      return { connectionId: match.id, model: resolvedModel };
+    const reject = (message: string) => {
+      if (throwOnMissing) throw new Error(message + ' Run shift_connections and select a connection ID.');
+      return null;
+    };
+    const override = model?.trim();
+    const resolve = (c: Connection, explicitModel?: string | null) => {
+      const selected = explicitModel || this.connections.chooseModel(c.id) || c.model;
+      return selected ? { connectionId: c.id, model: selected } : null;
+    };
+
+    if (connectionId !== undefined) {
+      const name = connectionId.trim().toLowerCase();
+      const exact = all.find(c => c.id === connectionId);
+      // A protocol name is not consent to send work to an arbitrary relay,
+      // even if a connection has been renamed to match that protocol.
+      const byKind = all.filter(c => c.kind === name);
+      const matches = exact ? [exact] : byKind.length
+        ? byKind.filter(c => c.available && this.connections.automaticPriority(c.id) !== null)
+        : all.filter(c => c.label.toLowerCase() === name);
+      if (matches.length > 1) return reject('Ambiguous connection selection.');
+      const match = matches[0];
+      if (!match) return reject('Connection not found or requires explicit selection.');
+      if (!match.available) return reject('Selected connection is unavailable.');
+      return resolve(match, override) ?? reject('Selected connection requires an explicit model ID.');
     }
 
-    const def = this.connections.defaultSelection();
-    if (def) {
-      return { connectionId: def.connectionId, model: model?.trim() || def.model };
+    const saved = this.connections.savedSelection();
+    if (saved) {
+      const match = all.find(c => c.id === saved.connectionId);
+      if (!match?.available) return reject('Saved connection is unavailable.');
+      return resolve(match, override || saved.model) ?? reject('Saved connection requires an explicit model ID.');
     }
 
-    // Prefer fast/cheap configured API connections (e.g. DeepSeek, OpenRouter, custom) before native CLIs
-    const available = all.filter((c) => c.available);
-    const ranked = [...available].sort((a, b) => {
-      const score = (c: Connection) => {
-        if (/deepseek|shift custom/i.test(c.label)) return 0;
-        if (['openai-compatible', 'openai-responses', 'anthropic-messages', 'google-generative'].includes(c.kind)) return 1;
-        if (c.kind === 'routing-group') return 2;
-        return 3;
-      };
-      return score(a) - score(b);
-    });
-
-    for (const candidate of ranked) {
-      const resolvedModel = model?.trim() || this.connections.chooseModel(candidate.id) || candidate.model;
-      if (resolvedModel) return { connectionId: candidate.id, model: resolvedModel };
+    // Equal ranks must not depend on SQLite insertion order or editable labels.
+    let best = Infinity;
+    let selected: { connectionId: string; model: string } | null = null;
+    for (const c of all) {
+      if (!c.available) continue;
+      const rank = this.connections.automaticPriority(c.id);
+      if (rank === null || rank > best) continue;
+      const candidate = resolve(c);
+      if (!candidate) continue;
+      selected = rank === best ? null : candidate;
+      best = rank;
     }
-
-    if (throwOnMissing) {
-      throw new Error(
-        'No available model connection detected. Set DEEPSEEK_API_KEY / OPENAI_API_KEY / OPENROUTER_API_KEY, configure a connection in Shift, or sign in to a local CLI (codex / claude / opencode / agy).',
-      );
-    }
-    return null;
+    if (best < Infinity && !selected) return reject('Multiple connections have equal priority.');
+    if (!selected) return reject('No automatically selectable model connection.');
+    // A model override must not make a different connection eligible.
+    return override ? { ...selected, model: override } : selected;
   }
 
   async runParallel(options: RunParallelOptions): Promise<RunStatusPayload> {
