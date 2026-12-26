@@ -73,6 +73,17 @@ function defaultVerdictLabel(preset: TeamPreset | 'default', score: number): str
   return score >= 7.5 ? 'SHIP IT' : score <= 4.5 ? 'REWRITE NOW' : 'FIX FIRST';
 }
 
+// The release gate requires an explicit decision. Reviewer scores are advisory.
+function patchDecision(text: string, tone?: unknown): { verdict: string; tone: VerdictTone } {
+  const lines = text.trim().split(/\r?\n/).map(line =>
+    cleanLine(line.trim()).replace(/^(?:verdict|裁决|结论)\s*[:：]\s*/i, '').toUpperCase(),
+  );
+  const explicitPass = lines[0] === 'PASS' || lines.at(-1) === 'PASS';
+  if (explicitPass && !lines.some(line => /^(REVISE|FAIL)\b/.test(line)) && tone !== 'fail' && tone !== 'warn')
+    return { verdict: 'PASS', tone: 'pass' };
+  return { verdict: 'REVISE', tone: tone === 'fail' ? 'fail' : 'warn' };
+}
+
 function parseJsonSafe(raw: string): Record<string, unknown> | null {
   try {
     const value = JSON.parse(raw);
@@ -332,9 +343,11 @@ export function parseVerdictFromRun(run: Pick<TeamRun, 'goal' | 'preset' | 'stat
         : 6.5;
 
     const score = clampScore(p.score) ?? avgScore;
-    const verdict =
-      (typeof p.verdict === 'string' && p.verdict.trim()) || defaultVerdictLabel(preset, score);
-    const tone = inferTone(verdict, score, p.tone);
+    const label = typeof p.verdict === 'string' ? p.verdict.trim() : '';
+    const fallback = label || defaultVerdictLabel(preset, score);
+    const { verdict, tone } = preset === 'verify-patch'
+      ? patchDecision(label, p.tone)
+      : { verdict: fallback, tone: inferTone(fallback, score, p.tone) };
     const findings = Array.isArray(p.findings)
       ? p.findings
           .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
@@ -378,8 +391,10 @@ export function parseVerdictFromRun(run: Pick<TeamRun, 'goal' | 'preset' | 'stat
     (criticScores.length
       ? Math.round((criticScores.reduce((sum, v) => sum + v, 0) / criticScores.length) * 10) / 10
       : 6.5);
-  const verdict = defaultVerdictLabel(preset, score);
-  const tone = inferTone(verdict, score);
+  const fallback = defaultVerdictLabel(preset, score);
+  const { verdict, tone } = preset === 'verify-patch'
+    ? patchDecision(finalText)
+    : { verdict: fallback, tone: inferTone(fallback, score) };
   const findings = extractBulletFindings(finalText, 4);
   const headline = extractFirstPunchyLine(finalText, 110) || verdict;
 
