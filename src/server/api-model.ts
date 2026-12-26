@@ -404,6 +404,11 @@ export async function apiTurn(
       if (!text && !anyProgress) throw new Error('模型返回了空结果。');
       return;
     }
+    // Check the whole batch before an earlier call can change the workspace.
+    if (finishReason === 'length')
+      throw new Error('模型达到输出上限，工具调用不完整。本轮工具尚未执行。');
+    if (orderedCalls.some(call => !call.id || !call.name))
+      throw new Error('模型返回了不完整的工具调用。');
     anyProgress = true;
     if (responses) messages.push(...responseItems);
     else
@@ -418,7 +423,6 @@ export async function apiTurn(
         })),
       });
     for (const call of orderedCalls) {
-      if (!call.id || !call.name) throw new Error('模型返回了不完整的工具调用。');
       let args: unknown;
       const trimmedArgs = (call.args || '').trim();
       if (!trimmedArgs) {
