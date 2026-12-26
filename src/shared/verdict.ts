@@ -73,6 +73,17 @@ function defaultVerdictLabel(preset: TeamPreset | 'default', score: number): str
   return score >= 7.5 ? 'SHIP IT' : score <= 4.5 ? 'REWRITE NOW' : 'FIX FIRST';
 }
 
+// The release gate requires an explicit decision. Reviewer scores are advisory.
+function patchDecision(text: string, tone?: unknown): { verdict: string; tone: VerdictTone } {
+  const lines = text.trim().split(/\r?\n/).map(line =>
+    cleanLine(line.trim()).replace(/^(?:verdict|裁决|结论)\s*[:：]\s*/i, '').toUpperCase(),
+  );
+  const explicitPass = lines[0] === 'PASS' || lines.at(-1) === 'PASS';
+  if (explicitPass && !lines.some(line => /^(REVISE|FAIL)\b/.test(line)) && tone !== 'fail' && tone !== 'warn')
+    return { verdict: 'PASS', tone: 'pass' };
+  return { verdict: 'REVISE', tone: tone === 'fail' ? 'fail' : 'warn' };
+}
+
 function parseJsonSafe(raw: string): Record<string, unknown> | null {
   try {
     const value = JSON.parse(raw);
@@ -238,39 +249,29 @@ function workerAvatarSeed(worker: Worker | undefined, taskId: string): string {
   return worker.employeeId || worker.avatarSeed || `shift-worker-${worker.id}`;
 }
 
-function latestCompletedResult(task: TeamTask): string {
-  for (let i = task.attempts.length - 1; i >= 0; i--) {
-    const attempt = task.attempts[i];
-    if (attempt?.status === 'completed' && attempt.result) return attempt.result;
-  }
-  return '';
+function currentResult(task: TeamTask): string {
+  const attempt = task.attempts.at(-1);
+  return task.status === 'completed' && attempt?.status === 'completed' ? attempt.result : '';
 }
 
 export function parseVerdictFromRun(run: Pick<TeamRun, 'goal' | 'preset' | 'status' | 'tasks' | 'workers' | 'finalArtifactTaskId'>): VerdictData | null {
-  if (!run.tasks.length) return null;
-
-  const completedTasks = run.tasks.filter((t) => t.attempts.some((a) => a.status === 'completed' && a.result.trim().length > 0));
-  if (!completedTasks.length) return null;
+  if (run.status !== 'completed') return null;
+  const completedTasks = run.tasks.filter((t) => currentResult(t).trim());
 
   const preset: TeamPreset | 'default' = run.preset ?? 'default';
-  const finalTask: TeamTask | undefined =
-    (run.finalArtifactTaskId ? completedTasks.find((t) => t.id === run.finalArtifactTaskId) : undefined) ??
-    completedTasks.find((t) => !completedTasks.some((other) => other.dependsOn.includes(t.id))) ??
-    completedTasks.at(-1);
+  // Only infer a leaf for older runs without a designated reviewer.
+  const finalTask = run.finalArtifactTaskId
+    ? completedTasks.find(t => t.id === run.finalArtifactTaskId)
+    : completedTasks.find(t => !run.tasks.some(other => other.dependsOn.includes(t.id)));
 
   if (!finalTask) return null;
 
-  const isTerminal = run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled';
-  const finalCompleted = Boolean(run.finalArtifactTaskId && finalTask.id === run.finalArtifactTaskId);
   const verdictCapable = isDreamTeamPreset(run.preset) || run.preset === 'verify-patch';
-  if (!verdictCapable && !finalCompleted) {
-    return null;
-  }
-  if (!finalCompleted && !isTerminal) {
+  if (!verdictCapable && !run.finalArtifactTaskId) {
     return null;
   }
 
-  const finalText = latestCompletedResult(finalTask);
+  const finalText = currentResult(finalTask);
   const extracted = extractVerdictJson(finalText);
   if (!extracted && !verdictCapable) {
     return null;
@@ -281,7 +282,7 @@ export function parseVerdictFromRun(run: Pick<TeamRun, 'goal' | 'preset' | 'stat
 
   const fallbackCritics: VerdictCriticScore[] = (reviewerTasks.length ? reviewerTasks : [finalTask]).slice(0, 4).map((task) => {
     const worker = workersById.get(task.workerId);
-    const result = latestCompletedResult(task);
+    const result = currentResult(task);
     return {
       id: task.id,
       name: worker?.name || task.title || task.id,
@@ -332,9 +333,11 @@ export function parseVerdictFromRun(run: Pick<TeamRun, 'goal' | 'preset' | 'stat
         : 6.5;
 
     const score = clampScore(p.score) ?? avgScore;
-    const verdict =
-      (typeof p.verdict === 'string' && p.verdict.trim()) || defaultVerdictLabel(preset, score);
-    const tone = inferTone(verdict, score, p.tone);
+    const label = typeof p.verdict === 'string' ? p.verdict.trim() : '';
+    const fallback = label || defaultVerdictLabel(preset, score);
+    const { verdict, tone } = preset === 'verify-patch'
+      ? patchDecision(label, p.tone)
+      : { verdict: fallback, tone: inferTone(fallback, score, p.tone) };
     const findings = Array.isArray(p.findings)
       ? p.findings
           .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
@@ -378,8 +381,10 @@ export function parseVerdictFromRun(run: Pick<TeamRun, 'goal' | 'preset' | 'stat
     (criticScores.length
       ? Math.round((criticScores.reduce((sum, v) => sum + v, 0) / criticScores.length) * 10) / 10
       : 6.5);
-  const verdict = defaultVerdictLabel(preset, score);
-  const tone = inferTone(verdict, score);
+  const fallback = defaultVerdictLabel(preset, score);
+  const { verdict, tone } = preset === 'verify-patch'
+    ? patchDecision(finalText)
+    : { verdict: fallback, tone: inferTone(fallback, score) };
   const findings = extractBulletFindings(finalText, 4);
   const headline = extractFirstPunchyLine(finalText, 110) || verdict;
 
