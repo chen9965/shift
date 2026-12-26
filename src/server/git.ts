@@ -249,12 +249,13 @@ async function previewPatchedTree(
   baseTree: string,
   patchFile: string,
   tempDir: string,
+  whitespaceArgs: string[],
 ): Promise<string | null> {
   const scratch = await mkdtemp(path.join(tempDir, 'recover-'));
   try {
     const env = await privateIndexEnv(repo, scratch);
     await git(repo, ['read-tree', baseTree], env);
-    await git(repo, ['apply', '--cached', '--binary', '--', patchFile], env);
+    await git(repo, ['apply', '--cached', ...whitespaceArgs, '--binary', '--', patchFile], env);
     return (await git(repo, ['write-tree'], env)).trim() || null;
   } catch {
     return null;
@@ -340,6 +341,9 @@ export async function apply(
     if ((await git(original, ['symbolic-ref', 'HEAD'])).trim() !== intent.originalRef)
       fail(409, 'moved_branch', '原工作区已经切换分支。');
     const files = await snapshotFiles(dir, base, tree, env);
+    // Keep the reviewed bytes intact, including Markdown hard breaks. Honor reject-only policies.
+    const policy = (await git(original, ['config', '--default=warn', '--get', 'apply.whitespace'])).trim();
+    const whitespaceArgs = /^(fix|strip)$/i.test(policy) ? ['--whitespace=warn'] : [];
     let patchFile: string | null = null;
     const ensurePatch = async () => {
       if (patchFile) return patchFile;
@@ -368,6 +372,7 @@ export async function apply(
               options.acceptedIndexTree,
               candidatePatch,
               temp,
+              whitespaceArgs,
             );
             if (
               expectedStacked &&
@@ -402,9 +407,9 @@ export async function apply(
     }
     const patch = await ensurePatch();
     if (!(await stat(patch)).size) fail(409, 'empty_patch', '没有可以应用的改动。');
-    await runGitApply(original, ['apply', '--check', '--index', '--binary', '--', patch]);
+    await runGitApply(original, ['apply', '--check', '--index', ...whitespaceArgs, '--binary', '--', patch]);
     recordIntent();
-    await runGitApply(original, ['apply', '--index', '--binary', '--', patch]);
+    await runGitApply(original, ['apply', '--index', ...whitespaceArgs, '--binary', '--', patch]);
     const indexTree = (await git(original, ['write-tree'])).trim();
     return { applied: true, indexTree, files };
   });
