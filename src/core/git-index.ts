@@ -25,6 +25,22 @@ export async function gitBlob(cwd: string, id: string, env: NodeJS.ProcessEnv, l
   });
   return stdout;
 }
+export async function privateIndexEnv(dir: string, temp: string): Promise<NodeJS.ProcessEnv> {
+  const objects = path.join(temp, 'objects');
+  await mkdir(objects);
+  const reference = (await git(dir, ['rev-parse', '--path-format=absolute', '--git-path', 'objects'])).trimEnd();
+  // Git accepts C-quoted entries. Quote only our path, leaving the inherited list intact.
+  const entry = reference.includes(path.delimiter) ? JSON.stringify(reference) : reference;
+  return {
+    ...process.env,
+    GIT_INDEX_FILE: path.join(temp, 'index'),
+    GIT_OBJECT_DIRECTORY: objects,
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: [entry, process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES]
+      .filter(Boolean)
+      .join(path.delimiter),
+  };
+}
+
 // A private index and object directory capture tracked, untracked and binary files.
 // Git can compare the snapshot with real history without populating the user's index or object store.
 export async function withGitSnapshot<T>(
@@ -35,19 +51,7 @@ export async function withGitSnapshot<T>(
 ) {
   const temp = await mkdtemp(path.join(tempDir, 'shift-index-'));
   try {
-    const objects = path.join(temp, 'objects');
-    await mkdir(objects);
-    const reference = (
-      await git(dir, ['rev-parse', '--path-format=absolute', '--git-path', 'objects'])
-    ).trimEnd();
-    const env = {
-      ...process.env,
-      GIT_INDEX_FILE: path.join(temp, 'index'),
-      GIT_OBJECT_DIRECTORY: objects,
-      GIT_ALTERNATE_OBJECT_DIRECTORIES: [reference, process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES]
-        .filter(Boolean)
-        .join(path.delimiter),
-    };
+    const env = await privateIndexEnv(dir, temp);
     await git(dir, ['read-tree', base], env);
     await git(dir, ['add', '-A', '--', '.', ...gitExclusions], env);
     const tree = (await git(dir, ['write-tree'], env)).trim();
