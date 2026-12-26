@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import { lstat, mkdir, mkdtemp, open, realpath, rm, stat } from 'node:fs/promises';
+import { lstat, mkdtemp, open, realpath, rm, stat } from 'node:fs/promises';
 import { worktreesRoot } from '../core/config.js';
 import {
   addWorktree,
@@ -11,7 +11,7 @@ import {
   worktreePath,
 } from '../core/worktree.js';
 import { execOk } from '../core/shell.js';
-import { git, gitBlob, gitExclusions, withGitSnapshot } from '../core/git-index.js';
+import { git, gitBlob, gitExclusions, privateIndexEnv, withGitSnapshot } from '../core/git-index.js';
 import { ShiftError } from '../util/log.js';
 import { fail, reason, type StoredSession } from './protocol.js';
 async function rootOf(dir: string) {
@@ -252,19 +252,7 @@ async function previewPatchedTree(
 ): Promise<string | null> {
   const scratch = await mkdtemp(path.join(tempDir, 'recover-'));
   try {
-    const objects = path.join(scratch, 'objects');
-    await mkdir(objects);
-    const reference = (
-      await git(repo, ['rev-parse', '--path-format=absolute', '--git-path', 'objects'])
-    ).trimEnd();
-    const env = {
-      ...process.env,
-      GIT_INDEX_FILE: path.join(scratch, 'index'),
-      GIT_OBJECT_DIRECTORY: objects,
-      GIT_ALTERNATE_OBJECT_DIRECTORIES: [reference, process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES]
-        .filter(Boolean)
-        .join(path.delimiter),
-    };
+    const env = await privateIndexEnv(repo, scratch);
     await git(repo, ['read-tree', baseTree], env);
     await git(repo, ['apply', '--cached', '--binary', '--', patchFile], env);
     return (await git(repo, ['write-tree'], env)).trim() || null;
