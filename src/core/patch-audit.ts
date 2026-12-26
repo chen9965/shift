@@ -38,7 +38,7 @@ export interface PatchAuditReport {
 }
 
 const TEST_FILE_RE =
-  /(?:^|\/)(?:__tests__|tests?|spec)\/|(?:\.|_)(?:test|spec)\.[a-z0-9]+$|^test_[^/]+\.py$|_test\.go$/i;
+  /(?:^|\/)(?:__tests__|tests?|spec)\/|(?:\.|_)(?:test|spec)\.[a-z0-9]+$|(?:^|\/)test_[^/]+\.py$|(?:^|\/)test(?:-[^/]+)?\.[cm]?[jt]s$/i;
 
 const CODE_FILE_RE =
   /\.(?:ts|tsx|js|jsx|mjs|cjs|vue|svelte|py|go|rs|java|kt|cs|cpp|cc|c|h|hpp|rb|php|swift|scala|sh|ps1)$/i;
@@ -136,7 +136,7 @@ export function auditUnifiedDiff(
 ): PatchAuditReport {
   const findings: AuditFinding[] = [];
   const parsed = parseDiffByFile(patch);
-  const fileEntries =
+  const fileEntries: PatchAuditReport['files'] =
     files.length > 0
       ? files
       : parsed.filter((f) => f.path).map((f) => ({ path: f.path, status: 'M' }));
@@ -170,6 +170,14 @@ export function auditUnifiedDiff(
         file: norm,
         line: null,
         message: 'An existing test file was deleted. Verify this was explicitly requested rather than bypassing failures.',
+      });
+    } else if (!isTest && entry.status.startsWith('R') && entry.from && isTestFile(entry.from)) {
+      findings.push({
+        rule: 'test-file-renamed',
+        severity: 'blocker',
+        file: norm,
+        line: null,
+        message: 'Test moved from ' + entry.from + ' to an unrecognized test path. Verify the suite still runs it.',
       });
     }
   }
