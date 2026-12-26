@@ -32,7 +32,9 @@ test('Responses completes on response.completed even if the connection stays ope
     start(controller) {
       const frames = [
         { type: 'response.output_text.delta', delta: 'ok' },
-        { type: 'response.completed', response: { usage: { output_tokens: 1 } } },
+        { type: 'response.completed', response: { usage: { output_tokens: 1 }, output: [
+          { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] },
+        ] } },
         { type: 'error', message: 'unexpected trailing event' },
       ];
       controller.enqueue(new TextEncoder().encode(frames.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('')));
@@ -47,4 +49,32 @@ test('Responses completes on response.completed even if the connection stays ope
   }, { kind: 'openai-responses', model: 'test', baseUrl: 'https://example.invalid' }, undefined, [], '');
   assert.equal(events.find(e => e.kind === 'usage').data.outputTokens, 1);
   assert.equal(events.find(e => e.kind === 'assistant.message').data.text, 'ok');
+});
+
+test('Responses recovers final assistant text when no delta arrived', async t => {
+  const output = [
+    { type: 'reasoning', content: [{ type: 'output_text', text: 'not a message' }] },
+    { type: 'message', role: 'assistant', content: [
+      { type: 'output_text', text: '你' },
+      { type: 'output_text', text: '好' },
+    ] },
+  ];
+  let data;
+  t.mock.method(globalThis, 'fetch', async () =>
+    new Response(data, { headers: { 'Content-Type': 'text/event-stream' } }));
+  for (const frames of [
+    [{ type: 'response.completed', response: { output } }],
+    [...output.map(item => ({ type: 'response.output_item.done', item })),
+      { type: 'response.completed', response: { output: [] } }],
+  ]) {
+    data = frames.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('');
+    const events = [];
+    await apiTurn({
+      session: { mode: 'ask', executionPath: null }, signal: new AbortController().signal,
+      emit: (kind, data) => events.push({ kind, data }),
+    }, { kind: 'openai-responses', model: 'test', baseUrl: 'https://example.invalid' }, undefined, [], '');
+    for (const kind of ['assistant.delta', 'assistant.message']) {
+      assert.deepEqual(events.filter(e => e.kind === kind).map(e => e.data.text), ['你好']);
+    }
+  }
 });
