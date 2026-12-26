@@ -264,6 +264,36 @@ test('cli & skills: shift mcp stdio subprocess responds cleanly and shift setup 
   assert.equal(responses[1].result.tools.length, 4);
 });
 
+test('MCP task summaries never split a surrogate pair at the preview limit', async () => {
+  const runtime = Object.create(HeadlessShift.prototype);
+  const prefix = 'x'.repeat(599);
+  const result = prefix + '🚀';
+  runtime.teams = { details: () => ({
+    id: 'run', status: 'completed', workers: [], planning: [],
+    tasks: [{ id: 'task', status: 'completed', dependsOn: [], attempts: [{ status: 'completed', result }] }],
+  }) };
+
+  const status = await runtime.getRunStatus('run', false);
+  assert.equal(status.tasks[0].summary, prefix + '…');
+  assert.equal(status.finalSummary, result);
+});
+
+test('MCP diff previews keep complete characters and leave the structured patch intact', async () => {
+  const prefix = '+' + 'x'.repeat(15998);
+  for (const [patch, preview] of [[prefix + '🚀', prefix], [prefix + '界x', prefix + '界']]) {
+    const handle = createMcpHandler({ getRunStatus: async () => ({
+      runId: 'run', status: 'completed', preset: 'default', tasks: [], progress: { done: 1, total: 1 },
+      diffs: [{ taskId: 'task', title: 'Edit', files: [{ path: 'file', status: 'M' }], patch }],
+    }) }, 'test');
+    const { result } = await handle({
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'shift_run_status', arguments: { runId: 'run' } },
+    });
+    assert.ok(result.content[0].text.includes(preview + '\n```\nDiff preview truncated.'));
+    assert.equal(result.structuredContent.diffs[0].patch, patch);
+  }
+});
+
 test('MCP wait rejects a failed timeout lookup and releases its listener', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const runtime = Object.create(HeadlessShift.prototype);

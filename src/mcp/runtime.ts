@@ -138,6 +138,14 @@ const ENV_PROVIDER_PRESETS: EnvPreset[] = [
   },
 ];
 
+// A preview ending halfway through a UTF-16 pair can make the entire
+// JSON-RPC response unreadable to clients that reject lone surrogates.
+export function previewPrefix(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const last = text.charCodeAt(limit - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
+}
+
 export class HeadlessShift {
   readonly dataDir: string;
   readonly store: Store;
@@ -468,7 +476,7 @@ export class HeadlessShift {
         worker: worker?.name || task.workerId,
         status: task.status,
         model: latest?.reportedModel || worker?.model || '',
-        summary: rawText.length > 600 ? `${rawText.slice(0, 600)}…` : rawText,
+        summary: rawText.length > 600 ? `${previewPrefix(rawText, 600)}…` : rawText,
         error: latest?.error ?? null,
       };
     });
