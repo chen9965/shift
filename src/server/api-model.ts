@@ -295,14 +295,13 @@ export async function apiTurn(
               calls.set(calls.size, { id: item.call_id, name: item.name, args: item.arguments ?? '{}' });
           }
           if (calls.size || ev.response?.usage?.output_tokens_details?.reasoning_tokens || responseItems.some((item) => item.type === 'reasoning')) sample.exclude();
-          report(
-            ev.response?.usage?.input_tokens,
-            ev.response?.usage?.output_tokens,
-            undefined,
-            'OpenAI Responses · response.usage',
-            usageUsd(ev.response?.usage),
-          );
-          break;
+        }
+        if (ev.type === 'response.completed' || ev.type === 'response.incomplete') {
+          // A truncated round can still be billed, even if we continue automatically.
+          if (ev.type === 'response.incomplete') sample.exclude();
+          const usage = ev.response?.usage;
+          report(usage?.input_tokens, usage?.output_tokens, undefined, 'OpenAI Responses · response.usage', usageUsd(usage));
+          if (ev.type === 'response.completed') break;
         }
         if (ev.type === 'response.incomplete') {
           const reasonStr = String(ev.response?.incomplete_details?.reason || 'unknown');
