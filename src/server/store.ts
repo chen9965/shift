@@ -263,7 +263,10 @@ export class Store {
   }
   modelContext(id: string, before = Number.MAX_SAFE_INTEGER): Event[] {
     const rows = this.db.prepare(
-      "SELECT * FROM events WHERE sessionId=? AND kind IN ('user.message','assistant.message','goal.continuation','tool.result','team.finished') AND seq < ? ORDER BY seq DESC",
+      `SELECT * FROM events WHERE sessionId=? AND seq < ? AND (
+         kind IN ('user.message','assistant.message','goal.continuation','tool.result','team.finished')
+         OR (kind='assistant.delta' AND json_extract(data,'$.snapshot')=1)
+       ) ORDER BY seq DESC`,
     ).iterate(id, before);
     const result: Event[] = [];
     let remaining = 48000;
