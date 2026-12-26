@@ -16,6 +16,7 @@ export function isArena(run: Pick<TeamRun,'preset'>) {
 export function testRunner(program: string, args: string[]) {
   const exe = basename(program).toLowerCase().replace(/\.(?:exe|cmd)$/, '');
   if (args.some(a => /^(?:--help|-h|--version|--list|--collect-only|--dry-run|--listTests)$/.test(a))) return false;
+  if (exe === 'go' && args.some(a => /^--?(?:test\.)?list(?:=|$)/.test(a))) return false;
   if (/^(pytest|py\.test|vitest|jest|ctest)$/.test(exe)) return true;
   if (/^python[0-9.]*$/.test(exe)) return args[0] === '-m' && /^(pytest|unittest)$/.test(args[1] ?? '');
   if (exe === 'node') return args[0] === '--test';
@@ -33,7 +34,10 @@ export function testOutputPassed(output: string) {
     const expected = Number(/expected failures=(\d+)/.exec(unittest[2] ?? '')?.[1] ?? 0);
     return Number(unittest[1]) > skipped + expected;
   }
-  return /(?:^(?:#|ℹ) pass [1-9]\d*\s*$|\b[1-9]\d* passed\b|^ok\s+\S+\s+(?:\d+[\d.]*s|\(cached\))|^Passed!.*Passed:\s*[1-9]|100% tests passed, 0 tests failed out of [1-9])/m.test(plain);
+  // Go emits "ok" even when -run matches nothing. Check each package independently.
+  const goPackage = /^ok[ \t]+\S+[ \t]+(?:\d+(?:\.\d+)?s|\(cached\))(?!.*\[(?:no tests to run|no fuzz tests to fuzz|-fuzz matches))/m;
+  return goPackage.test(plain) ||
+    /(?:^(?:#|ℹ) pass [1-9]\d*\s*$|\b[1-9]\d* passed\b|^Passed!.*Passed:\s*[1-9]|100% tests passed, 0 tests failed out of [1-9])/m.test(plain);
 }
 
 export async function testTree(dir: string) {
