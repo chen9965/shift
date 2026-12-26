@@ -51,6 +51,9 @@ function workerOutcome(run: TeamRun) {
 function attemptFor(run: TeamRun, taskId: string | null) {
   return (taskId === null ? run.planning : run.tasks.find((t) => t.id === taskId)?.attempts)?.at(-1);
 }
+function summaryFailed(run: TeamRun) {
+  return run.plannerDelivery === deliveryVersion(run) && run.planning.at(-1)?.status !== 'completed';
+}
 
 export class Teams {
   private jobs = new Map<string, Job>();
@@ -787,8 +790,7 @@ export class Teams {
         occupied.add(t.workerId);
       }
       if (!this.hasLive(run.id) && !waitingForWorkspace) {
-        const summaryFailed = run.plannerDelivery === deliveryVersion(run) && run.planning.at(-1)?.status !== 'completed';
-        run.status = !summaryFailed && workerOutcome(run) === 'completed' ? 'completed' : 'failed';
+        run.status = !summaryFailed(run) && workerOutcome(run) === 'completed' ? 'completed' : 'failed';
         this.save(run);
       }
     }
@@ -1160,9 +1162,11 @@ export class Teams {
         changed = true;
       }
       if (run.status === 'running' || run.status === 'planning') {
-        run.status =
-          run.tasks.length && run.tasks.every((t) => t.status === 'completed')
-            ? arenaRun(run) && !run.arenaReview ? 'failed' : 'completed' : 'paused';
+        if (run.tasks.length && run.tasks.every(t => t.status === 'completed')) {
+          run.status = summaryFailed(run) || (arenaRun(run) && !run.arenaReview) ? 'failed' : 'completed';
+        } else {
+          run.status = 'paused';
+        }
         changed = true;
       }
       if (changed) this.save(run);
