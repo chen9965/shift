@@ -230,6 +230,7 @@ export async function apiTurn(
   const loopGuard = new ToolLoopGuard();
   let priorInput = 0, priorOutput = 0, priorUsd = 0, incomplete = false, lengthNudges = 0;
   let anyProgress = false;
+  let continuingText = false;
   for (let round = 0; round < 40; round++) {
     const calls = new Map<number, Call>();
     let text = '',
@@ -369,8 +370,9 @@ export async function apiTurn(
     incomplete ||= roundInput === undefined || roundOutput === undefined;
     if (text) {
       anyProgress = true;
-      ctx.emit('assistant.message', { text });
+      ctx.emit('assistant.message', { text, ...(continuingText ? { continuation: true } : {}) });
     }
+    continuingText = !calls.size && finishReason === 'length' && (continuingText || !!text);
     const orderedCalls = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c);
     if (!orderedCalls.length) {
       if (finishReason === 'length') {
