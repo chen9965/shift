@@ -26,7 +26,14 @@ export function testRunner(program: string, args: string[]) {
 export function testOutputPassed(output: string) {
   const plain = output.replace(/\x1b\[[\d;]*m/g, '');
   if (/(?:^(?:#|ℹ) fail [1-9]\d*|\b[1-9]\d* failed\b|^FAIL(?:\s|$)|^FAILED[\s(])/im.test(plain)) return false;
-  return /(?:^(?:#|ℹ) pass [1-9]\d*\s*$|\b[1-9]\d* passed\b|^Ran [1-9]\d* tests? in |^ok\s+\S+\s+(?:\d+[\d.]*s|\(cached\))|^Passed!.*Passed:\s*[1-9]|100% tests passed, 0 tests failed out of [1-9])/m.test(plain);
+  // unittest includes skips and expected failures in the number of tests run.
+  const unittest = /^Ran (\d+) tests? in [^\r\n]+\r?\n\s*OK(?: \(([^)\r\n]*)\))?[ \t]*$/m.exec(plain);
+  if (unittest) {
+    const skipped = Number(/skipped=(\d+)/.exec(unittest[2] ?? '')?.[1] ?? 0);
+    const expected = Number(/expected failures=(\d+)/.exec(unittest[2] ?? '')?.[1] ?? 0);
+    return Number(unittest[1]) > skipped + expected;
+  }
+  return /(?:^(?:#|ℹ) pass [1-9]\d*\s*$|\b[1-9]\d* passed\b|^ok\s+\S+\s+(?:\d+[\d.]*s|\(cached\))|^Passed!.*Passed:\s*[1-9]|100% tests passed, 0 tests failed out of [1-9])/m.test(plain);
 }
 
 export async function testTree(dir: string) {
