@@ -94,6 +94,9 @@ export function arenaVerdict(run: TeamRun, response: string, snapshots: Map<stri
   if (snapshots.size !== run.tasks.filter(t => t.id.startsWith('candidate_')).length ||
       [...snapshots.values()].some(s => s.baseline !== current.baseline))
     return fail('候选基线不一致或无法读取。','请在同一份干净的项目上重新对比。');
+  // A verifier can test a different tree between candidate completion and final review.
+  if (current.baseline !== run.arenaBaseline || current.tree !== attempt.arenaTree)
+    return fail('候选 ' + winner + ' 与完成时的快照不一致或缺少记录。','请核对当前改动并重新审查。');
   const verifier = run.tasks.find(t => t.id === 'verifier_' + winner.toLowerCase());
   const verification = verifier?.attempts.at(-1)?.result ?? '';
   if (run.preset === 'arena' && (marker(verification, 'VERDICT') !== 'PASS' ||
