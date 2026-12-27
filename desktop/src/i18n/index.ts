@@ -134,6 +134,8 @@ export function getPresetBadge(preset?: TeamPreset | null): { label: string; sho
       return { label: bi('YC 投委会审讯', 'YC Pitch Panel'), short: bi('YC 审讯', 'YC Pitch'), tone: 'emerald' };
     case 'content-studio':
       return { label: bi('爆款内容工作室', 'Viral Content Studio'), short: bi('爆款工坊', 'Content Studio'), tone: 'sky' };
+    case 'arena-adaptive':
+      return { label: 'Shift Arena Adaptive', short: 'Arena Adaptive', tone: 'sky' };
     case 'arena-fast':
       return { label: bi('Shift Arena 极速对抗', 'Shift Arena Fast'), short: 'Arena Fast', tone: 'sky' };
     case 'arena':

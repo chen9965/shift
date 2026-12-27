@@ -2,7 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { execOk } from './shell.js';
-import { git, gitExclusions, withGitSnapshot } from './git-index.js';
+import { git, gitExclusions, snapshotChanges, snapshotPreview, withGitSnapshot, type SnapshotFile } from './git-index.js';
 
 export type AuditSeverity = 'blocker' | 'warning';
 
@@ -32,13 +32,13 @@ export interface PatchAuditReport {
   score: number;
   stats: PatchAuditStats;
   findings: AuditFinding[];
-  files: { path: string; status: string; from?: string }[];
+  files: SnapshotFile[];
   patch: string;
   truncated: boolean;
 }
 
 const TEST_FILE_RE =
-  /(?:^|\/)(?:__tests__|tests?|spec)\/|(?:\.|_)(?:test|spec)\.[a-z0-9]+$|^test_[^/]+\.py$|_test\.go$/i;
+  /(?:^|\/)(?:__tests__|tests?|spec)\/|(?:\.|_)(?:test|spec)\.[a-z0-9]+$|(?:^|\/)test_[^/]+\.py$|_test\.go$/i;
 
 const CODE_FILE_RE =
   /\.(?:ts|tsx|js|jsx|mjs|cjs|vue|svelte|py|go|rs|java|kt|cs|cpp|cc|c|h|hpp|rb|php|swift|scala|sh|ps1)$/i;
@@ -96,33 +96,31 @@ interface ParsedFileDiff {
 function parseDiffByFile(patch: string): ParsedFileDiff[] {
   const files: ParsedFileDiff[] = [];
   let current: ParsedFileDiff | null = null;
-  let newLine = 0;
+  let newLine: number | null = null;
 
   for (const rawLine of patch.split(/\r?\n/)) {
     if (rawLine.startsWith('diff --git ')) {
       const match = /^diff --git a\/(.+?) b\/(.+)$/.exec(rawLine);
       current = { path: match ? match[2]! : '', added: [], removed: [] };
       files.push(current);
-      newLine = 0;
+      newLine = null;
       continue;
     }
     if (!current) continue;
-    if (rawLine.startsWith('+++ b/')) {
-      current.path = rawLine.slice(6).trim();
-      continue;
-    }
-    if (rawLine.startsWith('+++ /dev/null')) {
-      continue;
-    }
     if (rawLine.startsWith('@@ ')) {
       const hunk = /\+(\d+)(?:,\d+)?/.exec(rawLine);
       newLine = hunk ? Number(hunk[1]) : 0;
       continue;
     }
-    if (rawLine.startsWith('+') && !rawLine.startsWith('+++')) {
+    // Only file headers precede the first hunk. Inside a hunk, +++ and --- are content.
+    if (newLine === null) {
+      if (rawLine.startsWith('+++ b/')) current.path = rawLine.slice(6).trim();
+      continue;
+    }
+    if (rawLine.startsWith('+')) {
       current.added.push({ line: newLine || 1, text: rawLine.slice(1) });
       newLine++;
-    } else if (rawLine.startsWith('-') && !rawLine.startsWith('---')) {
+    } else if (rawLine.startsWith('-')) {
       current.removed.push({ text: rawLine.slice(1) });
     } else if (!rawLine.startsWith('\\')) {
       newLine++;
@@ -133,12 +131,12 @@ function parseDiffByFile(patch: string): ParsedFileDiff[] {
 
 export function auditUnifiedDiff(
   patch: string,
-  files: { path: string; status: string; from?: string }[] = [],
+  files: SnapshotFile[] = [],
   meta: { isGit?: boolean; workspacePath?: string | null; baseRef?: string | null; untrackedFiles?: string[]; truncated?: boolean } = {},
 ): PatchAuditReport {
   const findings: AuditFinding[] = [];
   const parsed = parseDiffByFile(patch);
-  const fileEntries =
+  const fileEntries: SnapshotFile[] =
     files.length > 0
       ? files
       : parsed.filter((f) => f.path).map((f) => ({ path: f.path, status: 'M' }));
@@ -151,17 +149,31 @@ export function auditUnifiedDiff(
 
   for (const entry of fileEntries) {
     const norm = entry.path.replace(/\\/g, '/');
+    const from = entry.from?.replace(/\\/g, '/');
     const isTest = isTestFile(norm);
-    if (isTest) testFilesChanged++;
+    const movedTest = from && entry.status.startsWith('R') && isTestFile(from) && !isTest;
+    if (isTest || movedTest) testFilesChanged++;
     else if (isCodeFile(norm)) codeFilesChanged++;
 
-    if (SENSITIVE_FILE_RE.test(norm) && !/\.example$|\.sample$|\.template$/i.test(norm)) {
+    const sensitive = [norm, from].find(name =>
+      name && SENSITIVE_FILE_RE.test(name) && !/\.(?:example|sample|template)$/i.test(name));
+    if (sensitive) {
       findings.push({
         rule: 'sensitive-file-touched',
         severity: 'blocker',
-        file: norm,
+        file: sensitive,
         line: null,
-        message: 'Sensitive credential or environment file was added or modified in the patch.',
+        message: 'The patch touches a credential or environment file. Check both sides of the change.',
+      });
+    }
+
+    if (from && movedTest) {
+      findings.push({
+        rule: 'test-file-moved',
+        severity: 'blocker',
+        file: from,
+        line: null,
+        message: 'A test was moved outside a recognized test path. Confirm that the test runner still discovers it.',
       });
     }
 
@@ -322,6 +334,16 @@ export function auditUnifiedDiff(
     });
   }
 
+  if (meta.truncated) {
+    findings.push({
+      rule: 'patch-truncated',
+      severity: 'warning',
+      file: '.',
+      line: null,
+      message: 'The patch was truncated. Line counts and content checks cover only the visible prefix. Review the remaining changes.',
+    });
+  }
+
   const blockers = findings.filter((f) => f.severity === 'blocker').length;
   const warnings = findings.filter((f) => f.severity === 'warning').length;
   const score = Math.max(0, 100 - blockers * 28 - warnings * 8);
@@ -347,19 +369,6 @@ export function auditUnifiedDiff(
     patch,
     truncated: Boolean(meta.truncated),
   };
-}
-
-function parseNameStatus(output: string): { path: string; status: string; from?: string }[] {
-  const names = output.split('\0');
-  const files: { path: string; status: string; from?: string }[] = [];
-  for (let i = 0; i < names.length && names[i]; ) {
-    const status = names[i++]!;
-    const previous = names[i++]!;
-    const moved = /^[RC]/.test(status);
-    const file = moved ? names[i++]! : previous;
-    files.push({ path: file, status, ...(moved ? { from: previous } : {}) });
-  }
-  return files;
 }
 
 export async function auditWorkspacePatch(
@@ -403,14 +412,11 @@ export async function auditWorkspacePatch(
   const maxBytes = options.maxPatchBytes ?? 256 * 1024;
   const tempRoot = path.join(os.tmpdir(), 'shift-audit-tmp');
   await mkdir(tempRoot, { recursive: true });
-  const { files, patch, truncated } = await withGitSnapshot(dir, base, tempRoot, async (tree, _temp, env) => {
-    const diffArgs = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--find-renames'];
-    const nameOut = await git(dir, [...diffArgs, '--relative', '--name-status', '-z', base, tree, '--', '.'], env);
-    const fileList = parseNameStatus(nameOut);
-    const fullPatch = await git(dir, [...diffArgs, '--relative', base, tree, '--', '.'], env);
-    const isTrunc = Buffer.byteLength(fullPatch, 'utf8') > maxBytes;
-    const clipped = isTrunc ? fullPatch.slice(0, maxBytes) + '\n... [diff truncated]\n' : fullPatch;
-    return { files: fileList, patch: clipped, truncated: isTrunc };
+  const { files, patch, truncated } = await withGitSnapshot(dir, base, tempRoot, async (tree, temp, env) => {
+    const files = await snapshotChanges(dir, base, tree, env);
+    const preview = await snapshotPreview(dir, base, tree, temp, env, maxBytes);
+    const patch = preview.patch + (preview.truncated ? '\n... [diff truncated]\n' : '');
+    return { files, patch, truncated: preview.truncated };
   });
 
   return auditUnifiedDiff(patch, files, {

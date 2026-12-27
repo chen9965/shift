@@ -235,6 +235,8 @@ export interface MagpieDiscoveryResult {
 export interface ModelOption {
   id: string;
   label: string;
+  multiplier?: number;
+  toolCall?: boolean;
 }
 
 export interface ConnectionModelsCatalog {
@@ -243,6 +245,7 @@ export interface ConnectionModelsCatalog {
   defaultModel: string | null;
   allowCustomModel: boolean;
   source: string;
+  detail?: string;
 }
 
 export interface ConnectionCatalogState {
@@ -347,6 +350,10 @@ export interface DiffFileEntry {
 }
 
 export interface SessionDiff {
+  application?: 'applied' | 'unapplied' | 'unknown' | 'not-applicable';
+  canReapply?: boolean;
+  applyBlocked?: string;
+  manualReview?: boolean;
   isGit: boolean;
   files: DiffFileEntry[];
   patch: string;
@@ -446,6 +453,7 @@ export type EventKind =
   | 'assistant.message'
   | 'status'
   | 'model'
+  | 'model.request'
   | 'tool.start'
   | 'tool.result'
   | 'team.started'
@@ -474,6 +482,7 @@ export type ShiftEvent =
   | ShiftEventBase<'assistant.message', TextEventData>
   | ShiftEventBase<'status', StatusEventData>
   | ShiftEventBase<'model', ModelEventData>
+  | ShiftEventBase<'model.request', Record<string, never>>
   | ShiftEventBase<'tool.start', ToolStartEventData>
   | ShiftEventBase<'tool.result', ToolResultEventData>
   | ShiftEventBase<'team.notice', TeamNotice>
@@ -589,6 +598,7 @@ export type TimelineEntry =
   | {
       key: string;
       type: 'assistant';
+      teamRunId?: string;
       seq: number;
       turnId: string | null;
       at: number;

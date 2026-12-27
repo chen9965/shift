@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { Store } from './store.js';
-import { Connections } from './connections.js';
+import { Connections, isNonChatModel } from './connections.js';
 import { ModelCatalogs } from './models.js';
 import { apiRoot } from './provider-endpoints.js';
 import { discoverMagpie } from './magpie.js';
@@ -56,13 +56,14 @@ export class Connect {
       }),
     ];
   }
-  private endpoint(input: unknown): { id: string; created: boolean } {
+  private endpoint(input: unknown, createOnly = false): { id: string; created: boolean } {
     const p = connectionInput.parse(input);
     if (!('baseUrl' in p)) fail(400, 'connect_protocol', '请选择服务商或指定 API 地址。');
     if (p.envName && !process.env[p.envName])
       fail(409, 'missing_key', 'Shift 未检测到该环境变量。请设置后重新启动 Shift 服务。');
     const url = apiRoot(p.baseUrl, p.kind);
     const same = this.matches(p.kind, url).filter(r => r.label === p.label);
+    if (createOnly && same.length) fail(409, 'duplicate_connection', '该地址已有同名连接。可返回使用它，或在更多选项里为新账户命名。');
     if (same.length > 1) fail(409, 'choose_account', '同名账户有多个，请在连接设置中选择。');
     const id = same[0] ? String(same[0].id) : undefined;
     if (id && !p.apiKey && !p.envName && (!p.model || p.model === this.connections.get(id).model)) return { id, created: false };
@@ -71,8 +72,13 @@ export class Connect {
     this.catalogs.invalidate(result.id);
     return { id: result.id, created: !id };
   }
-  async configure(input: unknown) {
+  async configure(input: unknown, createOnly = false) {
     const before = viewState(this.store, 'selection:new');
+    // Distinguish a previously advertised automatic selection from a private
+    // alias that the user entered even though the provider did not list it.
+    const wasAdvertised = before.value?.model && this.store.db.prepare(
+      'SELECT 1 FROM connection_models c, json_each(c.models) m WHERE c.id=? AND m.value=? LIMIT 1'
+    ).get(before.value.connectionId, before.value.model);
     let id: string, created = false, requested: string | undefined;
     if (input && typeof input === 'object' && 'providerId' in input) {
       const p = quick.parse(input);
@@ -100,7 +106,7 @@ export class Connect {
     } else {
       const p = connectionInput.parse(input);
       requested = p.model;
-      const saved = this.endpoint(p);
+      const saved = this.endpoint(p, createOnly);
       id = saved.id;
       created = saved.created;
     }
@@ -117,13 +123,15 @@ export class Connect {
       }
       throw err;
     }
-    const remembered = before.value?.connectionId === id ? before.value.model : null;
+    const previous = before.value?.connectionId === id ? before.value.model : null;
+    const remembered = previous && !isNonChatModel(previous) &&
+      (catalog.models.some(m => m.id === previous) || (catalog.allowCustomModel && !wasAdvertised)) ? previous : null;
     const model = requested || remembered || catalog.defaultModel || this.connections.chooseModel(id);
     if (model && !catalog.allowCustomModel && !catalog.models.some(m => m.id === model))
       fail(400,'model_missing','当前客户端未提供所选模型。');
     const selection = model ? { connectionId: id, model: String(model) } : null;
-    if (selection && viewState(this.store, 'selection:new').revision === before.revision)
+    if ((selection || previous) && viewState(this.store, 'selection:new').revision === before.revision)
       viewState(this.store, 'selection:new', { expectedRevision: before.revision, value: selection });
-    return { connection: this.connections.list().find(c => c.id === id)!, selection, modelCount: catalog.models.length, detail: catalog.detail };
+    return { connection: this.connections.describe(id), selection, modelCount: catalog.models.length, detail: catalog.detail };
   }
 }

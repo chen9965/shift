@@ -3,14 +3,16 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { headCommit } from '../core/worktree.js';
+import { inspectDelivery, patchApplication } from '../server/delivery.js';
 import { Store } from '../server/store.js';
 import { Connections } from '../server/connections.js';
+import { apiRoot } from '../server/provider-endpoints.js';
+import { viewState } from '../server/view-state.js';
 import { SkillMarket } from '../server/market.js';
 import { Engine } from '../server/engine.js';
-import { Teams } from '../server/teams.js';
+import { plannerAnswer, Teams } from '../server/teams.js';
 import { diff } from '../server/git.js';
-import { candidateSnapshot, isArena } from '../server/team-arena.js';
+import { isArena, reviewDiff } from '../server/team-arena.js';
 import type { ApprovalPolicy, Connection, SecretStorage } from '../server/protocol.js';
 import type { TeamPreset, TeamRun } from '../shared/team.js';
 import { parseVerdictFromRun, type VerdictData } from '../shared/verdict.js';
@@ -27,6 +29,9 @@ export interface RunParallelOptions {
   preset?: TeamPreset | 'default';
   connectionId?: string;
   model?: string;
+  workerConnectionId?: string;
+  workerModel?: string;
+  taskSkillId?: string;
   readOnly?: boolean;
   approvalPolicy?: ApprovalPolicy;
   wait?: boolean;
@@ -42,6 +47,7 @@ export interface RunDiffArtifact {
   files: { path: string; status: string; from?: string }[];
   patch: string;
   truncated: boolean;
+  withheld?: boolean;
   selected?: boolean;
   applied?: boolean | null;
   error?: string;
@@ -68,9 +74,11 @@ export interface RunStatusPayload {
     model: string;
     summary: string;
     error: string | null;
+    checkpoint?: TeamRun['tasks'][number]['attempts'][number]['checkpoint'];
   }[];
   finalSummary: string;
   arenaReview: TeamRun['arenaReview'] | null;
+  adaptiveRepair?: TeamRun['adaptiveRepair'];
   reviewValidity: 'current' | 'changed' | 'unavailable' | 'not-applicable';
   application: 'applied' | 'unapplied' | 'unknown' | 'not-applicable';
   verdict: VerdictData | null;
@@ -81,10 +89,9 @@ export interface RunStatusPayload {
 interface EnvPreset {
   envName: string;
   label: string;
-  kind: 'openai-compatible' | 'anthropic-messages' | 'google-generative';
+  kind: 'openai-compatible' | 'openai-responses' | 'anthropic-messages' | 'google-generative';
   baseUrl: string;
   model: string;
-  priority: number;
 }
 
 const ENV_PROVIDER_PRESETS: EnvPreset[] = [
@@ -94,7 +101,6 @@ const ENV_PROVIDER_PRESETS: EnvPreset[] = [
     kind: 'openai-compatible',
     baseUrl: 'https://api.deepseek.com/v1',
     model: 'deepseek-chat',
-    priority: 1,
   },
   {
     envName: 'OPENROUTER_API_KEY',
@@ -102,7 +108,6 @@ const ENV_PROVIDER_PRESETS: EnvPreset[] = [
     kind: 'openai-compatible',
     baseUrl: 'https://openrouter.ai/api/v1',
     model: 'deepseek/deepseek-chat',
-    priority: 2,
   },
   {
     envName: 'OPENAI_API_KEY',
@@ -110,7 +115,6 @@ const ENV_PROVIDER_PRESETS: EnvPreset[] = [
     kind: 'openai-compatible',
     baseUrl: 'https://api.openai.com/v1',
     model: 'gpt-4.1-mini',
-    priority: 3,
   },
   {
     envName: 'ANTHROPIC_API_KEY',
@@ -118,7 +122,6 @@ const ENV_PROVIDER_PRESETS: EnvPreset[] = [
     kind: 'anthropic-messages',
     baseUrl: 'https://api.anthropic.com',
     model: 'claude-sonnet-4-5',
-    priority: 4,
   },
   {
     envName: 'GEMINI_API_KEY',
@@ -126,7 +129,6 @@ const ENV_PROVIDER_PRESETS: EnvPreset[] = [
     kind: 'google-generative',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     model: 'gemini-2.5-flash',
-    priority: 5,
   },
   {
     envName: 'AIMLAPI_API_KEY',
@@ -134,7 +136,6 @@ const ENV_PROVIDER_PRESETS: EnvPreset[] = [
     kind: 'openai-compatible',
     baseUrl: 'https://api.aimlapi.com/v1',
     model: 'deepseek/deepseek-chat',
-    priority: 6,
   },
 ];
 
@@ -164,7 +165,7 @@ export class HeadlessShift {
     this.teams = teams;
   }
 
-  static async open(options: HeadlessShiftOptions): Promise<HeadlessShift> {
+  private static async openAccounts(options: HeadlessShiftOptions) {
     await mkdir(options.dataDir, { recursive: true });
     const dir = await realpath(options.dataDir);
     // Same lock as startShift. Acquiring it must precede Store.recover(), which
@@ -179,8 +180,51 @@ export class HeadlessShift {
     let store: Store | undefined;
     try {
       store = new Store(dir);
+      const connections = new Connections(store, options.secrets, {
+        baseUrl: options.env?.SHIFT_BASE_URL, protocol: options.env?.SHIFT_PROTOCOL,
+      });
+      HeadlessShift.seedEnvConnections(connections, options.env ?? process.env);
+      return { dir, store, connections, lock };
+    } catch (err) {
+      try { store?.close(); } finally { lock.close(); }
+      throw err;
+    }
+  }
+
+  private static defaultAccount(store: Store, connections: Connections, all: Connection[], model?: string) {
+    const requested = model?.trim();
+    const saved = viewState(store, 'selection:new');
+    if (!saved.revision) {
+      // A configured endpoint without a model is still a possible destination.
+      // Ignore idle native clients that have only been detected on PATH.
+      const accounts = all.filter(c => c.available && (c.readiness.setup === 'configured' || c.model ||
+        c.readiness.catalog === 'discovered' || c.readiness.lastSuccessAt !== null));
+      if (accounts.length > 1) return null;
+      if (accounts.length === 1 && requested)
+        return { connectionId: accounts[0]!.id, model: requested };
+    }
+    const selected = connections.defaultSelection(all);
+    return selected && requested ? { ...selected, model: requested } : selected;
+  }
+
+  // Listing accounts must not recover interrupted work or initialize the scheduler.
+  static async inspectConnections(options: HeadlessShiftOptions) {
+    const { store, connections, lock } = await HeadlessShift.openAccounts(options);
+    try {
+      const all = connections.list();
+      return {
+        recommended: HeadlessShift.defaultAccount(store, connections, all),
+        connections: all.map(({ id, label, kind, available, model }) => ({ id, label, kind, available, model })),
+      };
+    } finally {
+      try { store.close(); } finally { lock.close(); }
+    }
+  }
+
+  static async open(options: HeadlessShiftOptions): Promise<HeadlessShift> {
+    const { dir, store, connections, lock } = await HeadlessShift.openAccounts(options);
+    try {
       store.recover();
-      const connections = new Connections(store, options.secrets);
       const market = new SkillMarket(store);
       const engine = new Engine(store, connections, market);
       let instance!: HeadlessShift;
@@ -189,7 +233,6 @@ export class HeadlessShift {
         for (const fn of instance.listeners) fn(runId);
       });
       instance = new HeadlessShift(dir, store, connections, market, engine, teams, lock);
-      instance.seedEnvConnections(options.env ?? process.env);
       return instance;
     } catch (err) {
       try { store?.close(); } finally { lock.close(); }
@@ -197,42 +240,43 @@ export class HeadlessShift {
     }
   }
 
-  private seedEnvConnections(env: NodeJS.ProcessEnv): void {
-    const existing = this.connections.list();
+  private static seedEnvConnections(connections: Connections, env: NodeJS.ProcessEnv): void {
+    const existing = connections.list();
     const hasEnvName = (name: string) =>
       existing.some((c) => {
         try {
-          return this.connections.get(c.id).envName === name;
+          return connections.get(c.id).envName === name;
         } catch {
           return false;
         }
       });
 
     if (env.SHIFT_BASE_URL && (env.SHIFT_API_KEY || env.SHIFT_MODEL)) {
-      const envName = env.SHIFT_API_KEY ? 'SHIFT_API_KEY' : '';
-      const already = existing.some((c) => c.label === 'Shift Custom (env)');
-      if (!already) {
-        try {
-          this.connections.add(
-            {
-              kind: (env.SHIFT_PROTOCOL as EnvPreset['kind']) || 'openai-compatible',
-              label: 'Shift Custom (env)',
-              baseUrl: env.SHIFT_BASE_URL,
-              model: env.SHIFT_MODEL || 'deepseek-chat',
-              ...(envName ? { envName } : {}),
-            },
-            () => false,
-          );
-        } catch {
-          /* ignore malformed user env override */
-        }
+      const envName = env.SHIFT_API_KEY ? 'SHIFT_API_KEY' : null;
+      const kind = (env.SHIFT_PROTOCOL || 'openai-compatible') as EnvPreset['kind'];
+      const label = 'Shift Custom (env)';
+      let baseUrl: string;
+      try {
+        baseUrl = apiRoot(env.SHIFT_BASE_URL, kind);
+      } catch {
+        throw new Error('Invalid SHIFT_BASE_URL. Use an HTTPS API root or a private local endpoint without credentials.');
+      }
+      // Retain old profiles for their original runs. Never retarget a saved ID.
+      const matches = existing.filter(c => c.label === label && c.kind === kind)
+        .map(c => connections.get(c.id))
+        .filter(p => p.baseUrl === baseUrl && p.envName === envName && !p.secret);
+      if (!matches.length) {
+        connections.add({
+          kind, label, baseUrl, ...(env.SHIFT_MODEL?.trim() ? {model: env.SHIFT_MODEL.trim()} : {}),
+          ...(envName ? { envName } : {}),
+        }, () => false);
       }
     }
 
     for (const preset of ENV_PROVIDER_PRESETS) {
       if (!env[preset.envName]?.trim() || hasEnvName(preset.envName)) continue;
       try {
-        this.connections.add(
+        connections.add(
           {
             kind: preset.kind,
             label: preset.label,
@@ -250,7 +294,7 @@ export class HeadlessShift {
 
   listConnections(): { connections: Connection[]; recommended: { connectionId: string; model: string } | null } {
     const connections = this.connections.list();
-    const recommended = this.resolveSelection(undefined, undefined, false);
+    const recommended = this.resolveSelection(undefined, undefined, false, connections);
     return { connections, recommended };
   }
 
@@ -258,19 +302,25 @@ export class HeadlessShift {
     connectionId?: string,
     model?: string,
     throwOnMissing = true,
+    all = this.connections.list(),
   ): { connectionId: string; model: string } | null {
-    const all = this.connections.list();
     if (connectionId) {
-      const match = all.find(
-        (c) =>
-          c.id === connectionId ||
-          c.label.toLowerCase() === connectionId.toLowerCase() ||
-          c.kind.toLowerCase() === connectionId.toLowerCase(),
-      );
+      const key = connectionId.toLowerCase();
+      const exact = all.find(c => c.id === connectionId);
+      const matches = exact ? [exact] : all.filter(c => c.label.toLowerCase() === key || c.kind.toLowerCase() === key);
+      if (matches.length > 1) {
+        if (throwOnMissing) throw new Error('Multiple connections match "' + connectionId + '". Get the exact ID from shift connections or shift_connections.');
+        return null;
+      }
+      const match = matches[0];
       if (!match) {
         if (throwOnMissing) {
-          throw new Error(`Connection not found: "${connectionId}". Run shift_connections to inspect available connections.`);
+          throw new Error(`Connection not found: "${connectionId}". Run shift connections or call shift_connections to inspect available accounts.`);
         }
+        return null;
+      }
+      if (!match.available) {
+        if (throwOnMissing) throw new Error('Connection "' + match.label + '" is unavailable. Check the client or credential before starting.');
         return null;
       }
       const resolvedModel = model?.trim() || this.connections.chooseModel(match.id) || match.model || '';
@@ -281,29 +331,23 @@ export class HeadlessShift {
       return { connectionId: match.id, model: resolvedModel };
     }
 
-    const def = this.connections.defaultSelection();
-    if (def) {
-      return { connectionId: def.connectionId, model: model?.trim() || def.model };
-    }
+    const def = HeadlessShift.defaultAccount(this.store, this.connections, all, model);
+    if (def) return def;
 
-    // Prefer fast/cheap configured API connections (e.g. DeepSeek, OpenRouter, custom) before native CLIs
-    const available = all.filter((c) => c.available);
-    const ranked = [...available].sort((a, b) => {
-      const score = (c: Connection) => {
-        if (/deepseek|shift custom/i.test(c.label)) return 0;
-        if (['openai-compatible', 'openai-responses', 'anthropic-messages', 'google-generative'].includes(c.kind)) return 1;
-        if (c.kind === 'routing-group') return 2;
-        return 3;
-      };
-      return score(a) - score(b);
-    });
-
-    for (const candidate of ranked) {
-      const resolvedModel = model?.trim() || this.connections.chooseModel(candidate.id) || candidate.model;
-      if (resolvedModel) return { connectionId: candidate.id, model: resolvedModel };
-    }
-
+    // A model ID can be sold by multiple providers. Only a saved selection
+    // or one usable account identifies a billing destination without an ID.
+    const available = all.filter(c => c.available);
+    const saved = viewState(this.store, 'selection:new');
+    if (!saved.revision && available.length === 1 && model?.trim())
+      return { connectionId: available[0]!.id, model: model.trim() };
     if (throwOnMissing) {
+      const choose = 'Run shift connections or call shift_connections, then pass --connection or connectionId.';
+      if (saved.revision)
+        throw new Error('The saved connection is unavailable or was cleared. ' + choose);
+      if (available.length > 1)
+        throw new Error('Multiple connections are available. ' + choose);
+      if (available.length === 1)
+        throw new Error('The selected connection needs a model ID. Set model or pass --model.');
       throw new Error(
         'No available model connection detected. Set DEEPSEEK_API_KEY / OPENAI_API_KEY / OPENROUTER_API_KEY, configure a connection in Shift, or sign in to a local CLI (codex / claude / opencode / agy).',
       );
@@ -315,7 +359,11 @@ export class HeadlessShift {
     const cleanGoal = options.goal.trim();
     if (!cleanGoal) throw new Error('goal is required.');
 
-    const selection = this.resolveSelection(options.connectionId, options.model, true)!;
+    const all = this.connections.list();
+    const selection = this.resolveSelection(options.connectionId, options.model, true, all)!;
+    const workerSelection = options.workerConnectionId || options.workerModel
+      ? this.resolveSelection(options.workerConnectionId || selection.connectionId, options.workerModel, true, all)!
+      : undefined;
     let workspacePath: string | null = null;
     if (options.workspacePath) {
       const actual = await realpath(path.resolve(options.workspacePath));
@@ -338,6 +386,8 @@ export class HeadlessShift {
         ...(options.readOnly ? { readOnly: true } : {}),
         approvalPolicy: options.approvalPolicy ?? 'auto-edit',
         selection,
+        ...(workerSelection ? {workerSelection} : {}),
+        ...(options.taskSkillId ? {taskSkillId:options.taskSkillId} : {}),
         mode: 'ask',
         workspacePath,
       },
@@ -356,7 +406,7 @@ export class HeadlessShift {
 
   async resumeArena(runId: string): Promise<RunStatusPayload> {
     const saved = this.teams.get(runId);
-    if (!isArena(saved)) throw new Error('Only Fast or Full Arena runs can be resumed.');
+    if (!isArena(saved)) throw new Error('Resume requires an Adaptive, Fast or Full Arena run.');
     if (saved.status !== 'paused') throw new Error('Only a paused Arena run can be resumed. Status: ' + saved.status);
     // Teams performs the consistency checks and requeues eligible work in place.
     // Do not resolve a new model, seed a new plan or pass any replacement policy.
@@ -391,9 +441,6 @@ export class HeadlessShift {
   private waitForTerminal(runId: string, timeoutMs: number, stopOnApproval = false): Promise<TeamRun> {
     const isTerminal = (status: TeamRun['status']) =>
       status === 'completed' || status === 'failed' || status === 'cancelled' || status === 'paused';
-
-    const current = this.teams.details(runId);
-    if (isTerminal(current.status)) return Promise.resolve(current);
 
     return new Promise<TeamRun>((resolve, reject) => {
       let settled = false;
@@ -432,6 +479,8 @@ export class HeadlessShift {
         timer = setTimeout(() => check(true), timeoutMs);
         timer.unref?.();
       }
+      // Treat an approval or lookup failure already present at registration like a notification.
+      check();
     });
   }
 
@@ -470,6 +519,7 @@ export class HeadlessShift {
         model: latest?.reportedModel || worker?.model || '',
         summary: rawText.length > 600 ? `${rawText.slice(0, 600)}…` : rawText,
         error: latest?.error ?? null,
+        ...(latest?.checkpoint ? {checkpoint:latest.checkpoint} : {}),
       };
     });
 
@@ -480,28 +530,8 @@ export class HeadlessShift {
     const arena = isArena(run);
     let arenaReview = run.arenaReview ?? null;
     const selected = arenaReview?.deliverySessionId;
-    let reviewValidity: RunStatusPayload['reviewValidity'] = selected ? 'unavailable' : 'not-applicable';
-    let application: RunStatusPayload['application'] = selected ? 'unknown' : 'not-applicable';
-    let selectedTree: string | null = null;
-    if (selected && arenaReview?.patchSha256) {
-      try {
-        const task = run.tasks.find(t => t.attempts.at(-1)?.sessionId === selected);
-        const session = this.store.session(selected);
-        if (task?.status === 'completed' && session.teamId === run.id &&
-            task.id === 'candidate_' + arenaReview.winner?.toLowerCase()) {
-          const snapshot = await candidateSnapshot(session);
-          selectedTree = snapshot.baseline + ':' + snapshot.tree;
-          application = session.applied === selectedTree ? 'applied' : 'unapplied';
-          reviewValidity = snapshot.hasPatch && arenaReview.patchSha256 === snapshot.sha256 &&
-            snapshot.baseline === run.arenaBaseline && snapshot.tree === task.attempts.at(-1)?.arenaTree &&
-            run.workspacePath && !path.relative(run.workspacePath, await realpath(run.workspacePath)) &&
-            await headCommit(run.workspacePath) === snapshot.baseline
-              ? 'current' : 'changed';
-        }
-      } catch {
-        // An absent worktree cannot substantiate an old review.
-      }
-    }
+    let {reviewValidity, application, selectedTree, revisedReview} = await inspectDelivery(this.store, run);
+    if (revisedReview) arenaReview = revisedReview;
     const diffs: RunDiffArtifact[] = [];
     if (includeDiff && run.workspacePath) {
       const writeTasks = run.tasks.filter(t => t.access !== 'read' && t.attempts.at(-1)?.sessionId);
@@ -526,8 +556,16 @@ export class HeadlessShift {
             application = 'unknown';
           }
           if (arena || (d.isGit && d.files.length > 0)) {
-            diffs.push({ ...base, files: d.files, patch: d.patch, truncated: d.truncated,
-              ...(arena ? { selected: sid === selected, applied: !!d.baseline && session.applied === d.baseline } : {}) });
+            const state = !arena ? 'not-applicable' : sid===selected
+              ? application : (await patchApplication(this.store,session,d.baseline)).application;
+            // The MCP client receives both Markdown and structured JSON. Filter
+            // before building either output, including for unselected candidates.
+            const withheld = reviewDiff(d.patch, d.files).withheld;
+            const preview = withheld
+              ? { files: [], patch: '', truncated: true, withheld: true }
+              : { files: d.files, patch: d.patch, truncated: d.truncated };
+            diffs.push({ ...base, ...preview,
+              ...(arena ? { selected: sid === selected, applied: state==='unknown' ? null : state==='applied' } : {}) });
           }
         } catch {
           if (selected === sid) {
@@ -540,7 +578,7 @@ export class HeadlessShift {
       }
     }
     if (arena && arenaReview && arenaReview.status !== 'read-only' &&
-        ((selected && reviewValidity !== 'current') ||
+        ((selected && (reviewValidity !== 'current' || application==='unknown')) ||
          (arenaReview.status !== 'needs-review' && (run.status !== 'completed' || !selected)))) {
       const issue = reviewValidity === 'changed' ? 'Candidate or workspace baseline changed since review.' : 'Review could not be confirmed.';
       arenaReview = { ...arenaReview, status: 'needs-review', checks: 0, summary: issue + ' Review current changes and rerun checks.' };
@@ -549,10 +587,10 @@ export class HeadlessShift {
       arenaReview = { status:'needs-review', checks:0, summary:'This older run has no review receipt. Inspect its results manually.' };
     }
     if (arenaReview?.status === 'checks-passed' && application === 'applied') {
-      arenaReview = { ...arenaReview, summary:'Shift recorded application of this version after local checks.' };
+      arenaReview = { ...arenaReview, summary:'The original workspace contains this version and its local checks passed.' };
     }
     const finalSummary = arena && (run.status !== 'completed' || arenaReview?.status === 'needs-review')
-      ? arenaReview?.summary ?? '' : finalTask?.attempts.at(-1)?.result?.trim() ?? '';
+      ? arenaReview?.summary ?? '' : (plannerAnswer(run) ?? finalTask?.attempts.at(-1)?.result ?? '').trim();
     const verdict = arena ? null : parseVerdictFromRun(run);
 
     return {
@@ -566,6 +604,7 @@ export class HeadlessShift {
       tasks,
       finalSummary,
       arenaReview,
+      ...(run.adaptiveRepair ? {adaptiveRepair:run.adaptiveRepair} : {}),
       reviewValidity,
       application,
       verdict,

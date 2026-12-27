@@ -16,6 +16,7 @@ import {
 import { computed, nextTick, ref, watch } from 'vue';
 import AnchoredPopover from '@/components/AnchoredPopover.vue';
 import type { MessageIntent, SessionMode, Skill } from '@/types/protocol';
+import { bi as t } from '@/i18n';
 import { getPathBasename } from '@/utils/format';
 
 defineOptions({
@@ -65,7 +66,7 @@ const showGitIsolation = computed(
   () => !props.isContinuingSession && Boolean(props.workspacePath),
 );
 
-const canPickDirectly = computed(() => !props.parallel && !props.isContinuingSession);
+const canPickDirectly = computed(() => props.parallel || !props.isContinuingSession);
 
 const filteredSkills = computed(() => {
   const q = skillQuery.value.trim().toLowerCase();
@@ -236,7 +237,7 @@ watch(
     :width="292"
     :preferred-max-height="396"
     role="menu"
-    aria-label="添加模式与上下文"
+    :aria-label="t('添加模式与上下文', 'Task options')"
     @close="(restoreFocus) => emit('close', restoreFocus)"
   >
     <!-- Root Menu -->
@@ -253,8 +254,8 @@ watch(
       >
         <Target :size="15" class="plus-item-icon" aria-hidden="true" />
         <span class="plus-item-body">
-          <span class="plus-item-title">持续目标</span>
-          <span class="plus-item-sub">持续推进直至完成或手动停止</span>
+          <span class="plus-item-title">{{ t('持续目标', 'Goal') }}</span>
+          <span class="plus-item-sub">{{ t('持续推进直至完成或手动停止', 'Continue until completed or stopped') }}</span>
         </span>
         <Check v-if="intent === 'goal'" :size="15" class="plus-item-check" aria-hidden="true" />
       </button>
@@ -267,8 +268,8 @@ watch(
       >
         <Network :size="15" class="plus-item-icon" aria-hidden="true" />
         <span class="plus-item-body">
-          <span class="plus-item-title">并行工作 / Shift Arena</span>
-          <span class="plus-item-sub">自动拆解任务或启动多路对抗验证</span>
+          <span class="plus-item-title">{{ t('并行工作 / Shift Arena', 'Parallel / Shift Arena') }}</span>
+          <span class="plus-item-sub">{{ t('自动拆解任务或启动多路对抗验证', 'Split work or compare candidates') }}</span>
         </span>
         <ChevronRight :size="14" class="plus-item-arrow" aria-hidden="true" />
       </button>
@@ -283,7 +284,7 @@ watch(
       >
         <FolderOpen :size="15" class="plus-item-icon" aria-hidden="true" />
         <span class="plus-item-body">
-          <span class="plus-item-title">{{ workspacePath ? '更换目录' : '关联目录' }}</span>
+          <span class="plus-item-title">{{ workspacePath ? t('更换目录', 'Change folder') : t('关联目录', 'Attach folder') }}</span>
           <span v-if="workspacePath" class="plus-item-sub mono">
             {{ getPathBasename(workspacePath) }}
           </span>
@@ -293,7 +294,7 @@ watch(
       <button v-if="isContinuingSession && !workspacePath" type="button" role="menuitem"
         class="plus-item interactive" @click="emit('open-files')">
         <Folder :size="15" class="plus-item-icon" aria-hidden="true" />
-        <span class="plus-item-title">打开会话文件夹</span>
+        <span class="plus-item-title">{{ t('打开会话文件夹', 'Open session folder') }}</span>
       </button>
 
       <button
@@ -303,13 +304,13 @@ watch(
         class="plus-item interactive"
         :class="{ 'plus-item--active': mode === 'isolated' && !planning }"
         :disabled="planning"
-        :title="planning ? '只读规划模式下不修改文件，无需启用隔离工作树' : undefined"
+        :title="planning ? t('只读规划模式下不修改文件，无需启用隔离工作树', 'Read-only planning does not require a worktree') : undefined"
         @click="emit('toggle-isolated')"
       >
         <GitBranch :size="15" class="plus-item-icon" aria-hidden="true" />
         <span class="plus-item-body">
-          <span class="plus-item-title">Git 隔离工作树</span>
-          <span class="plus-item-sub">{{ planning ? '只读规划模式下无需隔离工作树' : '在独立工作树中修改，审阅后再应用' }}</span>
+          <span class="plus-item-title">{{ t('Git 隔离工作树', 'Git worktree') }}</span>
+          <span class="plus-item-sub">{{ planning ? t('只读规划模式下无需隔离工作树', 'Not needed for read-only planning') : t('在独立工作树中修改，审阅后再应用', 'Edit in isolation and review before applying') }}</span>
         </span>
         <Check v-if="mode === 'isolated' && !planning" :size="15" class="plus-item-check" aria-hidden="true" />
       </button>
@@ -325,7 +326,7 @@ watch(
         >
           <Sparkles :size="15" class="plus-item-icon" aria-hidden="true" />
           <span class="plus-item-body">
-            <span class="plus-item-title">专家与技能</span>
+            <span class="plus-item-title">{{ t('专家与技能', 'Agents and skills') }}</span>
             <span v-if="selectedSkill" class="plus-item-sub">{{ selectedSkill.name }}</span>
           </span>
           <ChevronRight :size="14" class="plus-item-arrow" aria-hidden="true" />
@@ -340,7 +341,7 @@ watch(
         >
           <Store :size="15" class="plus-item-icon" aria-hidden="true" />
           <span class="plus-item-body">
-            <span class="plus-item-title">技能市场…</span>
+            <span class="plus-item-title">{{ t('技能市场…', 'Skill Market…') }}</span>
           </span>
           <ChevronRight :size="14" class="plus-item-arrow" aria-hidden="true" />
         </button>
@@ -352,12 +353,12 @@ watch(
         <button
           type="button"
           class="icon-btn interactive plus-back-btn"
-          aria-label="返回上一级菜单"
+          :aria-label="t('返回上一级菜单', 'Back to task options')"
           @click="backToRootView"
         >
           <ArrowLeft :size="15" aria-hidden="true" />
         </button>
-        <span class="plus-sub-title">专家与技能</span>
+        <span class="plus-sub-title">{{ t('专家与技能', 'Agents and skills') }}</span>
       </div>
 
       <div class="plus-search-row">
@@ -367,8 +368,8 @@ watch(
           v-model="skillQuery"
           type="text"
           class="plus-search-input"
-          placeholder="筛选技能…"
-          aria-label="筛选技能"
+          :placeholder="t('筛选技能…', 'Filter skills…')"
+          :aria-label="t('筛选技能', 'Filter skills')"
           autocomplete="off"
           spellcheck="false"
         />
@@ -376,7 +377,7 @@ watch(
           v-if="skillQuery.length > 0"
           type="button"
           class="icon-btn interactive plus-clear-btn"
-          aria-label="清空筛选"
+          :aria-label="t('清空筛选', 'Clear filter')"
           @click="
             skillQuery = '';
             skillSearchRef?.focus();
@@ -386,7 +387,7 @@ watch(
         </button>
       </div>
 
-      <div ref="skillListRef" class="plus-skill-list" role="listbox" aria-label="技能列表">
+      <div ref="skillListRef" class="plus-skill-list" role="listbox" :aria-label="t('技能列表', 'Skills')">
         <button
           v-if="selectedSkillId"
           type="button"
@@ -394,7 +395,7 @@ watch(
           @click="emit('select-skill', null)"
         >
           <span class="plus-item-body">
-            <span class="plus-item-title">不使用技能</span>
+            <span class="plus-item-title">{{ t('不使用技能', 'No skill') }}</span>
           </span>
         </button>
 
@@ -423,13 +424,13 @@ watch(
           <Check v-if="selectedSkillId === sk.id" :size="15" class="plus-item-check" aria-hidden="true" />
         </button>
 
-        <div v-if="filteredSkills.length === 0" class="plus-empty">无匹配技能</div>
+        <div v-if="filteredSkills.length === 0" class="plus-empty">{{ t('无匹配技能', 'No matching skills') }}</div>
       </div>
 
       <div class="plus-sub-footer">
         <button type="button" class="plus-market-btn interactive" @click="emit('open-market')">
           <Store :size="14" aria-hidden="true" />
-          <span>技能市场…</span>
+          <span>{{ t('技能市场…', 'Skill Market…') }}</span>
         </button>
       </div>
     </div>

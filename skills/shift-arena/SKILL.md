@@ -1,42 +1,28 @@
 ---
 name: shift-arena
-description: High-ROI parallel coding architecture using scoped handoffs, isolated Git worktrees, diverse rival candidates, blind spec tests, and differential cross-verification. Use when tackling multi-file bugs, tricky refactors, regressions, or when offloading heavy work to cheaper/faster models via Shift MCP to get flagship-grade accuracy at a fraction of the cost.
+description: Compare independent fixes for the same bug or tricky refactor. Use Shift Arena for isolated candidates, independent tests, and a final review when different implementations can expose different failures.
 license: MIT
 ---
 
-# Shift Arena — High-ROI Parallel Coding Protocol
+# Shift Arena
 
-Get flagship-grade engineering reliability from fast, inexpensive models by replacing single-thread trial-and-error with **dependency-aware parallel execution**, **scoped handoffs**, **isolated Git worktrees**, and **blind cross-verification**.
+Use Arena when competing implementations or independent checks could uncover a failure. For a straightforward edit, avoid the cost of multiple attempts. Prefer `shift_parallel_run` for unrelated subtasks.
 
-> Verified baseline: **48/51 (94.12%)** on SWE-bench Pro V2 HARD-51 using `DeepSeek V4.1 Flash` under `$0.40/task` in offline containers (`https://github.com/chen9965/shift`).
+## Using Shift MCP
 
-## Choose Your Execution Path
+1. Check `shift_connections` and inspect the available tool schema. Preserve the user's model and account choices. Use a second model only when the user or project has configured one.
+2. Specify the goal, acceptance criteria and a permitted `workspacePath`. For edits, start at the root of a clean Git repository with a branch and a commit. Use read-only mode for analysis.
+3. Call `shift_arena_solve` with `tier: "fast"` for two candidates or `tier: "full"` for three candidates and differential checks. When supported, `workerModel` and `workerConnectionId` select the candidate and check models. The main model makes the final review. An optional installed `taskSkillId` applies to candidates only.
+4. Keep the run ID. If work is pending, check `shift_run_status` before starting anything else. A review request, interruption, or incomplete test evidence requires follow-up. Inspect the actual candidate diffs, command results and workspace state before applying any changes.
+5. Report what ran, what passed and what remains uncertain. Keep plan allowance, list prices and provider-reported charges separate. Missing usage is unknown.
 
-### Path A — MCP-Accelerated Offload (Recommended when `shift` MCP is connected)
-
-If `shift_arena_solve` is available in your tool list, delegate heavy or multi-file tasks directly to Shift's parallel engine running on a cheaper/faster model (DeepSeek, OpenRouter, local Ollama, or secondary connection) so your main session keeps its context clean and saves quota:
-
-1. Call `shift_connections` if you need to check which cheap/fast models are ready.
-2. Choose the tier that matches task complexity:
-   - **`tier: "fast"`** (default — 5 seats, 3 waves, 2 isolated worktrees): everyday bugs, medium features, rapid refactors.
-   - **`tier: "full"`** (12 seats, 4 waves, 3 diverse isolated worktrees + differential discriminating test matrix): gnarly cross-module bugs, subtle regressions, strict interface contracts.
-3. Call `shift_arena_solve({ goal, workspacePath, tier })`.
-   - Pass a crisp, self-contained `goal` (exact error messages, target behaviors, and acceptance criteria).
-   - Shift runs all candidates in isolated Git worktrees and returns the winning verified unified diff, test proof, and token/USD cost receipt **without mutating your working tree**.
-4. Inspect the returned diff and test evidence, apply cleanly, and run one final targeted verification in the main repo.
-
-To connect Shift MCP if not yet installed:
-```bash
-claude mcp add shift -- npx -y @shift-run/cli mcp
-# or inspect setup for Codex / Cursor / OpenCode / Antigravity:
-npx -y @shift-run/cli setup
-```
+For setup, use [Shift's installation guide](https://github.com/chen9965/shift#mcp-and-skills). With a local CLI that supports `shift setup --mcp-json`, merge the generated entry into the client's existing configuration. Do not overwrite other servers or include secrets.
 
 ---
 
 ### Path B — Native Parallel Protocol (Works in any agent with subagents, zero MCP needed)
 
-When running purely inside your current coding agent, follow Shift's exact scoped-handoff multi-wave DAG:
+When the user's environment allows independent agents, use this workflow. Identify a manual run separately from a Shift MCP run.
 
 #### Wave 1 — Parallel Read-Only Scouts (Scoped Context, Never Dump Full History)
 Launch read-only scouts in parallel (no file edits):
@@ -63,4 +49,4 @@ Never trust a builder's self-reported "all tests pass":
 #### Wave 4 — Cross-Audit Synthesis & Clean Handoff
 1. Pick the cleanest passing candidate (`WINNER: A | B | C`).
 2. Cherry-pick any genuine edge-case improvements from rival candidates without bloating the diff.
-3. Run the full relevant test suite until green, verify `git status` has zero leftover probe files, and present a concise unified diff + verification summary.
+3. Run permitted checks, report failures, check for leftover probe files and present a concise diff and verification summary.

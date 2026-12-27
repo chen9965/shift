@@ -346,13 +346,43 @@ test('Multi-parallel isolated branches: diffOverlap detection, stacked sequentia
   assert.equal(typeof gitModule.cleanupWorktree, 'function', 'git.ts must export cleanupWorktree');
   await assert.rejects(() => gitModule.cleanupWorktree(repoDir, repoDir));
 
-  const removedFirst = await gitModule.cleanupWorktree(repoDir, isoClean.executionPath);
+  // Legacy checkout remains removable when the running service uses a separate data directory.
+  const removedFirst = await gitModule.cleanupWorktree(repoDir, isoClean.executionPath, { dataDir: tmpDir, sessionId: idClean });
   assert.equal(removedFirst.removed, true);
   await assert.rejects(() => access(isoClean.executionPath));
 
   // Idempotent second call when directory is already removed.
   const removedSecond = await gitModule.cleanupWorktree(repoDir, isoClean.executionPath);
   assert.equal(removedSecond.removed, false);
+});
+
+test('Store-managed checkouts stay outside the user tree and cleanup requires their own store and session', async (t) => {
+  const root = await makeTempDir('shift-worktree-store-');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const repo = path.join(root, 'repo');
+  const dataDir = path.join(root, 'app data');
+  await mkdir(repo);
+  await initGitRepo(repo);
+  const sessionId = randomUUID();
+  const { executionPath } = await isolate(repo, sessionId, dataDir);
+  assert.equal(executionPath, path.join(dataDir, 'worktrees', sessionId));
+  const file = path.join(executionPath, 'keep.txt');
+  await writeFile(file, 'unapplied work\n');
+  assert.equal(await git(repo, ['status', '--porcelain', '--untracked-files=all']), '');
+  assert.equal(await readFile(path.join(repo, 'keep.txt'), 'utf8'), 'keep line 1\nkeep line 2\n');
+  for (const options of [{ sessionId }, { dataDir: root, sessionId }, { dataDir, sessionId: randomUUID() }]) {
+    await assertRejectsApiError(() => gitModule.cleanupWorktree(repo, executionPath, options), 409, 'unmanaged_worktree');
+  }
+  await assertRejectsApiError(
+    () => gitModule.cleanupWorktree(repo, executionPath, { dataDir, sessionId, force: false }), 409, 'cleanup_failed',
+  );
+  assert.equal(await readFile(file, 'utf8'), 'unapplied work\n');
+  const reopened = await isolate(repo, sessionId, dataDir);
+  assert.equal(reopened.executionPath, executionPath);
+  assert.equal(await readFile(file, 'utf8'), 'unapplied work\n');
+  assert.deepEqual(await gitModule.cleanupWorktree(repo, executionPath, { dataDir, sessionId }), { removed: true });
+  await assert.rejects(() => access(executionPath));
+  assert.equal(await git(repo, ['status', '--porcelain', '--untracked-files=all']), '');
 });
 
 test('Built-in curated skills (product-review & tdd) are available in state, sessions, and teams', async (t) => {

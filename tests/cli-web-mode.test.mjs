@@ -53,6 +53,27 @@ test('native-ui: resolves OS-specific default data dirs and respects SHIFT_DATA_
   }
 });
 
+test('language survives a service restart while invalid and conflicting updates are rejected', async () => {
+  const dataDir = makeTempDir('shift-lang-');
+  const key = '/api/view-state/locale';
+  let client = await createShiftClient({dataDir});
+  try {
+    assert.deepEqual(await client.getJson(key), {key:'locale',value:null,revision:0});
+    assert.deepEqual(await client.postJson(key,{value:'en',expectedRevision:0}), {key:'locale',value:'en',revision:1});
+    await client.close();
+    client = null;
+    client = await createShiftClient({dataDir});
+    assert.deepEqual(await client.getJson(key), {key:'locale',value:'en',revision:1});
+    assert.equal((await client.post(key,{value:'fr',expectedRevision:1})).status,400);
+    assert.equal((await client.post(key,{value:'zh-CN',expectedRevision:0})).status,409);
+    assert.deepEqual(await client.postJson(key,{value:'zh-CN',expectedRevision:1}), {key:'locale',value:'zh-CN',revision:2});
+    assert.equal((await client.get('/api/view-state/unknown')).status,400);
+  } finally {
+    await client?.close();
+    fs.rmSync(dataDir, { recursive:true, force:true, maxRetries:5, retryDelay:100 });
+  }
+});
+
 test('web mode: startShift pre-grants initialWorkspaces, exposes defaultWorkspace, and still blocks ungranted dirs', async () => {
   const dataDir = makeTempDir('shift-web-data-');
   const grantedDir = makeTempDir('shift-web-ws-');

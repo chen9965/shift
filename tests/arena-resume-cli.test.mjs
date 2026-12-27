@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { HeadlessShift } from '../dist/mcp/runtime.js';
 import { createMcpHandler, formatRunMarkdown } from '../dist/mcp/server.js';
 import { candidateSnapshot } from '../dist/server/team-arena.js';
+import { liveTeam, requiresManualReview } from '../dist/server/delivery.js';
 import { openWorkSession } from '../dist/server/work-session.js';
 import { createMockModelServer } from './helpers/mock-model-server.mjs';
 
@@ -108,6 +109,7 @@ test('Resume rejects any new goal, workspace, model, approval or tier before ope
   const root = await sandbox(t);
   const id = randomUUID();
   for (const extra of [['different goal'],['--model','other'],['--connection','x'],['--tier','fast'],
+                       ['--worker-model','new'],['--worker-connection','x'],['--task-skill','tdd'],
                        ['--read-only'],['-w',root],['--no-workspace'],['--approval-policy','auto']]) {
     const r = await start(root,['--resume',id,...extra]).done;
     assert.equal(r.code,1);
@@ -154,15 +156,68 @@ test('Current selected worktree appears first, other diffs remain visible and an
     assert.equal(current.application,'unapplied');
     assert.deepEqual(current.diffs.map(d=>d.taskId),['candidate_b','candidate_a']);
     assert.match(formatRunMarkdown(current),/Not applied/);
+    const other = current.diffs.find(d => d.taskId === 'candidate_a');
+    assert.ok(other.patch.includes('candidate_a'));
+    // A later change in an unselected worktree must not cross the MCP boundary.
+    const otherDir = runtime.store.session(other.sessionId).executionPath;
+    await writeFile(path.join(otherDir, '.env'), 'FIXTURE=do-not-export-this\n');
+    const protectedResult = await runtime.getRunStatus(run.id);
+    const withheld = protectedResult.diffs.find(d => d.taskId === 'candidate_a');
+    assert.equal(withheld.patch, '');
+    assert.equal(withheld.withheld, true);
+    assert.doesNotMatch(JSON.stringify(protectedResult), /do-not-export-this/);
+    assert.match(formatRunMarkdown(protectedResult), /withheld/i);
+    assert.ok(protectedResult.diffs.find(d => d.selected).patch.includes('candidate_b'));
+    assert.equal(protectedResult.reviewValidity, 'current');
+    const selected = runtime.store.session(run.arenaReview.deliverySessionId);
+    const token = run.arenaBaseline + ':' + run.tasks.find(t=>t.id==='candidate_b').attempts[0].arenaTree;
+    const alternative = runtime.store.session(run.tasks.find(t=>t.id==='candidate_a').attempts[0].sessionId);
+    assert.equal(requiresManualReview(run,selected,token),false);
+    assert.equal(requiresManualReview(run,selected,token+'x'),true);
+    assert.equal(requiresManualReview(run,alternative,token),true);
+    assert.equal(requiresManualReview({...run,status:'paused'},selected,token),true);
+    assert.equal(requiresManualReview({...run,arenaReview:undefined},selected,token),true);
+    const failedReview={...run.arenaReview,status:'needs-review',checks:0,summary:'Candidate B failed a check.',
+      candidateChecks:[{candidate:'B',sessionId:selected.id,commands:{T1:'failed'}}]};
+    const failedRun={...run,status:'failed',arenaReview:failedReview};
+    runtime.store.db.prepare('UPDATE team_runs SET data=? WHERE id=?').run(JSON.stringify(failedRun),run.id);
+    for (const includeDiff of [true,false]) {
+      const refused=await runtime.getRunStatus(run.id, includeDiff);
+      assert.equal(refused.status,'failed');
+      assert.equal(refused.reviewValidity,'current');
+      assert.equal(refused.arenaReview.status,'needs-review');
+      assert.equal(refused.finalSummary,failedReview.summary);
+      assert.match(formatRunMarkdown(refused),/Candidate B · T1 failed/);
+      assert.doesNotMatch(formatRunMarkdown(refused),/baseline changed|checks-passed/);
+    }
+    assert.equal((await liveTeam(runtime.store,failedRun)).arenaReview.summary,failedReview.summary);
+    assert.equal((await liveTeam(runtime.store,{...run,status:'paused'})).arenaReview.status,'needs-review');
+    assert.equal(requiresManualReview(failedRun,selected,token),true);
+    git('-C',dir,'switch','-qc','other');
+    const staleFailure=await runtime.getRunStatus(run.id,false);
+    assert.equal(staleFailure.reviewValidity,'changed');
+    assert.match(staleFailure.arenaReview.summary,/baseline changed/);
+    runtime.store.db.prepare('UPDATE team_runs SET data=? WHERE id=?').run(JSON.stringify(run),run.id);
+    assert.equal((await liveTeam(runtime.store,run)).arenaReview.status,'needs-review');
+    git('-C',dir,'switch','-q','fixture');
+    assert.equal((await liveTeam(runtime.store,run)).arenaReview.status,'checks-passed');
     runtime.store.db.prepare('UPDATE sessions SET applied=? WHERE id=?')
       .run(run.arenaBaseline + ':' + run.tasks.find(task=>task.id==='candidate_b').attempts[0].arenaTree,
            run.arenaReview.deliverySessionId);
+    // A database receipt alone cannot prove that the worktree still contains this patch.
+    assert.equal((await runtime.getRunStatus(run.id, false)).application,'unapplied');
+    await writeFile(path.join(dir,'file.txt'),'candidate_b\n');
+    git('-C',dir,'add','file.txt');
+    git('-C',dir,'write-tree');
     const applied = await runtime.getRunStatus(run.id, false);
     assert.equal(applied.application,'applied');
+    assert.match((await liveTeam(runtime.store,run)).arenaReview.summary,/已应用/);
+    assert.equal(run.arenaReview.summary,'Recorded local test');
     assert.doesNotMatch(formatRunMarkdown(applied),/before applying/);
     await writeFile(selectedPath,'edited\n');
     const changed=await runtime.getRunStatus(run.id);
     assert.equal(changed.reviewValidity,'changed');
+    assert.equal((await liveTeam(runtime.store,run)).arenaReview.status,'needs-review');
     assert.equal(changed.arenaReview.status,'needs-review');
     assert.equal(changed.arenaReview.checks,0);
     assert.doesNotMatch(formatRunMarkdown(changed),/Recorded local test|checks-passed/);
@@ -217,3 +272,18 @@ test('MCP returns the blocked run ID and safe handoff instructions without forwa
       await mock.close();
     }
   });
+
+test('CLI puts workers on the requested model, protects blind checks and reports actual attempts', async t => {
+  const mock=await createMockModelServer({models:['requested','runner']});
+  const root=await sandbox(t,()=>mock.close());
+  mock.setDefault({text:'Reviewed both approaches',usage:{inputTokens:25,outputTokens:4}});
+  const result=await start(root,['--read-only','--no-workspace','--worker-model','runner',
+    '--task-skill','tdd','Check two alternatives'],{SHIFT_BASE_URL:mock.baseUrl}).done;
+  assert.equal(result.code,0,result.stderr);
+  const report=JSON.parse(result.stdout);
+  assert.equal(report.execution.apiRequests,5);
+  assert.equal(report.tasks.filter(task=>task.model==='runner').length,4);
+  assert.equal(mock.requests.filter(r=>r.model==='requested').length,1);
+  assert.equal(mock.requests.filter(r=>r.systemText.includes('Matt Pocock')).length,2);
+  assert.ok(mock.requests.filter(r=>r.systemText.includes('Matt Pocock')).every(r=>r.model==='runner'));
+});

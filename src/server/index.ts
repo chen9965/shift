@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { WebSocketServer, WebSocket } from 'ws';
 import { z } from 'zod';
 import { Store } from './store.js';
+import { applicationContext, liveTeam, patchApplication, previewApplication, workspaceKey, applicationNeedsReview } from './delivery.js';
 import { Connections } from './connections.js';
 import { providerGuides } from './provider-endpoints.js';
 import { discoverMagpie } from './magpie.js';
@@ -39,10 +40,6 @@ import {
   type StoredSession,
 } from './protocol.js';
 const TICKET_TTL_MS = 10 * 60 * 1000;
-function workspaceKey(p: string) {
-  const resolved = path.resolve(p);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-}
 const mime: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -155,10 +152,11 @@ export async function startShift(options: ServiceOptions) {
   }
   const ws = new WebSocketServer({ noServer: true, maxPayload: 4096, perMessageDeflate: false });
   const sessions = new Map<WebSocket, string>();
-  const teams = new Teams(engine, (teamId) => {
+  const notifyTeam = (teamId: string) => {
     for (const [socket, scope] of sessions) if (scope === '@activity')
       deliver(socket, { kind: 'team.changed', teamId, seq: 0 });
-  });
+  };
+  const teams = new Teams(engine, notifyTeam);
   let origin = '',
     host = '',
     closing = false;
@@ -256,17 +254,18 @@ export async function startShift(options: ServiceOptions) {
       const input = post ? await body(req) : {};
       const resource = route.split('/').slice(2);
       let data: unknown;
-      if (route === '/api/state' && !post)
+      if (route === '/api/state' && !post) {
+        const available = connections.list();
         data = {
           sessions: store.list().map(publicSession),
-          selection: connections.defaultSelection(),
-          connections: connections.list(),
+          selection: connections.defaultSelection(available),
+          connections: available,
           skills: market.available(),
           employees: market.employees(),
           teams: teams.list(),
           ...(defaultWorkspace ? { defaultWorkspace } : {}),
         };
-      else if (route === '/api/permission-rules') {
+      } else if (route === '/api/permission-rules') {
         if (!post) {
           data = engine.permissionRules.list(u.searchParams.get('workspace'));
         } else {
@@ -282,15 +281,15 @@ export async function startShift(options: ServiceOptions) {
       } else if (post && resource[0] === 'permission-rules' && resource[1] && resource[2] === 'delete' && resource.length === 3) {
         data = engine.permissionRules.remove(resource[1]);
       } else if (!post && route === '/api/connect/catalog') data = connect.catalog();
-      else if (post && route === '/api/connect') data = await connect.configure(input);
+      else if (post && route === '/api/connect') data = await connect.configure(input, u.searchParams.get('new') === '1');
       else if (route === '/api/employees') data = post ? market.employeeChange(input) : market.employees();
       else if (route === '/api/teams')
         data = post ? await teams.create(input, workspace) : teams.list();
       else if (resource[0] === 'teams' && resource[1] && resource.length === 2)
-        data = post ? await teams.act(resource[1], input) : teams.details(resource[1]);
+        data = await liveTeam(store, post ? await teams.act(resource[1], input) : teams.details(resource[1]));
       else if (post && resource[0] === 'teams' && resource[1] && resource[2] === 'approval-policy' && resource.length === 3) {
         const { policy } = z.object({ policy: approvalPolicy }).strict().parse(input);
-        data = teams.setApprovalPolicy(resource[1], policy);
+        data = await liveTeam(store, teams.setApprovalPolicy(resource[1], policy));
       }
       else if (!post && resource[0] === 'teams' && resource[1] && resource[2] === 'overlaps' && resource.length === 3) {
         const run = teams.get(resource[1]);
@@ -438,11 +437,8 @@ export async function startShift(options: ServiceOptions) {
           try {
             if (s.connectionId === 'external') await transcripts.unwatch(id);
             if (s.mode === 'isolated' && s.workspacePath && s.executionPath) {
-              try {
-                await cleanupWorktree(s.workspacePath, s.executionPath);
-              } catch (e) {
-                if (e instanceof ApiError && e.code === 'unmanaged_worktree') throw e;
-              }
+              // Keep the session and its recovery information if Git cannot remove the checkout.
+              await cleanupWorktree(s.workspacePath, s.executionPath, { dataDir: store.dir, sessionId: s.id });
             }
             const scratchRoot = path.join(dir, 'scratch');
             const scratchDir = path.join(scratchRoot, id);
@@ -509,7 +505,14 @@ export async function startShift(options: ServiceOptions) {
           data = await writtenArtifact(store, s, resource[3]!);
         else if (!post && action === 'changes/preview')
           data = await previewChange(s, u.searchParams.get('path') ?? '', u.searchParams.get('baseline') ?? '', dir);
-        else if (!post && action === 'diff') data = await diff(s, dir);
+        else if (!post && action === 'diff') {
+          const preview = await diff(s, dir);
+          if (s.mode === 'isolated' && preview.baseline) {
+            const state = await previewApplication(store, s, preview.baseline);
+            const run = s.teamId ? teams.get(s.teamId) : null;
+            data = { ...preview, ...state, manualReview: await applicationNeedsReview(store, run, s, preview.baseline) };
+          } else data = preview;
+        }
         else if (!post && action === 'legacy') data = await legacySessions(s.workspacePath);
         else if (post && ['workspace', 'apply', 'review', 'review-base'].includes(action)) {
           if (engine.active(id) || busy.has(id)) fail(409, 'session_busy', '请等待当前操作结束。');
@@ -536,64 +539,47 @@ export async function startShift(options: ServiceOptions) {
                 });
               data = result;
             } else if (action === 'apply') {
-              const { baseline } = z.object({ baseline: z.string() }).parse(input);
+              const { baseline, reapply, manualReview } = z.object({
+                baseline: z.string(), reapply: z.boolean().optional(), manualReview: z.boolean().optional(),
+              }).parse(input);
               const key = workspaceKey(s.workspacePath || '.');
               if (applying.has(key)) fail(409, 'workspace_busy', '工作区正在应用其他补丁。');
               applying.add(key);
               try {
-                const intent = store.db
-                  .prepare('SELECT originalRef,pending FROM git_intents WHERE sessionId=?')
-                  .get(id);
-                if (!intent) fail(409, 'isolated_required', '此会话没有登记原分支。');
+                const {originalRef, pending, options} = applicationContext(store, s);
+                if (!originalRef) fail(409, 'isolated_required', '此会话没有登记原分支。');
+                const run = s.teamId ? teams.get(s.teamId) : null;
+                if (run?.arenaOriginalRef && run.arenaOriginalRef !== originalRef)
+                  fail(409, 'moved_branch', '候选工作树的原分支与任务不一致。');
+                if (!manualReview && await applicationNeedsReview(store, run, s, baseline))
+                  fail(409, 'review_changed', '此版本没有有效的验收记录。请先在差异面板核对改动。');
+                if (reapply && (s.applied !== baseline || !(await patchApplication(store, s, baseline)).canReapply))
+                  fail(409, 'reapply_changed', '原工作区已变化。请刷新差异后再决定是否重新应用。');
                 const wsKey = s.workspacePath ? workspaceKey(s.workspacePath) : null;
-                const priorRow =
-                  wsKey && s.baseline
-                    ? store.db
-                        .prepare('SELECT baseCommit,indexTree,files FROM workspace_applied WHERE workspacePath=?')
-                        .get(wsKey)
-                    : undefined;
-                const matchedPrior = Boolean(priorRow && String(priorRow.baseCommit) === s.baseline);
-                let prevFiles: string[] = [];
-                if (matchedPrior && priorRow) {
-                  try {
-                    const parsed = JSON.parse(String(priorRow.files));
-                    if (Array.isArray(parsed))
-                      prevFiles = parsed.filter((f): f is string => typeof f === 'string');
-                  } catch {
-                    prevFiles = [];
-                  }
-                }
-                const applyOptions =
-                  matchedPrior && priorRow
-                    ? { acceptedIndexTree: String(priorRow.indexTree), appliedFiles: prevFiles }
-                    : undefined;
                 const result = await apply(
-                  s,
+                  reapply ? {...s, applied:null} : s,
                   baseline,
                   dir,
-                  {
-                    originalRef: String(intent.originalRef),
-                    pending: intent.pending ? String(intent.pending) : null,
-                  },
+                  { originalRef, pending },
                   () => {
                     store.db
                       .prepare('UPDATE git_intents SET pending=? WHERE sessionId=?')
                       .run(baseline, id);
                   },
-                  applyOptions,
+                  reapply ? undefined : options,
                 );
                 data = result;
-                if (s.applied !== baseline) {
+                if (s.applied !== baseline || reapply) {
                   const expectedTree =
                     s.baseline && baseline.startsWith(s.baseline + ':')
                       ? baseline.slice(s.baseline.length + 1)
                       : '';
                   const baseFiles =
-                    matchedPrior && result.indexTree && result.indexTree !== expectedTree ? prevFiles : [];
+                    options && result.indexTree && result.indexTree !== expectedTree ? options.appliedFiles : [];
                   store.atomic(() => {
                     store.db.prepare('UPDATE sessions SET applied=? WHERE id=?').run(baseline, id);
                     store.db.prepare('UPDATE git_intents SET pending=NULL WHERE sessionId=?').run(id);
-                    store.event(id, null, 'patch.applied', { baseline });
+                    store.event(id, null, 'patch.applied', { baseline, files: result.files, reapply: !!reapply, manualReview: !!manualReview });
                     if (wsKey && s.baseline && result.indexTree) {
                       const files = JSON.stringify([...new Set([...baseFiles, ...result.files])].sort());
                       store.db
@@ -603,6 +589,7 @@ export async function startShift(options: ServiceOptions) {
                         .run(wsKey, s.baseline, result.indexTree, files, Date.now());
                     }
                   });
+                  if (s.teamId) notifyTeam(s.teamId);
                 }
               } finally {
                 applying.delete(key);

@@ -8,6 +8,12 @@ import type { Store } from './store.js';
 import { viewState } from './view-state.js';
 import { publicProfile } from './provider-directory.js';
 export interface CatalogModel { id: string; label: string; toolCall?: boolean; multiplier?: number }
+/** Catalogue-only exclusion. Explicit model IDs remain usable for custom aliases. */
+export function isNonChatModel(id: string) {
+  const name = id.trim().split('/').at(-1) ?? '';
+  return /^(?:(?:text[-_]?)?embeddings?|(?:[\w.-]+[-_])?(?:embed(?:dings?)?|rerank(?:er)?|moderation|transcribe|tts)|whisper|dall-e|gpt-image|stable-diffusion)(?:[-_.:@]|$)/i.test(name) ||
+    /^(?:bge-(?:m3|small|large|base)|text-similarity-|text-search-|gpt-4o-mini-tts|gpt-4o-(?:mini-)?transcribe)(?:$|[-_.:@]|\d)/i.test(name);
+}
 const names = { codex: 'Codex', claude: 'Claude Code', antigravity: 'Google Antigravity', opencode: 'OpenCode' } as const;
 export type Runner = keyof typeof names;
 export interface Profile {
@@ -143,6 +149,7 @@ export class Connections {
   constructor(
     private store: Store,
     private secrets?: SecretStorage,
+    private readonly customEndpoint?: { baseUrl?: string; protocol?: string },
   ) {}
   list() {
     return [
@@ -152,6 +159,9 @@ export class Connections {
         .all() as unknown as Profile[]),
       ...this.groups().map((g) => this.groupProfile(g)),
     ].map((p) => this.public(p));
+  }
+  describe(id: string) {
+    return this.public(this.get(id));
   }
   get(id: string): Profile {
     if (Object.hasOwn(names, id))
@@ -218,8 +228,15 @@ export class Connections {
   chooseModel(id: string, workers = false): string | null {
     const p = this.get(id);
     const row = this.store.db.prepare('SELECT models,details,defaultModel FROM connection_models WHERE id=?').get(id);
-    if (!workers && (p.model || row?.defaultModel)) return p.model || String(row!.defaultModel);
-    const models: CatalogModel[] = row ? JSON.parse(String(row.details)) : [];
+    if (!workers && p.model) return p.model;
+    const eligible = (model: string) => !p.baseUrl || !isNonChatModel(model);
+    const ids: string[] = row ? (JSON.parse(String(row.models)) as string[]).filter(eligible) : [];
+    const models: CatalogModel[] = row ? (JSON.parse(String(row.details)) as CatalogModel[]).filter(m => eligible(m.id)) : [];
+    if (!workers) {
+      if (row?.defaultModel && eligible(String(row.defaultModel))) return String(row.defaultModel);
+      const last = this.store.db.prepare('SELECT lastSuccessModel FROM connection_health WHERE id=?').get(id)?.lastSuccessModel;
+      if (typeof last === 'string' && ids.includes(last)) return last;
+    }
     const priced = models.filter(m => m.toolCall === true && m.multiplier !== undefined).sort((a,b) => a.multiplier! - b.multiplier!);
     if (priced.length) return priced[0]!.id;
     if (workers) {
@@ -229,16 +246,16 @@ export class Connections {
     }
     const supportsTools = models.find(m => m.toolCall === true);
     if (supportsTools) return supportsTools.id;
-    const ids: string[] = row ? JSON.parse(String(row.models)) : [];
     const published = p.baseUrl ? publicProfile(p.kind, p.baseUrl) : null;
     return (published ? ids.find(id => published.models.includes(id)) : ids[0]) || null;
   }
-  defaultSelection() {
+  defaultSelection(all: Connection[] = this.list()) {
     const saved = viewState(this.store, 'selection:new');
     const current = saved.value;
-    const all = this.list();
     if (current && all.some(c => c.id === current.connectionId && c.available)) {
-      const model = current.model || this.chooseModel(current.connectionId);
+      const profile = this.get(current.connectionId);
+      const invalidAuto = profile.baseUrl && current.model && current.model !== profile.model && isNonChatModel(current.model);
+      const model = (!invalidAuto && current.model) || this.chooseModel(current.connectionId);
       return model ? { connectionId: String(current.connectionId), model: String(model) } : null;
     }
     if (saved.revision) return null;
@@ -265,14 +282,33 @@ export class Connections {
     this.store.db.prepare('INSERT INTO connection_health(id,runError) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET runError=excluded.runError')
       .run(id, error.slice(0, 600));
   }
+  // A rotated environment key must never be read by a profile for another
+  // gateway, even during a resume or via an account group.
+  private matchesCustomEndpoint(p: Profile) {
+    if (p.envName !== 'SHIFT_API_KEY' && !(p.label === 'Shift Custom (env)' && !p.secret && !p.envName)) return true;
+    if (!p.envName && process.env.SHIFT_API_KEY) return false;
+    const url = process.env.SHIFT_BASE_URL ?? this.customEndpoint?.baseUrl;
+    if (url) {
+      try {
+        const kind = process.env.SHIFT_PROTOCOL || this.customEndpoint?.protocol || 'openai-compatible';
+        return p.kind === kind && p.baseUrl === apiRoot(url, p.kind);
+      } catch {
+        return false;
+      }
+    }
+    if (p.envName !== 'SHIFT_API_KEY') return true;
+    return !this.store.db.prepare(
+      "SELECT 1 FROM connections WHERE envName='SHIFT_API_KEY' AND baseUrl<>? LIMIT 1",
+    ).get(p.baseUrl);
+  }
+  private configured(p: Profile) {
+    return (!p.secret || !!this.secrets) && (!p.envName || !!process.env[p.envName]?.trim()) && this.matchesCustomEndpoint(p);
+  }
   private public(p: Profile): Connection {
     const api = p.baseUrl !== null;
     const group = p.kind === 'routing-group' ? this.group(p.id) : null;
-    const available = group ? group.connectionIds.some((id) => {
-      const member = this.get(id);
-      return (!member.envName || !!process.env[member.envName]) && (!member.secret || !!this.secrets);
-    }) : api
-      ? (!p.envName || !!process.env[p.envName]) && (!p.secret || !!this.secrets)
+    const available = group ? group.connectionIds.some(id => this.configured(this.get(id)))
+      : api ? this.configured(p)
       : !!executable(p.kind as Runner);
     const detail = group ? '按所选顺序使用同一模型，首次请求遇到限流时切换。' : api
       ? available
@@ -301,7 +337,14 @@ export class Connections {
   }
   private assertIdle(id: string) {
     const busy = this.store.db.prepare(
-      "SELECT 1 FROM sessions WHERE status IN ('running','awaiting_approval') AND (connectionId=? OR connectionId IN (SELECT g.id FROM connection_groups g,json_each(g.members) m WHERE m.value=?)) LIMIT 1",
+      `WITH related(id) AS (
+        SELECT ? UNION SELECT g.id FROM connection_groups g,json_each(g.members) m WHERE m.value=?
+      )
+      SELECT 1 FROM sessions WHERE status IN ('running','awaiting_approval') AND connectionId IN related
+      UNION ALL SELECT 1 FROM team_runs r WHERE json_extract(r.data,'$.status') IN ('planning','running') AND (
+        json_extract(r.data,'$.planner.connectionId') IN related OR json_extract(r.data,'$.workerSelection.connectionId') IN related OR
+        EXISTS (SELECT 1 FROM json_each(r.data,'$.workers') w WHERE json_extract(w.value,'$.connectionId') IN related)
+      ) LIMIT 1`,
     ).get(id,id);
     if (busy) fail(409, 'connection_busy', '该连接正在运行任务，请在本轮结束后修改。');
   }
@@ -394,6 +437,8 @@ export class Connections {
       }
     }
     if (p.envName) {
+      if (!this.matchesCustomEndpoint(p))
+        fail(409, 'credential_endpoint_mismatch', '当前 SHIFT_API_KEY 无法匹配此连接，请核对 SHIFT_BASE_URL 和协议。');
       const key = process.env[p.envName];
       if (!key) fail(409, 'missing_key', '未设置 ' + p.envName);
       return key;

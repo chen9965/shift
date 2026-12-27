@@ -1,6 +1,6 @@
 {
   "name": "@shift-run/cli",
-  "version": "0.4.0",
+  "version": "0.4.1-preview.15",
   "description": "High-ROI parallel agent orchestration engine — MCP server, portable skills, and local web/desktop workspace.",
   "keywords": [
     "ai",
@@ -21,6 +21,7 @@
   "main": "./dist/cli.js",
   "files": [
     "dist",
+    "native/shift-write-guard.c",
     "skills",
     "README.md",
     "README.zh-CN.md",
@@ -41,7 +42,7 @@
     "web": "node dist/cli.js --open",
     "start": "node dist/cli.js --open",
     "desktop": "npm --prefix desktop start",
-    "package:win": "npm run build:desktop && node desktop/node_modules/electron/install.js && node scripts/distribution-notices.mjs && node desktop/node_modules/electron-builder/cli.js --projectDir desktop --config.electronDist=node_modules/electron/dist --win nsis --x64 && node scripts/release-assets.mjs",
+    "package:win": "npm run build:desktop && node desktop/node_modules/electron/install.js && node scripts/distribution-notices.mjs && node desktop/node_modules/electron-builder/cli.js --projectDir desktop --config.electronDist=node_modules/electron/dist --win nsis --x64 --publish never && node scripts/release-assets.mjs",
     "watch": "tsc -p tsconfig.json --watch",
     "dev": "node --enable-source-maps dist/cli.js",
     "test": "npm run build && node --test tests/*.test.mjs",

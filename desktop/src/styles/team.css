@@ -684,7 +684,6 @@
 .my-employees {margin-bottom:9px}.staff-row {padding:5px 0;flex-wrap:wrap}.staff-row>span:nth-child(2) {display:grid;flex:1;gap:3px}.staff-row b {font-size:13px}
 .team-dependencies:not([open]) {margin-bottom:8px}
 
-.execution-receipt {font-size:12px;color:var(--muted);margin:8px 0}.execution-receipt summary{cursor:pointer}.execution-receipt p{margin:5px 0}
 
 
 
@@ -752,6 +751,23 @@
 .assignment-mode{display:flex;align-items:center;gap:14px;border:0;margin:0 0 16px;padding:0;color:var(--ink);font-size:13px}.assignment-mode legend{font-weight:550;padding:0 0 9px}.assignment-mode label{display:inline-flex;align-items:center;gap:5px;cursor:pointer}.assignment-mode input{accent-color:var(--accent)}
 
 .team-report {margin:10px 0 16px;padding:10px 12px;border-left:2px solid var(--line-strong);border-radius:4px;background:var(--bg-subtle);min-width:0}
+.team-outputs > summary {cursor:pointer;color:var(--muted);font-size:12px;padding:6px 0;width:fit-content}
+.team-outputs > summary:hover {color:var(--ink)}
+.candidate-line {display:flex;align-items:center;gap:5px 10px;flex-wrap:wrap}
+.candidate-line .notice-jump {padding:3px 0;text-align:left}
+.candidate-source {color:var(--muted)}
+.team-report-files {display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;margin-top:8px}
+.team-report-files .inline-artifact {flex:0 0 100%;margin:4px 0}
+.team-report-files .notice-jump {text-align:left;max-width:100%;overflow-wrap:anywhere;padding:3px 0}
+.team-report-files .notice-jump svg {flex:none}
+.team-report .command-key {margin:0 0 10px}
+.team-report .candidate-check {font-weight:550;font-variant-numeric:tabular-nums;color:var(--wait)}
+.team-report .candidate-check[data-result="passed"] {color:var(--done)}
+.team-report .candidate-check[data-result="failed"] {color:var(--fail)}
+.delivery-status {font-size:12px;color:var(--muted);line-height:1.6}
+.delivery-status > span,.delivery-status > label {display:flex;align-items:center;gap:6px;padding:6px 12px;background:var(--bg-subtle)}
+.delivery-status > label {cursor:pointer;color:var(--ink)}
+.delivery-status input {accent-color:var(--accent)}
 .team-report header {display:flex;align-items:center;gap:8px;flex-wrap:wrap}.team-report small,.team-report p{color:var(--muted);font-size:12px}
 .notice-jump{display:inline-flex;align-items:center;gap:5px;font:inherit;font-size:12px;color:var(--accent);background:none;border:0;cursor:pointer;pointer-events:auto}
 

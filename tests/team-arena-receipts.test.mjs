@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { arenaVerdict, visibleText, testOutputPassed, testRunner, reviewDiff, taskLabel } from '../dist/server/team-arena.js';
+import { arenaEvidence, arenaVerdict, visibleText, testOutputPassed, testRunner, reviewDiff, taskLabel } from '../dist/server/team-arena.js';
 import { buildPresetPlan } from '../dist/server/team-plan.js';
 
 const selected = {connectionId:'local',model:'explicit'};
@@ -36,6 +36,29 @@ test('Both Arena presets leave review read-only and point to the chosen isolated
   }
 });
 
+test('Terminal notices retain command outcomes without persisting a live application decision',async()=>{
+  const {Teams}=await import('../dist/server/teams.js');
+  const {run,judge}=example();
+  const review=judge();
+  assert.ok(review.candidateChecks?.length);
+  Object.assign(run,{id:'run',goal:'Check my fix',parentSessionId:'parent',arenaReview:review});
+  for(const task of run.tasks) task.status='completed';
+  // Record just the event that would be persisted on the parent.
+  const events=[];
+  const receiver={hasSession:id=>id==='parent',store:{event:(sid,rid,kind,value)=>events.push({sid,rid,kind,value})}};
+  const report=phase=>Teams.prototype.report.call(receiver,run,phase);
+  for (const phase of ['completed','failed','approval','paused','cancelled']) report(phase);
+  for (const {sid,rid,kind,value} of events) {
+    assert.equal(sid,'parent');
+    assert.equal(rid,'run');
+    assert.equal(kind,'team.notice');
+    if(['completed','failed'].includes(value.phase)) assert.deepEqual(value.candidateChecks,review.candidateChecks);
+    else assert.equal(value.candidateChecks,undefined);
+    for (const key of ['deliverySessionId','winner','patchSha256','application','arenaReview']) assert.equal(Object.hasOwn(value,key),false);
+  }
+  assert.equal(events.length,5);
+});
+
 test('Review cannot accept ambiguous, incomplete or contradictory decisions',()=>{
   const {run,judge}=example('arena');
   for (const answer of ['', 'WINNER: A', 'WINNER: A\nPOLISH_NEEDED: YES', pass+'\nWINNER: B', pass+'\n**VERDICT**: REVISE', pass+'\nNote POLISH_NEEDED: YES']) {
@@ -58,6 +81,46 @@ test('Successful ordinary commands, stale trees and missing or failed checks can
   assert.equal(judge().status,'needs-review');
   current.delete('candidate_b');
   assert.equal(judge().status,'needs-review');
+});
+
+test('Judges and the final gate see identical tree-bound outcomes, without raw command arguments or logs',()=>{
+  const {run,current}=example();
+  const privateText='command argument that must not enter the comparison';
+  const events = (task) => task.id === 'candidate_a'
+    ? [receipt({output:privateText}),receipt({ok:false,testId:'t',output:privateText}),receipt({testId:'second',checkedTree:null})]
+    : task.id === 'candidate_b'
+      ? [receipt({checkedTree:'tree-b'}),receipt({testId:'second',checkedTree:'tree-b'})]
+      : [];
+  const data=arenaEvidence(run,current,events);
+  assert.deepEqual(data.map(row=>row.tests),[{T1:'failed',T2:'unconfirmed'},{T1:'passed',T2:'passed'}]);
+  assert.doesNotMatch(JSON.stringify(data),/command argument|second/);
+  const rejected=arenaVerdict(run,pass,current,events);
+  assert.equal(rejected.status,'needs-review');
+  assert.equal(rejected.checks,0);
+  assert.deepEqual(rejected.candidateChecks,[
+    {candidate:'A',sessionId:'candidate_a-session',commands:{T1:'failed',T2:'unconfirmed'}},
+    {candidate:'B',sessionId:'candidate_b-session',commands:{T1:'passed',T2:'passed'}},
+  ]);
+  assert.doesNotMatch(JSON.stringify(rejected),/command argument|second/);
+  assert.match(rejected.summary,/候选 A 有 1 条测试命令失败/);
+  assert.match(rejected.summary,/候选 B 跑通了相同命令/);
+  const approved=arenaVerdict(run,'WINNER: B\nPOLISH_NEEDED: NO',current,events);
+  assert.equal(approved.status,'checks-passed');
+  assert.equal(approved.checks,2);
+  current.get('candidate_b').tree='new-tree';
+  assert.deepEqual(arenaEvidence(run,current,events)[1].tests,{T1:'stale',T2:'stale'});
+  assert.doesNotMatch(arenaVerdict(run,pass,current,events).summary,/跑通了相同命令/);
+});
+
+test('A verifier rerun supersedes an earlier pass but unrelated passing commands offer no comparison',()=>{
+  const {run,current}=example('arena');
+  const events=t=> t.id==='candidate_a' ? [receipt()] : t.id==='verifier_a'
+    ? [receipt({ok:false})] : t.id==='candidate_b' ? [receipt({testId:'different',checkedTree:'tree-b'})] : [];
+  assert.deepEqual(arenaEvidence(run,current,events).slice(0,2).map(row=>row.tests),[{T1:'failed'},{T2:'passed'}]);
+  const review=arenaVerdict(run,pass,current,events);
+  assert.equal(review.status,'needs-review');
+  assert.match(review.summary,/测试命令失败/);
+  assert.doesNotMatch(review.summary,/跑通了相同命令/);
 });
 
 test('Local detection requires a test runner and an actual nonzero passing count',()=>{

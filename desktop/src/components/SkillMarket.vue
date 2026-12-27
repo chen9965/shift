@@ -72,7 +72,9 @@ const detail = computed(() => page.value.kind === 'detail' ? page.value.detail :
 const isInstalled = computed(() => ['enabled', 'disabled'].includes(detail.value?.state ?? ''));
 const staff = computed(() => props.employees.find(e => e.repository === detail.value?.repository &&
   e.skillName === detail.value?.name && !!e.skillId));
-const useLabel = computed(() => props.hasActiveSession
+const applyLabel = computed(() => props.parallel ? t('安装并用于本次并行', 'Install for this run')
+  : props.hasActiveSession ? t('安装并带草稿到新会话', 'Install for a new chat with this draft') : t('安装并用于草稿', 'Install and use in draft'));
+const useLabel = computed(() => props.parallel ? t('用于本次并行','Use for this run') : props.hasActiveSession
   ? t('带草稿到新会话使用', 'Use in a new chat with this draft') : t('用于当前草稿', 'Use in this draft'));
 const collator = computed(() => new Intl.Collator(locale.value, { numeric: true, sensitivity: 'base' }));
 const visibleInstalled = computed(() => {
@@ -83,7 +85,11 @@ const visibleInstalled = computed(() => {
   return installedSort.value === 'name' ? filtered.sort((a,b) => collator.value.compare(a.name, b.name)) : filtered;
 });
 const visibleHits = computed(() => {
-  if (!term.value) return ranked.value;
+  // Only the lifetime chart is an absolute install count. Preserve the
+  // source's ranking for time-windowed feeds and ties.
+  if (!term.value) return ranking.value === 'all-time'
+    ? [...ranked.value].sort((a,b) => (b.installs ?? -1) - (a.installs ?? -1))
+    : ranked.value;
   if (searchSort.value === 'installs') return [...hits.value].sort((a,b) => (b.installs ?? -1) - (a.installs ?? -1));
   if (searchSort.value === 'name') return [...hits.value].sort((a,b) => collator.value.compare(a.name,b.name));
   return hits.value;
@@ -267,9 +273,10 @@ async function search() {
     if (seq === searchRequest) searching.value = false;
   }
 }
-async function change(action: 'install' | 'hire' | 'enabled' | 'disabled' | 'removed' | 'check' | 'update') {
+async function change(action: 'apply' | 'install' | 'hire' | 'enabled' | 'disabled' | 'removed' | 'check' | 'update') {
   const selected = detail.value;
   if (!selected || saving.value) return;
+  const started = navigation;
   saving.value = true;
   actionError.value = '';
   removing.value = false;
@@ -282,7 +289,7 @@ async function change(action: 'install' | 'hire' | 'enabled' | 'disabled' | 'rem
     if (action === 'update') {
       if (!update.value?.detail) return;
       result = await marketApi.install(update.value.detail, selected.id);
-    } else if (action === 'install' || action === 'hire') {
+    } else if (action === 'apply' || action === 'install' || action === 'hire') {
       result = await marketApi.install(selected, undefined, action === 'hire');
     } else {
       result = await marketApi.state(selected.id, action);
@@ -291,7 +298,9 @@ async function change(action: 'install' | 'hire' | 'enabled' | 'disabled' | 'rem
     const base = action === 'update' && update.value?.detail ? update.value.detail : selected;
     page.value = {kind:'detail', detail:{...base, ...result, revision:result.version}};
     update.value = undefined;
-    emit('changed');
+    if (action === 'apply' && active && navigation === started && result.state === 'enabled') {
+      emit('assign', result.id);
+    } else emit('changed');
     await loadInstalled();
   } catch (e) { actionError.value = errorText(e); }
   finally { saving.value = false; }
@@ -385,7 +394,7 @@ onBeforeUnmount(() => { active = false; clearTimeout(copyTimer); });
           </select>
           <template v-else>
             <select v-model="ranking" :aria-label="t('技能榜单','Skill ranking')" @change="changeRanking">
-              <option value="all-time">{{ t('累计安装','All time') }}</option>
+              <option value="all-time">{{ t('累计安装','Total installs') }}</option>
               <option value="trending">{{ t('24 小时趋势','Trending · 24h') }}</option>
               <option value="hot">{{ t('近期热榜','Hot') }}</option>
             </select>
@@ -505,22 +514,31 @@ onBeforeUnmount(() => { active = false; clearTimeout(copyTimer); });
         </dl>
         <small v-if="!isInstalled">{{ t('将安装到本机 Shift。使用前请检查来源、说明及附带文件。','Installs in Shift on this device. Review the source, instructions and bundled files before use.') }}</small>
         <div class="actions">
-          <button v-if="!isInstalled" class="primary" :disabled="saving" @click="change('install')">{{ t('安装技能','Install skill') }}</button>
-          <button v-else-if="detail.state==='disabled'" class="primary" :disabled="saving" @click="change('enabled')">{{t('启用','Enable')}}</button>
-          <button v-else-if="!parallel" class="primary" :disabled="saving" @click="emit('assign', detail.id)">{{useLabel}}</button>
-          <button v-if="staff && detail.state==='enabled'" :class="parallel ? 'primary' : 'action'" :disabled="saving" @click="emit('staff',staff.id)">
-            {{ hasActiveSession ? t('加入下一次并行','Add to next parallel task') : t('加入并行任务','Add to parallel task') }}
-          </button>
-          <button v-else-if="detail.state!=='disabled'" :class="parallel && isInstalled ? 'primary' : 'action'" :disabled="saving" @click="change('hire')">
-            {{isInstalled ? t('设为团队常用','Save to team') : t('安装并设为团队常用','Install and save to team')}}
-          </button>
+          <template v-if="!isInstalled">
+            <button class="primary" :disabled="saving" @click="change('apply')">{{ applyLabel }}</button>
+            <button class="action" :disabled="saving" @click="change('install')">{{ t('仅安装','Install only') }}</button>
+            <button class="link" :disabled="saving" @click="change('hire')">{{ t('安装并设为团队常用','Install and save to team') }}</button>
+          </template>
+          <template v-else>
+            <button v-if="detail.state==='disabled'" class="primary" :disabled="saving" @click="change('enabled')">{{ t('启用','Enable') }}</button>
+            <template v-else>
+              <button class="primary" :disabled="saving" @click="emit('assign', detail.id)">{{ useLabel }}</button>
+              <button v-if="staff" class="action" :disabled="saving" @click="emit('staff',staff.id)">
+                {{ parallel ? t('以常用代理加入','Add as saved agent') : t('加入并行任务','Add to parallel task') }}
+              </button>
+              <button v-else class="action" :disabled="saving" @click="change('hire')">{{ t('设为团队常用','Save to team') }}</button>
+            </template>
+          </template>
         </div>
-        <div v-if="isInstalled" class="actions">
-          <button class="link" :disabled="saving" @click="change('check')">{{ t('检查更新','Check for updates') }}</button>
-          <button class="link" :disabled="saving || navLoading" @click="openReport">{{ t('工作记录','Activity') }}</button>
-          <button v-if="detail.state==='enabled'" class="link" :disabled="saving" @click="change('disabled')">{{ t('停用','Disable') }}</button>
-          <button class="link danger" :disabled="saving" @click="removing=!removing">{{t('移除','Remove')}}</button>
-        </div>
+        <details v-if="isInstalled" :key="detail.id" class="skill-management">
+          <summary>{{ t('管理技能','Manage skill') }}</summary>
+          <div class="actions">
+            <button class="link" :disabled="saving" @click="change('check')">{{ t('检查更新','Check for updates') }}</button>
+            <button class="link" :disabled="saving || navLoading" @click="openReport">{{ t('工作记录','Activity') }}</button>
+            <button v-if="detail.state==='enabled'" class="link" :disabled="saving" @click="change('disabled')">{{ t('停用','Disable') }}</button>
+            <button class="link danger" :disabled="saving" @click="removing=!removing">{{t('移除','Remove')}}</button>
+          </div>
+        </details>
         <div v-if="removing" class="notice">
           <p>{{ t('从技能库移除？历史会话引用的版本仍会保留。','Remove from your library? Versions referenced by older chats will be kept.') }}</p>
           <button class="action danger" :disabled="saving" @click="change('removed')">{{ t('确认移除','Remove skill') }}</button>

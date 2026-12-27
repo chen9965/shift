@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { auditUnifiedDiff, formatPatchAuditMarkdown } from '../dist/core/patch-audit.js';
@@ -170,6 +170,7 @@ test('mcp: JSON-RPC handler executes initialize, tools/list, shift_connections, 
   assert.ok(!solveResp.result.isError, `Unexpected MCP tool error: ${JSON.stringify(solveResp.result)}`);
   const runData = solveResp.result.structuredContent;
   assert.equal(runData.preset, 'arena-fast');
+  assert.equal(runData.workspacePath, null);
   assert.equal(runData.status, 'completed');
   assert.equal(runData.progress.done, 5);
   assert.equal(runData.progress.total, 5);
@@ -223,9 +224,15 @@ test('cli & skills: shift mcp stdio subprocess responds cleanly and shift setup 
     });
   });
 
-  // 3. Spawn real `node dist/cli.js mcp` stdio process and exchange MCP JSON-RPC frames
+  // 3. Use the generated configuration unchanged, including from a different cwd.
+  const setup = spawnSync(process.execPath, ['dist/cli.js', 'setup', '--mcp-json', '--data-dir', dataDir], {encoding:'utf8'});
+  assert.equal(setup.status, 0, setup.stderr);
+  const { command, args } = JSON.parse(setup.stdout).mcpServers.shift;
+  assert.equal(command, process.execPath);
+  assert.deepEqual(args, [await realpath('dist/cli.js'), 'mcp', '--no-workspace', '--data-dir', dataDir]);
   const responses = await new Promise((resolve, reject) => {
-    const proc = spawn(process.execPath, ['dist/cli.js', 'mcp', '--data-dir', dataDir, '--no-workspace'], {
+    const proc = spawn(command, args, {
+      cwd: tmpDir,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     const received = [];
@@ -260,8 +267,61 @@ test('cli & skills: shift mcp stdio subprocess responds cleanly and shift setup 
 
   assert.equal(responses[0].id, 10);
   assert.equal(responses[0].result.serverInfo.name, 'shift');
+  assert.equal(responses[0].result.serverInfo.version, JSON.parse(await readFile('package.json', 'utf8')).version);
   assert.equal(responses[1].id, 11);
   assert.equal(responses[1].result.tools.length, 4);
+});
+
+test('setup never overwrites an existing skill, leaks secrets into config, or mixes JSON with writes', async t => {
+  const target = await realpath(await mkdtemp(path.join(os.tmpdir(), 'shift existing skills ')));
+  t.after(() => rm(target, { recursive:true, force:true, maxRetries:5, retryDelay:100 }));
+  const invoke = (...args) => spawnSync(process.execPath, ['dist/cli.js','setup',...args], {
+    encoding:'utf8', env:{ ...process.env, AIMLAPI_API_KEY:'private-test-value' },
+  });
+  const install = ['--install-skills','--target',target];
+  const rejected = invoke('--mcp-json', ...install);
+  assert.notEqual(rejected.status, 0);
+  assert.match(rejected.stderr, /separately/);
+  assert.ok(!existsSync(path.join(target, 'shift-arena')));
+  const config = invoke('--mcp-json','--data-dir',target);
+  assert.equal(config.status, 0, config.stderr);
+  assert.equal(JSON.parse(config.stdout).mcpServers.shift.args.at(-1), target);
+  assert.doesNotMatch(config.stdout, /private-test-value|AIMLAPI_API_KEY|@shift-run\/cli/);
+  assert.equal(invoke(...install).status, 0);
+  const skill = path.join(target, 'shift-arena', 'SKILL.md');
+  await writeFile(skill, 'Custom local instructions.');
+  const second = invoke(...install);
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(second.stdout, /Kept existing/);
+  assert.equal(await readFile(skill,'utf8'), 'Custom local instructions.');
+});
+
+test('MCP respects --no-workspace across prompts and tools and rejects ambiguous flags before dispatch', async () => {
+  const seen = [];
+  const runtime = {
+    runParallel: async opts => { seen.push(opts); throw new Error('stop before dispatch'); },
+    getRunStatus: async () => { throw new Error('unexpected lookup'); },
+  };
+  const call = (handle,name,args) => handle({jsonrpc:'2.0',id:2,method:'tools/call',params:{name,arguments:args}});
+  const handle=createMcpHandler(runtime,'test',null);
+  const prompt=await handle({jsonrpc:'2.0',id:1,method:'prompts/get',params:{name:'shift-arena-fast',arguments:{goal:'inspect'}}});
+  const text=prompt.result.messages[0].content.text;
+  assert.ok(!text.includes(process.cwd()));
+  assert.match(text,/readOnly=true/);
+  for(const name of ['shift_arena_solve','shift_parallel_run']) {
+    await call(handle,name,{goal:'inspect'});
+    assert.equal(seen.pop().workspacePath,null);
+    await call(handle,name,{goal:'inspect',workspacePath:os.tmpdir()});
+    assert.equal(seen.pop().workspacePath,os.tmpdir());
+    await call(createMcpHandler(runtime,'test',os.tmpdir()),name,{goal:'inspect'});
+    assert.equal(seen.pop().workspacePath,os.tmpdir());
+    for(const invalid of [{workspacePath:''},{workspacePath:'relative'},{readOnly:'false'},{wait:1}]) {
+      assert.ok((await call(handle,name,invalid)).result.isError);
+    }
+  }
+  assert.match((await call(handle,'shift_arena_solve',{tier:'invalid'})).result.content[0].text,/tier must/);
+  assert.match((await call(handle,'shift_run_status',{runId:'x',includeDiff:'false'})).result.content[0].text,/includeDiff must/);
+  assert.equal(seen.length,0);
 });
 
 test('MCP wait rejects a failed timeout lookup and releases its listener', async t => {
@@ -306,4 +366,51 @@ test('MCP wait respects stopOnApproval when the deadline beats the first poll', 
   t.mock.timers.tick(100);
   await rejected;
   assert.equal(runtime.listeners.size, 0);
+});
+
+test('MCP uses exact worker accounts, rejects ambiguous matches and returns the live model receipt', async t => {
+  const dataDir=await realpath(await mkdtemp(path.join(os.tmpdir(),'shift-mcp-workers-')));
+  const main=await createMockModelServer({models:['main']});
+  const pool=await createMockModelServer({models:['small']});
+  const runtime=await HeadlessShift.open({dataDir,env:{}});
+  t.after(async()=>{
+    await runtime.close();
+    await Promise.all([main.close(),pool.close()]);
+    await rm(dataDir,{recursive:true,force:true,maxRetries:5});
+  });
+  const register=(label,server,model)=>runtime.connections.add({
+    kind:'openai-compatible',baseUrl:server.baseUrl,label,model,
+  },()=>false);
+  const one=register('Primary',main,'main');
+  const two=register('Primary',pool,'small');
+  const handle=createMcpHandler(runtime,'0.4.0',dataDir);
+  const schema=await handle({jsonrpc:'2.0',id:1,method:'tools/list'});
+  for(const tool of schema.result.tools.filter(x=>['shift_parallel_run','shift_arena_solve'].includes(x.name))){
+    const p=tool.inputSchema.properties;
+    assert.ok(p.workerConnectionId && p.workerModel && p.taskSkillId);
+  }
+  const run=(options={})=>handle({jsonrpc:'2.0',id:2,method:'tools/call',params:{
+    name:'shift_parallel_run',arguments:{connectionId:one.id,goal:'Compare sizes',readOnly:true,wait:true,...options},
+  }});
+  for (const bad of [{workerConnectionId:'Primary'},{workerConnectionId:'openai-compatible'},{workerModel:' '},{workerConnectionId:'absent'},{workerModel:55}]) {
+    const invalid=await run(bad);
+    assert.ok(invalid.result.isError);
+  }
+  assert.equal(main.requests.length+pool.requests.length,0);
+  main.setDefault(r=>r.toolResults.length ? {text:'Two answers checked.'} : {
+    toolCalls:[{id:'first',name:'delegate_tasks',arguments:{tasks:['a','b'].map(id=>({
+      id,access:'read',instruction:'Inspect '+id,dependsOn:[],
+    }))}}],
+  });
+  pool.setDefault({text:'Inspected'});
+  const out=await run({workerConnectionId:two.id,workerModel:'small',taskSkillId:'product-review'});
+  assert.ok(!out.result.isError,JSON.stringify(out.result.content));
+  const report=out.result.structuredContent;
+  assert.equal(report.status,'completed');
+  assert.equal(report.execution.apiRequests,4);
+  assert.deepEqual(main.requests.map(r=>r.model),['main','main']);
+  assert.deepEqual(pool.requests.map(r=>r.model),['small','small']);
+  assert.match(out.result.content[0].text,/4 API attempts/);
+  assert.match(out.result.content[0].text,/cost unreported/);
+  for (const entry of [...main.requests,...pool.requests]) assert.match(entry.systemText,/Act as a product reviewer/);
 });

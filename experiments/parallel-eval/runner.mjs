@@ -1122,19 +1122,19 @@ function computeCriticalPathMs(tasksList) {
   return Math.max(...tasksList.map((t) => longest(t.id)));
 }
 
-async function listChangedFiles(repoDir) {
+// Porcelain's two status columns may start with a space. Preserve every byte
+// of the filename, including leading spaces and Git's normally quoted paths.
+// Report both affected paths for a rename, and actual files in new directories.
+export async function changedFileReceipt(repoDir) {
   try {
-    const { stdout } = await execFileAsync('git', ['status', '--porcelain'], {
-      cwd: repoDir,
-      encoding: 'utf8',
-    });
-    return stdout
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((line) => line.slice(3).trim());
+    const { stdout } = await execFileAsync('git',
+      ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all'],
+      { cwd: repoDir, encoding: 'utf8' });
+    return { changedFiles: stdout.split('\0').filter(Boolean).map(record => record.slice(3)) };
   } catch {
-    return [];
+    // Never describe a failed inspection as a clean worktree, or discard a
+    // billable run's existing verification, usage and artifact receipts.
+    return { changedFiles: null, changedFilesError: 'git_status_unavailable' };
   }
 }
 
@@ -1892,9 +1892,9 @@ async function runSingleAssignment({
     };
   }
 
-  const [presentExpectedFiles, changedFiles] = await Promise.all([
+  const [presentExpectedFiles, changes] = await Promise.all([
     listPresentExpectedFiles(repoDir, task.expectedDeliveryFiles),
-    listChangedFiles(repoDir),
+    changedFileReceipt(repoDir),
   ]);
 
   // Deduplicate artifacts by (taskId, path), keeping latest write receipt.
@@ -1923,7 +1923,7 @@ async function runSingleAssignment({
     delivery: {
       expectedFiles: task.expectedDeliveryFiles ?? [],
       presentExpectedFiles,
-      changedFiles,
+      ...changes,
       artifacts: [...artMap.values()],
     },
     verification,

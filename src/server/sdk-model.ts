@@ -5,7 +5,7 @@ import { history, instructions, ToolLoopGuard } from './api-model.js';
 import { EndpointFailure, sameOriginFetch } from './provider-endpoints.js';
 import type { Profile } from './connections.js';
 import type { Event } from './protocol.js';
-import { runTool, toolsFor, type Context } from './tools.js';
+import { checkpoint, runTool, toolsFor, type Context } from './tools.js';
 import { StreamSample } from './stream-metrics.js';
 
 export async function sdkTurn(
@@ -25,6 +25,7 @@ export async function sdkTurn(
       headers.delete('x-goog-api-key');
     }
     const url = input instanceof Request ? input.url : input;
+    await checkpoint(ctx, 'model.request', {});
     const res = await sameOriginFetch(url, { ...init, headers });
     failedStatus = res.ok ? null : res.status;
     if (res.ok) ctx.responseStarted?.();
@@ -85,7 +86,12 @@ export async function sdkTurn(
       system: instructions(ctx, skill),
       messages: history(events) as ModelMessage[],
       tools,
-      stopWhen: [isStepCount(40), ({ steps }) => {
+      prepareStep: ctx.adaptiveWindow ? ({ messages }) => ctx.adaptiveWindow?.notice
+        ? { messages: [...messages, { role: 'user' as const, content: '[Shift execution record] ' + ctx.adaptiveWindow.notice }] }
+        : {} : undefined,
+      stopWhen: [ctx.adaptiveWindow
+        ? async ({steps}) => !(await ctx.adaptiveWindow!.afterTools(steps.length))
+        : isStepCount(40), ({ steps }) => {
         const calls = steps.at(-1)?.toolCalls;
         delivered = calls?.length === 1 && calls[0]?.toolName === 'delegate_tasks' ? ctx.fileDelivery?.() : undefined;
         return !!delivered;
@@ -140,6 +146,8 @@ export async function sdkTurn(
           finished = true;
           continue;
         }
+        if (ctx.adaptiveWindow?.stopped)
+          throw new Error('候选达到进度检查点（' + steps + ' 次调用），已停止追加资源。');
         if (part.finishReason !== 'stop' && !(part.finishReason === 'length' && anyProgress))
           throw new Error(steps >= 40 ? '单轮已达到 40 次模型调用。' : '模型输出停止：' + part.finishReason);
         if (!stepText.trim() && !anyProgress) throw new Error('模型返回了空结果。');

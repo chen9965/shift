@@ -310,8 +310,8 @@ test('proposal extracts JSON tolerantly from fenced or raw responses with surrou
   assertApiError(() => readProposal('Sorry, I cannot produce a plan right now.', workers), 422, 'plan_json');
 });
 
-test('Store schema migration (backup + v11), interrupted recovery, and previousRequest idempotency/conflict', async (t) => {
-  await t.test('Store migrates from v10 to v11 with backup, model_context_v2 index, and workspace_applied table', async (st) => {
+test('Store schema migration (backup + v12), interrupted recovery, and previousRequest idempotency/conflict', async (t) => {
+  await t.test('Store migrates from v10 to v12 with backup, model_context_v2 index, and workspace_applied table', async (st) => {
     const dir = await makeTempDir('shift-store-mig-');
     let store = null;
     st.after(async () => {
@@ -361,6 +361,35 @@ test('Store schema migration (backup + v11), interrupted recovery, and previousR
       sessionCols.some((c) => c.name === 'approvalPolicy'),
       'sessions.approvalPolicy column must be added in v12',
     );
+  });
+
+  await t.test('A late migration conflict rolls back earlier DDL, preserves rows and releases the writer', async st => {
+    const dir=await makeTempDir('shift-store-rollback-');
+    st.after(()=>rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100}));
+    const filename=path.join(dir,'shift.sqlite');
+    const raw=new DatabaseSync(filename);
+    // Simulate an incompatible build that already defined the v12 column.
+    raw.exec(`
+      CREATE TABLE sessions(id TEXT PRIMARY KEY,approvalPolicy TEXT NOT NULL);
+      INSERT INTO sessions VALUES('kept','ask');
+      CREATE TABLE events(sessionId TEXT,seq INTEGER,kind TEXT);
+      CREATE INDEX model_context ON events(sessionId,seq);
+      PRAGMA user_version=10;
+    `);
+    raw.close();
+    assert.throws(()=>new Store(dir),/duplicate column name: approvalPolicy/i);
+    const backups=await readdir(path.join(dir,'backups'));
+    assert.equal(backups.filter(name=>name.endsWith('.sqlite')).length,1);
+    const db=new DatabaseSync(filename);
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      assert.equal(db.prepare('PRAGMA user_version').get().user_version,10);
+      assert.equal(db.prepare('SELECT approvalPolicy FROM sessions WHERE id=?').get('kept').approvalPolicy,'ask');
+      assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name='model_context'").get());
+      assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name IN ('workspace_applied','model_context_v2')").get(),undefined);
+      db.exec('ROLLBACK');
+      assert.equal(db.prepare('PRAGMA quick_check').get().quick_check,'ok');
+    } finally {db.close();}
   });
 
   await t.test('Store rejects future schema version', async (st) => {
@@ -783,4 +812,94 @@ test('Account group 429 failover: switches before generation starts, never switc
       .length,
     0,
   );
+});
+
+test('A successful API turn publishes its answer with durable health, route and status, after each request barrier',async t=>{
+  const {Engine}=await import('../dist/server/engine.js');
+  const {Connections}=await import('../dist/server/connections.js');
+  const dir=await makeTempDir('shift-committed-turn-');
+  const store=new Store(dir);
+  const connections=new Connections(store);
+  const market={execution:async()=>({instructions:''})};
+  const engine=new Engine(store,connections,market);
+  t.after(async()=>{await engine.close();store.close();await rm(dir,{recursive:true,force:true,maxRetries:5});});
+  for(const id of ['first','second']) store.db.prepare(
+    "INSERT INTO connections(id,label,kind,model,baseUrl) VALUES(?,?,'openai-responses','requested','https://example.invalid')"
+  ).run(id,id);
+  const group=connections.addGroup({label:'Example group',model:'requested',connectionIds:['first','second']});
+  store.create({id:'test',title:'test',connectionId:group.id,model:'requested',workspacePath:dir,
+    executionPath:dir,skillId:null,mode:'ask',status:'idle',updatedAt:Date.now(),baseline:null,applied:null});
+  let calls=0;
+  const snapshots=[],barriers=[],lookupTail=[];
+  const health=()=>store.db.prepare('SELECT id,lastSuccessModel FROM connection_health ORDER BY id').all()
+    .map(entry=>[entry.id,entry.lastSuccessModel]);
+  store.listeners.add(event=>{
+    if (event.kind==='tool.result') lookupTail.push(store.events('test').at(-1).kind);
+    if (event.kind==='assistant.message') snapshots.push({
+      status:store.session('test').status,health:health(),
+      tail:store.events('test').slice(-4).map(row=>row.kind),
+    });
+  });
+  t.mock.method(globalThis,'fetch',async()=>{
+    barriers.push(store.events('test').map(event=>event.kind));
+    const frames=++calls===1 ? [{type:'response.completed',response:{model:'actual',
+      output:[{type:'function_call',call_id:'id',name:'model_info',arguments:'{}'}],
+      usage:{input_tokens:13,output_tokens:5}}}] : [
+      {type:'response.output_text.delta',delta:'ready'},
+      {type:'response.completed',response:{model:'actual',usage:{input_tokens:18,output_tokens:2}}}
+    ];
+    return new Response(frames.map(frame=>'data: '+JSON.stringify(frame)+'\n\n').join(''),
+      {headers:{'Content-Type':'text/event-stream'}});
+  });
+  const {turnId}=await engine.send('test','Check the model','request');
+  await engine.settled('test');
+  assert.equal(calls,2);
+  assert.deepEqual(lookupTail,['model.request']);
+  assert.deepEqual(barriers[0].slice(-2),['route.attempt','model.request']);
+  assert.deepEqual(barriers[1].slice(-5),['model','usage','tool.start','tool.result','model.request']);
+  assert.deepEqual(snapshots,[{status:'completed',health:[[group.id,'actual'],['first','actual']].sort(),
+    tail:['usage','assistant.message','route.result','status']}]);
+  const events=store.turnEvents('test',turnId);
+  assert.equal(events.find(e=>e.kind==='tool.result').data.ok,true);
+  assert.equal(events.filter(e=>e.kind==='usage').at(-1).data.inputTokens,31);
+  assert.equal(events.filter(e=>e.kind==='usage').at(-1).data.outputTokens,7);
+  assert.equal(events.at(-2).data.connectionId,'first');
+  assert.equal(events.at(-2).data.actualModel,'actual');
+});
+
+test('store checkpoints commit before returning, skip cancelled starts and keep siblings and earlier usage', async t => {
+  const dir=await mkdtemp(path.join(os.tmpdir(),'shift-checkpoints-'));
+  const store=new Store(dir);
+  t.after(async()=>{ store.close(); await rm(dir,{recursive:true,force:true,maxRetries:5}); });
+  for(const id of ['a','b']) store.create({
+    id,title:id,connectionId:'conn',model:'main',workspacePath:null,skillId:null,mode:'ask',status:'idle',
+    updatedAt:Date.now(),executionPath:null,baseline:null,applied:null,
+  });
+  const seen=[];
+  store.listeners.add(e=>seen.push([e.sessionId,e.kind,e.at]));
+  const a=new AbortController(), b=new AbortController();
+  const first=store.checkpoint('a','a1',[
+    {kind:'usage',at:101,data:{inputTokens:7}},
+    {kind:'model.request',at:102,data:{}},
+  ],a.signal);
+  const second=store.checkpoint('b','b1',[
+    {kind:'model.request',at:103,data:{}},
+    {kind:'tool.start',at:104,data:{name:'read_file'}},
+  ],b.signal);
+  a.abort();
+  assert.deepEqual(seen,[]);
+  await Promise.all([first,second]);
+  assert.deepEqual(seen,[['a','usage',101],['b','model.request',103],['b','tool.start',104]]);
+  assert.equal(store.turnEvents('b','b1').length,2);
+  store.db.exec("CREATE TRIGGER reject_test BEFORE INSERT ON events WHEN NEW.turnId='fail' BEGIN SELECT RAISE(ABORT, 'write blocked'); END;");
+  const item={kind:'tool.start',at:105,data:{}};
+  const rejected=await Promise.allSettled([
+    store.checkpoint('a','cancelled-sibling',[item],b.signal),
+    store.checkpoint('b','fail',[item],b.signal),
+  ]);
+  assert.ok(rejected.every(entry=>entry.status==='rejected' && /write blocked/.test(entry.reason.message)));
+  assert.equal(store.turnEvents('a','cancelled-sibling').length,0);
+  assert.equal(seen.length,3);
+  await store.checkpoint('a','recovered',[item],b.signal);
+  assert.equal(store.turnEvents('a','recovered').length,1);
 });

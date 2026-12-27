@@ -47,17 +47,20 @@ jobs:
 
       - name: Resolve release version and tag
         id: meta
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
         shell: pwsh
         run: |
           $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
-          $tag = "${{ inputs.tag }}"
+          $tag = $env:REQUESTED_TAG
           if (-not $tag) {
-            if ("${{ github.ref_type }}" -eq "tag") {
-              $tag = "${{ github.ref_name }}"
+            if ($env:GITHUB_REF_TYPE -eq "tag") {
+              $tag = $env:GITHUB_REF_NAME
             } else {
               $tag = "v$version"
             }
           }
+          if ($tag -cnotmatch '^[A-Za-z0-9_.-]+\z') { throw "Invalid release tag" }
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
@@ -71,9 +74,12 @@ jobs:
         shell: pwsh
         run: |
           npm run pack:web
+          if ($LASTEXITCODE -ne 0) { throw "npm run pack:web failed" }
           $pub = "desktop/release/${{ steps.meta.outputs.version }}/publish"
           npm pack --pack-destination $pub
           if ($LASTEXITCODE -ne 0) { throw "npm pack failed" }
+          node scripts/release-assets.mjs --verify
+          if ($LASTEXITCODE -ne 0) { throw "Final package verification failed" }
           $archive = "shift-run-cli-${{ steps.meta.outputs.version }}.tgz"
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $pub $archive)).Hash.ToLowerInvariant()
           Add-Content -LiteralPath (Join-Path $pub 'SHA256SUMS') -Encoding utf8 -Value "$hash  $archive"

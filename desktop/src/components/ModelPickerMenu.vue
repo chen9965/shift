@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { Check, RefreshCw, Search, X } from '@lucide/vue';
 import ProviderGlyph from '@/components/ProviderGlyph.vue';
-import { computed, nextTick, ref, watch } from 'vue';
+import { bi as t } from '@/i18n';
+import { computed, nextTick, ref, useId, watch } from 'vue';
 import AnchoredPopover from '@/components/AnchoredPopover.vue';
 import type {
   Connection,
@@ -11,6 +12,7 @@ import type {
 import {
   canConnectionUseCustomModel,
   getConnectionCatalogMeta,
+  getConnectionBillingLabel,
   getConnectionKindLabel,
   getConnectionSetupMeta,
   isApiConnectionKind,
@@ -51,6 +53,7 @@ const emit = defineEmits<{
   'open-settings': [];
 }>();
 
+const modelListId = useId();
 const browsedConnectionId = ref('');
 const filterQuery = ref('');
 const activeIndex = ref(0);
@@ -121,9 +124,9 @@ function buildRowsForConnection(conn: Connection, includeSourceBadge = false): M
       const badge = includeSourceBadge
         ? conn.label
         : id === configuredModel
-          ? '已配置'
+          ? t('已配置', 'Configured')
           : id === reportedDefault
-            ? '默认'
+            ? t('默认', 'Default')
             : null;
       rows.push({
         key: `${conn.id}::${id}`,
@@ -148,7 +151,7 @@ function buildRowsForConnection(conn: Connection, includeSourceBadge = false): M
       id: reportedDefault,
       label: reportedDefault,
       subId: null,
-      badge: includeSourceBadge ? conn.label : '默认',
+      badge: includeSourceBadge ? conn.label : t('默认', 'Default'),
       isCustomCommit: false,
     });
   }
@@ -161,7 +164,7 @@ function buildRowsForConnection(conn: Connection, includeSourceBadge = false): M
       id: configuredModel,
       label: configuredModel,
       subId: null,
-      badge: includeSourceBadge ? conn.label : '已配置',
+      badge: includeSourceBadge ? conn.label : t('已配置', 'Configured'),
       isCustomCommit: false,
     });
   }
@@ -238,7 +241,7 @@ const visibleRows = computed<MenuModelRow[]>(() => {
           id: cleanId,
           label: cleanId,
           subId: null,
-          badge: '使用 ID',
+          badge: t('使用 ID', 'Use ID'),
           isCustomCommit: true,
         },
       ];
@@ -250,9 +253,9 @@ const visibleRows = computed<MenuModelRow[]>(() => {
 
 const inputAriaLabel = computed(() => {
   if (canCustomModel.value) {
-    return '搜索全部模型或输入模型 ID';
+    return t('搜索全部模型或输入模型 ID', 'Search models or enter a model ID');
   }
-  return '搜索全部模型…';
+  return t('搜索全部模型…', 'Search all models…');
 });
 
 const isInitialCatalogLoading = computed(
@@ -264,11 +267,11 @@ function getSourceTooltip(conn: Connection): string {
   const setup = getConnectionSetupMeta(conn.readiness?.setup, conn.available, isCli).label;
   const parts = [conn.label, getConnectionKindLabel(conn.kind)];
   if (conn.billing) {
-    parts.push(conn.billing);
+    parts.push(getConnectionBillingLabel(conn.billing).replace(/^API · /, ''));
   }
   parts.push(setup);
   if (conn.readiness?.lastSuccessAt) {
-    parts.push('已验证调用');
+    parts.push(t('已验证调用', 'Verified request'));
   }
   return parts.join(' · ');
 }
@@ -280,12 +283,9 @@ const footerReadinessText = computed(() => {
   }
   const isCli = !isApiConnectionKind(conn.kind) && !isRoutingGroupKind(conn.kind);
   const setupLabel = getConnectionSetupMeta(conn.readiness?.setup, conn.available, isCli).label;
-  const parts = [getConnectionKindLabel(conn.kind)];
-  if (conn.billing) {
-    parts.push(conn.billing);
-  }
+  const parts: string[] = [];
   if (conn.readiness?.lastSuccessAt) {
-    parts.push('已验证调用');
+    parts.push(t('已验证调用', 'Verified request'));
   } else {
     parts.push(setupLabel);
   }
@@ -489,7 +489,7 @@ watch(
 );
 
 watch(
-  () => [visibleRows.value.length, filterQuery.value],
+  () => [visibleRows.value, filterQuery.value],
   () => {
     if (!props.open) {
       return;
@@ -499,9 +499,10 @@ watch(
       activeIndex.value = -1;
     } else if (filterQuery.value.trim().length > 0) {
       activeIndex.value = 0;
-    } else if (activeIndex.value < 0 || activeIndex.value >= rows.length) {
+    } else {
       syncActiveIndexToSelection();
     }
+    scrollActiveOptionIntoView();
   },
 );
 </script>
@@ -514,7 +515,7 @@ watch(
     :width="408"
     :preferred-max-height="442"
     role="dialog"
-    aria-label="选择模型与来源"
+    :aria-label="t('选择模型与来源', 'Choose model and account')"
     @close="(restoreFocus) => emit('close', restoreFocus)"
   >
     <div
@@ -525,7 +526,7 @@ watch(
     >
       <!-- Empty Connections State -->
       <div v-if="availableConnections.length === 0" class="model-menu-empty">
-        <span>当前没有可用模型。请先在连接设置中添加服务。</span>
+        <span>{{ t('当前没有可用模型。请先在连接设置中添加服务。', 'Connect a provider to choose a model.') }}</span>
       </div>
 
       <template v-else>
@@ -533,7 +534,7 @@ watch(
         <div
           class="source-strip"
           role="tablist"
-          aria-label="模型来源账户"
+          :aria-label="t('模型来源账户', 'Model accounts')"
           @keydown="handleSourceTabKeydown"
         >
           <button
@@ -543,6 +544,7 @@ watch(
             type="button"
             role="tab"
             :aria-selected="browsedConnection?.id === conn.id"
+            :tabindex="browsedConnection?.id === conn.id ? 0 : -1"
             class="source-pill interactive"
             :class="{
               'source-pill--active': browsedConnection?.id === conn.id,
@@ -556,9 +558,6 @@ watch(
           >
             <!-- Provider Glyph (14px consistent stroke) -->
             <ProviderGlyph :kind="conn.kind" :size="16" />
-            
-            
-            
             <span class="source-pill-label">{{ conn.label }}</span>
             <span
               v-if="selectedConnectionId === conn.id && selectedModel"
@@ -573,6 +572,11 @@ watch(
           <Search class="model-search-icon" :size="17" aria-hidden="true" />
           <input
             ref="filterInputRef"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded="true"
+            :aria-controls="modelListId"
+            :aria-activedescendant="!isInitialCatalogLoading && visibleRows[activeIndex] ? modelListId + '-' + activeIndex : undefined"
             v-model="filterQuery"
             type="text"
             class="model-search-input"
@@ -588,13 +592,13 @@ watch(
             class="model-custom-apply interactive"
             @click="commitCustomQuery(false)"
           >
-            使用
+            {{ t('使用', 'Use') }}
           </button>
           <button
             v-else-if="filterQuery.length > 0"
             type="button"
             class="model-search-clear interactive"
-            aria-label="清空输入"
+            :aria-label="t('清空输入', 'Clear search')"
             @click="
               filterQuery = '';
               focusPrimaryControl();
@@ -615,10 +619,10 @@ watch(
         >
           <span
             class="model-catalog-error-text"
-            :title="browsedCatalogState.error || browsedConnection.readiness?.lastError || '目录暂不可用'"
+            :title="browsedCatalogState.error || browsedConnection.readiness?.lastError || t('目录暂不可用', 'Catalog unavailable')"
           >
-            {{ browsedCatalogState.error || browsedConnection.readiness?.lastError || '目录暂不可用' }}
-            <template v-if="canCustomModel"> · 可上方输入模型 ID</template>
+            {{ browsedCatalogState.error || browsedConnection.readiness?.lastError || t('目录暂不可用', 'Catalog unavailable') }}
+            <template v-if="canCustomModel"> · {{ t('可在上方输入模型 ID', 'Enter a model ID above') }}</template>
           </span>
           <button
             v-if="!isRoutingGroupKind(browsedConnection.kind)"
@@ -627,16 +631,17 @@ watch(
             :disabled="browsedCatalogState.status === 'loading'"
             @click="emit('retry-catalog', browsedConnection.id)"
           >
-            重试
+            {{ t('重试', 'Retry') }}
           </button>
         </div>
 
         <!-- Scrollable Model Listbox -->
         <div
           ref="listScrollRef"
+          :id="modelListId"
           class="model-list-scroll"
           role="listbox"
-          :aria-label="browsedConnection ? `${browsedConnection.label} 模型列表` : '模型列表'"
+          :aria-label="[browsedConnection?.label, t('模型列表', 'Models')].filter(Boolean).join(' ')"
         >
           <!-- Loading Skeletons -->
           <div v-if="isInitialCatalogLoading" class="model-skeleton-wrap" aria-busy="true">
@@ -651,6 +656,8 @@ watch(
               :key="row.key"
               type="button"
               role="option"
+              tabindex="-1"
+              :id="modelListId + '-' + idx"
               :data-opt-idx="idx"
               :aria-selected="isRowCommitted(row)"
               class="model-option"
@@ -658,11 +665,12 @@ watch(
                 'model-option--active': activeIndex === idx,
                 'model-option--committed': isRowCommitted(row),
               }"
-              @pointerenter="activeIndex = idx"
+              @pointermove="activeIndex = idx"
+              @mousedown.prevent
               @click="commitRow(row, false)"
             >
               <span class="model-opt-check" aria-hidden="true">
-                <Check :size="16" aria-hidden="true" />
+                <Check v-if="isRowCommitted(row)" :size="16" aria-hidden="true" />
               </span>
 
               <span class="model-opt-main">
@@ -681,20 +689,20 @@ watch(
 
           <div v-else class="model-list-empty">
             <template v-if="filterQuery.trim().length > 0">
-              无匹配模型
+              {{ t('无匹配模型', 'No matching models') }}
             </template>
             <template v-else-if="canCustomModel">
-              请在上方输入真实模型 ID
+              {{ browsedCatalog?.detail || t('请在上方输入真实模型 ID', 'Enter the model ID above') }}
             </template>
             <template v-else>
-              <span>暂无可用模型选项</span>
+              <span>{{ t('暂无可用模型选项', 'No models available') }}</span>
               <button
                 v-if="browsedConnection && browsedCatalogState.status !== 'error'"
                 type="button"
                 class="model-retry-btn interactive"
                 @click="emit('retry-catalog', browsedConnection.id)"
               >
-                重新获取
+                {{ t('重新获取', 'Reload') }}
               </button>
             </template>
           </div>
@@ -706,7 +714,7 @@ watch(
         <span
           v-if="browsedConnection"
           class="model-footer-meta"
-          :title="footerReadinessText"
+          :title="getSourceTooltip(browsedConnection)"
         >
           {{ footerReadinessText }}
         </span>
@@ -716,18 +724,18 @@ watch(
             type="button"
             class="model-settings-btn interactive"
             :disabled="browsedCatalogState.status === 'loading'"
-            title="重新拉取该连接的模型目录"
+            :title="t('重新拉取该连接的模型目录', 'Refresh this account’s models')"
             @click="emit('retry-catalog', browsedConnection.id)"
           >
             <RefreshCw :size="13" aria-hidden="true" />
-            <span>{{ browsedCatalogState.status === 'loading' ? '获取中' : '刷新目录' }}</span>
+            <span>{{ browsedCatalogState.status === 'loading' ? t('获取中', 'Loading') : t('刷新目录', 'Refresh') }}</span>
           </button>
           <button
             type="button"
             class="model-settings-btn interactive"
             @click="emit('open-settings')"
           >
-            连接设置…
+            {{ t('连接设置…', 'Connections…') }}
           </button>
         </div>
       </div>

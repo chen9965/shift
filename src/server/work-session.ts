@@ -49,28 +49,38 @@ export async function openWorkSession(store: Store, spec: SessionSpec, id = rand
   if (mode === 'isolated' && !workspacePath) fail(409, 'git_required', '隔离模式需要选择 Git 工作区。');
   const layout =
     mode === 'isolated'
-      ? await isolate(workspacePath!, id)
+      ? await isolate(workspacePath!, id, store.dir)
       : { executionPath: inheritedDirectory ?? workspacePath ?? await sessionFiles(store, id), baseline: null };
+  return registerSession(store, buildSession(spec, id, layout), 'originalRef' in layout ? layout.originalRef : undefined);
+}
+
+// Shared workers already have an execution directory. Their session can be
+// inserted with the first turn. Isolated worktrees retain immediate registration.
+export function buildSession(spec: SessionSpec, id: string, layout: { executionPath: string; baseline: string | null }): StoredSession {
+  return {
+    ...spec,
+    approvalPolicy: spec.approvalPolicy ?? 'ask',
+    id,
+    title: '新会话',
+    status: 'idle',
+    updatedAt: Date.now(),
+    executionPath: layout.executionPath,
+    baseline: layout.baseline,
+    applied: null,
+  };
+}
+
+export function registerSession(store: Store, draft: StoredSession, originalRef?: string) {
   return store.atomic(() => {
-    const session = store.create({
-      ...spec,
-      approvalPolicy: spec.approvalPolicy ?? 'ask',
-      id,
-      title: '新会话',
-      status: 'idle',
-      updatedAt: Date.now(),
-      executionPath: layout.executionPath,
-      baseline: layout.baseline,
-      applied: null,
-    });
-    if ('originalRef' in layout)
+    const session = store.create(draft);
+    if (originalRef !== undefined)
       store.db
         .prepare('INSERT INTO git_intents(sessionId,originalRef) VALUES(?,?)')
-        .run(id, String(layout.originalRef));
-    store.event(id, null, 'session.created', {
-      workspacePath,
-      executionPath: layout.executionPath,
-      approvalPolicy: session.approvalPolicy ?? 'ask',
+        .run(session.id, originalRef);
+    store.event(session.id, null, 'session.created', {
+      workspacePath: session.workspacePath,
+      executionPath: session.executionPath,
+      approvalPolicy: session.approvalPolicy,
     });
     return session;
   });

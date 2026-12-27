@@ -103,6 +103,19 @@ test('HTTP stacked apply (POST /api/sessions/:id/apply + workspace_applied): seq
   const d2 = await client.getJson(`/api/sessions/${s2.id}/diff`);
   const d3 = await client.getJson(`/api/sessions/${s3.id}/diff`);
   const d4 = await client.getJson(`/api/sessions/${s4.id}/diff`);
+  const firstSession = `/api/sessions/${s1.id}`;
+  const firstPatch = { baseline: d1.baseline };
+  assert.equal(d1.application, 'unapplied');
+  assert.notEqual(d1.canReapply, true);
+  assert.equal(d1.applyBlocked, undefined);
+  const originalBranch = (await git(grantedRepo, ['branch','--show-current'])).trim();
+  await git(grantedRepo, ['switch', '-c', 'other-before-apply']);
+  const switched = await client.getJson(firstSession + '/diff');
+  assert.ok(switched.applyBlocked.includes(originalBranch));
+  assert.equal(switched.patch, d1.patch);
+  assert.equal((await client.post(firstSession + '/apply', firstPatch)).error.code,'moved_branch');
+  await git(grantedRepo, ['switch', originalBranch]);
+  assert.equal((await client.getJson(firstSession + '/diff')).applyBlocked, undefined);
 
   // 1. Apply Branch 1 via HTTP.
   const a1 = await client.postJson(`/api/sessions/${s1.id}/apply`, { baseline: d1.baseline });
@@ -129,6 +142,12 @@ test('HTTP stacked apply (POST /api/sessions/:id/apply + workspace_applied): seq
   // Idempotent replay of Branch 2 succeeds safely without clobbering workspace_applied.
   const a2Replay = await client.postJson(`/api/sessions/${s2.id}/apply`, { baseline: d2.baseline });
   assert.equal(a2Replay.applied, true);
+  assert.deepEqual(a2Replay, a2);
+  const firstReplay = await client.postJson(firstSession + '/apply', firstPatch);
+  assert.deepEqual(firstReplay, { ...a1, indexTree: a2.indexTree });
+  const stacked = await client.getJson(firstSession + '/diff');
+  assert.equal(stacked.application, 'applied');
+  assert.notEqual(stacked.canReapply, true);
 
   // 3. Apply overlapping Branch 3 (also touches branch-1.txt) -> 409 patch_conflict & staged index untouched.
   const a3 = await client.post(`/api/sessions/${s3.id}/apply`, { baseline: d3.baseline });
@@ -169,6 +188,36 @@ test('HTTP stacked apply (POST /api/sessions/:id/apply + workspace_applied): seq
     .filter(Boolean)
     .sort();
   assert.deepEqual(stagedFinal, ['branch-1.txt', 'branch-2.txt', 'branch-4.txt']);
+
+  // 6. Discard all staged patches in the fixture. A normal request must never restore them.
+  await git(grantedRepo, ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...stagedFinal]);
+  const discarded = await client.getJson(firstSession + '/diff');
+  assert.equal(discarded.baseline, d1.baseline);
+  assert.equal(discarded.application, 'unapplied');
+  assert.equal(discarded.canReapply, true);
+  const stale = await client.post(firstSession + '/apply', firstPatch);
+  assert.equal(stale.status, 409);
+  assert.equal(stale.error.code, 'applied_patch_diverged');
+  assert.equal(await git(grantedRepo, ['diff', '--cached', '--name-only']), '');
+  await assert.rejects(access(path.join(grantedRepo, 'branch-1.txt')), { code: 'ENOENT' });
+
+  // 7. A fresh user edit invalidates the previous permission to reapply.
+  const restoreFirst = { ...firstPatch, reapply: true };
+  await writeFile(readmePath, 'user edit\n');
+  const blocked = await client.post(firstSession + '/apply', restoreFirst);
+  assert.equal(blocked.status, 409);
+  assert.equal(blocked.error.code, 'reapply_changed');
+  assert.equal(await readFile(readmePath, 'utf8'), 'user edit\n');
+  await git(grantedRepo, ['restore', '--worktree', '--', 'README.md']);
+
+  // 8. Explicitly reapply only the chosen patch, then verify the real index and live state.
+  const restored = await client.postJson(firstSession + '/apply', restoreFirst);
+  assert.deepEqual(restored, a1);
+  assert.equal((await git(grantedRepo, ['write-tree'])).trim(), a1.indexTree);
+  assert.equal(await readFile(path.join(grantedRepo, 'branch-1.txt'), 'utf8'), 'content from branch 1\n');
+  const current = await client.getJson(firstSession + '/diff');
+  assert.equal(current.application, 'applied');
+  assert.notEqual(current.canReapply, true);
 });
 
 test('GET /api/teams/:id/overlaps accurately reports cross-branch overlapping paths and involved child session IDs', async (t) => {

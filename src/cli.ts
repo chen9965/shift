@@ -19,25 +19,30 @@ const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 const packageRoot = path.resolve(moduleDir, '..');
 
 function readVersion(): string {
-  try {
-    const raw = readFileSync(path.resolve(packageRoot, 'package.json'), 'utf8');
-    const parsed = JSON.parse(raw) as { version?: string };
-    return parsed.version || '0.4.0';
-  } catch {
-    return '0.4.0';
+  const raw = readFileSync(path.join(packageRoot, 'package.json'), 'utf8');
+  const parsed = JSON.parse(raw) as { version?: unknown };
+  if (typeof parsed.version !== 'string' || !parsed.version.trim()) {
+    throw new Error('Shift package.json is missing a version.');
   }
+  return parsed.version;
 }
 
 function printHelp(): void {
-  console.log(`Shift v${readVersion()} — High-ROI parallel agent orchestration engine (MCP + Skills + Local Web UI)
+  console.log(`Shift v${readVersion()} — Parallel agent harness (MCP + Skills + Local Web UI)
 
 Usage:
-  shift [options]                       Start the local Web UI & Pixel Office cockpit
+  shift [options]                       Start the local Web UI
   shift mcp [options]                   Start stdio MCP server for Claude Code / Codex / Cursor / OpenCode / Antigravity
+  shift connections [--data-dir <dir>] [--json]
+                                       List local Arena and MCP accounts without sending a model request
   shift arena "<goal>" [options]        Run Shift parallel isolated-worktree Arena from CLI
   shift arena --resume <runId> [--data-dir <dir>] [--json]
                                        Continue a paused Fast or Full run with its original settings
-  shift setup [--install-skills]        Detect local agents and configure Shift MCP + portable skills
+  shift setup                           Detect local clients and show their MCP setup
+  shift setup --mcp-json [--data-dir <dir>]
+                                       Print local mcpServers JSON without modifying any client
+  shift setup --install-skills [--target <dir>]
+                                       Install bundled skills, keeping existing skill folders
 
 Web UI Options:
   -w, --workspace <dir>   Pre-grant a repository/workspace directory (repeatable; defaults to current directory)
@@ -50,19 +55,21 @@ Web UI Options:
       --print-url         Print only the authenticated launch URL to stdout
 
 Arena / MCP Options:
-      --tier <fast|full>  Arena tier: fast (5 seats, 2 worktrees) or full (12 seats, 3 worktrees + diff matrix)
-      --connection <id>   Connection ID, label, or provider kind (uses configured selection if omitted)
+      --tier <fast|full|adaptive>  Fast by default. Adaptive compares two candidates and can add a repair.
+      --connection <id>   Connection ID or unique label (required when multiple accounts have no saved default)
       --model <id>        Model ID override (e.g. deepseek-chat, qwen3-coder)
+      --worker-model <id> Model for candidates and independent checks (final review uses the main model)
+      --worker-connection <id>  Optional worker account, defaults to the main connection
+      --task-skill <id>   Use an installed skill for candidates only, for this run
       --read-only         Run analysis only without writing files
-      --json              Print structured JSON output (for shift arena)
+      --json              Print structured JSON output for arena or connections
 
 General:
   -v, --version           Print version and exit
   -h, --help              Show this help message
 
-Quick plug-in for existing agents (zero switching cost):
-  npx skills add chen9965/shift
-  claude mcp add shift -- npx -y @shift-run/cli mcp`);
+Connect an existing agent using this installation:
+  shift setup --mcp-json`);
 }
 
 function takeFlagValue(argv: string[], flag: string, i: number): string {
@@ -99,12 +106,38 @@ async function runMcpCommand(argv: string[]): Promise<void> {
   });
 }
 
+async function runConnectionsCommand(argv: string[]) {
+  let dataDir = path.join(resolveDefaultDataDir(), 'mcp-runtime');
+  let json = false;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === '-h' || arg === '--help') return printHelp();
+    if (arg === '--json') json = true;
+    else if (arg === '--data-dir') {
+      dataDir = path.resolve(takeFlagValue(argv, arg, i));
+      i++;
+    }
+    else throw new Error('Unknown option for connections: ' + arg);
+  }
+  const result = await HeadlessShift.inspectConnections({ dataDir });
+  if (json) return console.log(JSON.stringify(result, null, 2));
+  for (const c of result.connections) {
+    const status = !c.available ? 'unavailable' : c.id === result.recommended?.connectionId ? 'default' : 'available';
+    const model = status === 'default' ? result.recommended!.model : c.model;
+    console.log([status, c.id, c.label, model].join('\t'));
+  }
+  if (!result.recommended) console.log('No default selected. Use --connection <id> and --model <id> for the next run.');
+}
+
 async function runArenaCommand(argv: string[]): Promise<void> {
   let dataDir: string | undefined;
   let workspace: string | null = process.cwd();
-  let tier: 'fast' | 'full' = 'fast';
+  let tier: 'fast' | 'full' | 'adaptive' = 'fast';
   let connectionId: string | undefined;
   let model: string | undefined;
+  let workerModel: string | undefined;
+  let workerConnectionId: string | undefined;
+  let taskSkillId: string | undefined;
   let readOnly = false;
   let jsonOut = false;
   let resumeId: string | undefined;
@@ -133,7 +166,7 @@ async function runArenaCommand(argv: string[]): Promise<void> {
       workspace = null;
     } else if (a === '--tier') {
       const val = takeFlagValue(argv, a, i).toLowerCase();
-      if (val !== 'fast' && val !== 'full') throw new Error(`Invalid --tier: ${val} (use fast or full)`);
+      if (val !== 'fast' && val !== 'full' && val !== 'adaptive') throw new Error(`Invalid --tier: ${val} (use fast, full or adaptive)`);
       tier = val;
       i++;
     } else if (a === '--connection') {
@@ -142,6 +175,15 @@ async function runArenaCommand(argv: string[]): Promise<void> {
     } else if (a === '--model') {
       model = takeFlagValue(argv, a, i);
       i++;
+    } else if (a === '--worker-model') {
+      workerModel = takeFlagValue(argv, a, i++).trim();
+      if (!workerModel) throw new Error('Missing value for --worker-model');
+    } else if (a === '--worker-connection') {
+      workerConnectionId = takeFlagValue(argv, a, i++).trim();
+      if (!workerConnectionId) throw new Error('Missing value for --worker-connection');
+    } else if (a === '--task-skill') {
+      taskSkillId = takeFlagValue(argv, a, i++).trim();
+      if (!taskSkillId) throw new Error('Missing value for --task-skill');
     } else if (a === '--read-only') {
       readOnly = true;
     } else if (a === '--json') {
@@ -155,7 +197,7 @@ async function runArenaCommand(argv: string[]): Promise<void> {
 
   const goal = positional.join(' ').trim();
   if (!resumeId && !goal) {
-    throw new Error('Missing goal. Usage: shift arena "<goal>" [--tier fast|full] [-w <dir>]');
+    throw new Error('Missing goal. Usage: shift arena "<goal>" [--tier fast|full|adaptive] [-w <dir>]');
   }
 
   const effectiveDataDir = dataDir ?? path.join(resolveDefaultDataDir(), 'mcp-runtime');
@@ -166,9 +208,12 @@ async function runArenaCommand(argv: string[]): Promise<void> {
     const result = resumeId ? await runtime.resumeArena(resumeId) : await runtime.runParallel({
       goal,
       workspacePath: workspace,
-      preset: tier === 'full' ? 'arena' : 'arena-fast',
+      preset: tier === 'full' ? 'arena' : tier === 'adaptive' ? 'arena-adaptive' : 'arena-fast',
       connectionId,
       model,
+      workerModel,
+      workerConnectionId,
+      taskSkillId,
       readOnly,
       wait: true,
       timeoutMs: 0,
@@ -191,12 +236,18 @@ async function runArenaCommand(argv: string[]): Promise<void> {
 
 async function runSetupCommand(argv: string[]): Promise<void> {
   let installSkills = false;
+  let mcpJson = false;
+  let dataDir: string | undefined;
   let customTarget: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === '-h' || a === '--help') {
       printHelp();
       return;
+    } else if (a === '--mcp-json') {
+      mcpJson = true;
+    } else if (a === '--data-dir') {
+      dataDir = path.resolve(takeFlagValue(argv, a, i++));
     } else if (a === '--install-skills') {
       installSkills = true;
     } else if (a === '--target') {
@@ -207,48 +258,39 @@ async function runSetupCommand(argv: string[]): Promise<void> {
     }
   }
 
-  const home = os.homedir();
-  const detected: { name: string; dir: string; mcpHint: string }[] = [
-    { name: 'Claude Code', dir: path.join(home, '.claude'), mcpHint: 'claude mcp add shift -- npx -y @shift-run/cli mcp' },
-    { name: 'Codex', dir: path.join(home, '.codex'), mcpHint: 'codex mcp add shift -- npx -y @shift-run/cli mcp' },
-    { name: 'Cursor', dir: path.join(home, '.cursor'), mcpHint: 'Add "shift": { "command": "npx", "args": ["-y", "@shift-run/cli", "mcp"] } to ~/.cursor/mcp.json' },
-    { name: 'OpenCode', dir: path.join(home, '.config', 'opencode'), mcpHint: 'Add shift stdio MCP entry to ~/.config/opencode/opencode.json' },
-    { name: 'Antigravity', dir: path.join(home, '.gemini', 'antigravity'), mcpHint: 'Add "shift": { "command": "npx", "args": ["-y", "@shift-run/cli", "mcp"] } to MCP config' },
-  ].filter((item) => existsSync(item.dir));
+  if (mcpJson && installSkills) throw new Error('Use --mcp-json and --install-skills separately.');
+  if (customTarget && !installSkills) throw new Error('--target requires --install-skills.');
 
-  console.log(`Shift v${readVersion()} — Plug-in Setup (Skills + MCP)\n`);
-
-  if (detected.length > 0) {
-    console.log('Detected local coding agents:');
-    for (const item of detected) {
-      console.log(`  • ${item.name} (${item.dir})`);
-      console.log(`    MCP: ${item.mcpHint}`);
-    }
-    console.log('');
-  } else {
-    console.log('No local agent config directories detected yet.\n');
+  // Use this installation, including local previews. Do not silently fetch a
+  // different version via npx or let the MCP host's cwd become a workspace.
+  const server = {
+    command: process.execPath,
+    args: [fileURLToPath(import.meta.url), 'mcp', '--no-workspace', ...(dataDir ? ['--data-dir', dataDir] : [])],
+  };
+  const config = JSON.stringify({ mcpServers: { shift: server } }, null, 2);
+  if (mcpJson) {
+    console.log(config);
+    return;
   }
 
-  console.log('1. Install Portable Skill (works in Claude Code, Codex, Cursor, OpenCode, Antigravity, OpenClaw):');
-  console.log('   npx skills add chen9965/shift\n');
-  console.log('2. Connect Shift Parallel Engine MCP (offload tasks to cheaper models with isolated Git worktrees):');
-  console.log('   claude mcp add shift -- npx -y @shift-run/cli mcp');
-  console.log('   codex mcp add shift -- npx -y @shift-run/cli mcp\n');
-  console.log('   Generic MCP JSON:');
-  console.log(
-    JSON.stringify(
-      {
-        mcpServers: {
-          shift: {
-            command: 'npx',
-            args: ['-y', '@shift-run/cli', 'mcp'],
-          },
-        },
-      },
-      null,
-      2,
-    ),
-  );
+  const home = os.homedir();
+  const clients = [
+    { name: 'Claude Code', dir: path.join(home, '.claude') },
+    { name: 'Codex', dir: path.join(home, '.codex') },
+    { name: 'Cursor', dir: path.join(home, '.cursor') },
+    { name: 'OpenCode', dir: path.join(home, '.config', 'opencode') },
+    { name: 'Antigravity', dir: path.join(home, '.gemini', 'antigravity') },
+  ].filter(item => existsSync(item.dir));
+
+  console.log(`Shift v${readVersion()} — Skills and MCP\n`);
+  if (clients.length) console.log('Detected client folders: ' + clients.map(c => c.name).join(', '));
+  console.log('Repository skills: npx skills add chen9965/shift');
+  console.log('Bundled skills: shift setup --install-skills');
+  console.log('\nMCP clients using mcpServers: merge the shift entry, keeping your other entries.');
+  console.log('For other clients, use the command and args below as a stdio server.');
+  console.log('Keep this installation in place. Temporary npx paths can disappear.');
+  console.log('Specify a workspace when calling a tool that needs files. No client configuration has been changed.');
+  console.log(config);
 
   if (installSkills) {
     const skillsRoot = path.join(packageRoot, 'skills');
@@ -269,10 +311,24 @@ async function runSetupCommand(argv: string[]): Promise<void> {
         ];
     console.log(`\nInstalling ${skillNames.length} portable Shift skill(s):`);
     for (const rootDir of targetRoots) {
+      await mkdir(rootDir, { recursive: true });
       for (const skillName of skillNames) {
         const dest = path.join(rootDir, skillName);
-        await mkdir(path.dirname(dest), { recursive: true });
-        await cp(path.join(skillsRoot, skillName), dest, { recursive: true, force: true });
+        // Reserve the directory before copying. Existing folders, files and
+        // links may belong to the user, even when their names match ours.
+        try {
+          await mkdir(dest);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          console.log(`  Kept existing: ${dest}`);
+          continue;
+        }
+        const source = path.join(skillsRoot, skillName);
+        for (const entry of readdirSync(source)) {
+          await cp(path.join(source, entry), path.join(dest, entry), {
+            recursive: true, force: false, errorOnExist: true,
+          });
+        }
         console.log(`  ✓ ${skillName} -> ${dest}`);
       }
     }
@@ -342,15 +398,21 @@ const subcommand = rawArgs[0];
 
 if (subcommand === 'mcp') {
   await runMcpCommand(rawArgs.slice(1));
-} else if (subcommand === 'arena') {
+} else if (subcommand === 'arena' || subcommand === 'connections') {
   try {
-    await runArenaCommand(rawArgs.slice(1));
+    if (subcommand === 'connections') await runConnectionsCommand(rawArgs.slice(1));
+    else await runArenaCommand(rawArgs.slice(1));
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
   }
 } else if (subcommand === 'setup') {
-  await runSetupCommand(rawArgs.slice(1));
+  try {
+    await runSetupCommand(rawArgs.slice(1));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
 } else {
   const parsed = parseWebArgs(rawArgs);
   if (parsed.help) {

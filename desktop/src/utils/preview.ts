@@ -1,6 +1,6 @@
 import { requestApi } from '@/services/api';
 export type PreviewTarget =
-  | { sessionId: string; seq: number; path?: string }
+  | { sessionId: string; seq: number; path?: string; displayName?: string }
   | {sessionId:string; turnId:string; anchor:number; path:string; line?:number}
   | { sessionId: string; baseline: string; path: string }
   | { title: string; text: string; language: string };
@@ -21,5 +21,6 @@ export async function readPreview(target:PreviewTarget, signal:AbortSignal):Prom
     : 'turnId' in target ? 'file-references/open' : 'changes/preview?' + new URLSearchParams({path:target.path,baseline:target.baseline});
   const file = await requestApi<{path:string;text?:string;image?:string}>('/api/sessions/' + encodeURIComponent(target.sessionId) + '/' + action,
     {signal,...('turnId' in target ? {method:'POST',body:JSON.stringify({path:target.path,turnId:target.turnId,seq:target.anchor,preview:true})} : {})});
-  return { title:file.path, language:file.path, text:file.text ?? '', image:file.image };
+  const title = ('seq' in target && target.displayName) || file.path;
+  return { title, language:file.path, text:file.text ?? '', image:file.image };
 }

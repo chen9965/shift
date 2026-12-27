@@ -58,6 +58,7 @@ import type {
   TeamEmployee,
   TimelineEntry,
 } from '@/types/protocol';
+import { currentReview, deliveryFiles, deliveryRows, presentTimeline, recordedChecks, reportDetail, type ReviewState } from '@/utils/teamReports';
 import { getDiffStatusBadge, parseUnifiedPatch, type ParsedDiffRow } from '@/utils/diff';
 import {
   createUuid,
@@ -73,6 +74,7 @@ import {
   formatToolDisplayName,
   formatUsageSourceLabel,
   getApprovalPolicyLabel,
+  getConnectionBillingLabel,
   getConnectionKindLabel,
   getGoalStatusMeta,
   getIntentMeta,
@@ -140,9 +142,155 @@ type PopupMenuKind = 'connection' | 'plus' | 'approval' | null;
 
 const theme = ref<'light' | 'dark'>('light');
 const sidebarCollapsed = ref(false);
+const COMPACT_MEDIA_QUERY = '(max-width: 760px)';
+const isCompactViewport = ref(false);
+const compactSidebarOpen = ref(false);
+const sidebarRef = ref<HTMLElement | null>(null);
+const sidebarCloseBtnRef = ref<HTMLButtonElement | null>(null);
+const sidebarToggleBtnRef = ref<HTMLButtonElement | null>(null);
+const mainColumnRef = ref<HTMLElement | null>(null);
+let compactMediaQuery: MediaQueryList | null = null;
+let previousFocusEl: HTMLElement | null = null;
+
+const isSidebarVisible = computed(() =>
+  isCompactViewport.value ? compactSidebarOpen.value : !sidebarCollapsed.value,
+);
+const isCompactDrawerOpen = computed(
+  () => isCompactViewport.value && compactSidebarOpen.value,
+);
+
+function syncMainColumnInert(inert: boolean): void {
+  const el = mainColumnRef.value as (HTMLElement & { inert?: boolean }) | null;
+  if (!el) return;
+  if ('inert' in el) {
+    el.inert = inert;
+  }
+  if (inert) {
+    el.setAttribute('aria-hidden', 'true');
+  } else {
+    el.removeAttribute('aria-hidden');
+  }
+}
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  const selector = [
+    'a[href]',
+    'button:not([disabled])',
+    'input:not([disabled])',
+    'select:not([disabled])',
+    'textarea:not([disabled])',
+    '[tabindex]:not([tabindex="-1"])',
+  ].join(',');
+  return Array.from(container.querySelectorAll<HTMLElement>(selector)).filter(
+    (el) =>
+      !el.hasAttribute('disabled') &&
+      el.getAttribute('aria-hidden') !== 'true' &&
+      el.getClientRects().length > 0,
+  );
+}
+
+function trapCompactSidebarFocus(e: KeyboardEvent): void {
+  const container = sidebarRef.value;
+  if (!container) return;
+  const focusables = getFocusableElements(container);
+  if (focusables.length === 0) {
+    e.preventDefault();
+    container.focus();
+    return;
+  }
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  const active = document.activeElement as HTMLElement | null;
+  if (!active || !container.contains(active)) {
+    e.preventDefault();
+    (e.shiftKey ? last : first).focus();
+    return;
+  }
+  if (e.shiftKey && (active === first || active === container)) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && active === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+function openCompactSidebar(): void {
+  if (!isCompactViewport.value || compactSidebarOpen.value) return;
+  previousFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  activePopup.value = null;
+  compactSidebarOpen.value = true;
+  syncMainColumnInert(true);
+  void nextTick(() => {
+    if (!isCompactDrawerOpen.value) return;
+    if (sidebarCloseBtnRef.value?.isConnected) {
+      sidebarCloseBtnRef.value.focus();
+    } else {
+      sidebarRef.value?.focus();
+    }
+  });
+}
+
+function closeCompactSidebar(restoreFocus = true): void {
+  if (!compactSidebarOpen.value) return;
+  compactSidebarOpen.value = false;
+  syncMainColumnInert(false);
+  const fallbackTarget = previousFocusEl;
+  previousFocusEl = null;
+  if (!restoreFocus) return;
+  void nextTick(() => {
+    if (isCompactDrawerOpen.value) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== document.documentElement) {
+      return;
+    }
+    if (fallbackTarget?.isConnected) {
+      fallbackTarget.focus();
+    } else if (sidebarToggleBtnRef.value?.isConnected) {
+      sidebarToggleBtnRef.value.focus();
+    }
+  });
+}
+
+function openSidebar(): void {
+  if (isCompactViewport.value) {
+    openCompactSidebar();
+  } else {
+    sidebarCollapsed.value = false;
+  }
+}
+
+function closeSidebar(): void {
+  if (isCompactViewport.value) {
+    closeCompactSidebar(true);
+  } else {
+    sidebarCollapsed.value = true;
+  }
+}
+
+function toggleSidebar(): void {
+  if (isCompactViewport.value) {
+    if (compactSidebarOpen.value) closeCompactSidebar(true);
+    else openCompactSidebar();
+  } else {
+    sidebarCollapsed.value = !sidebarCollapsed.value;
+  }
+}
+
+function handleCompactMediaChange(event: MediaQueryListEvent): void {
+  isCompactViewport.value = event.matches;
+  if (compactSidebarOpen.value) {
+    closeCompactSidebar(false);
+  } else {
+    syncMainColumnInert(false);
+  }
+}
 const stageMode = ref<MainStageMode>('conversation');
 const teamPane = ref<'tasks'|'graph'>('tasks');
-const teamChanged = ref(0);
+const liveReviews = reactive(new Map<string,ReviewState>());
+function recordReview(id:string, state:ReviewState) {
+  liveReviews.set(id, state);
+}
 const activeTeamRunId = ref<string | null>(null);
 const teamCreateNonce = ref(0);
 
@@ -198,6 +346,7 @@ const catalogs = reactive<Record<string,ConnectionCatalogState|undefined>>({});
 const initialBrowseId = ref('');
 const draftMode = ref<SessionMode>('ask');
 const draftSkillId = ref<string | null>(null);
+const parallelSkillId = ref<string | null>(null);
 const defaultWorkspace = ref<string | null>(null);
 const draftWorkspacePath = ref<string | null>(null);
 const pendingSubmission = ref<(SendMessageInput & ModelSelection) | null>(null);
@@ -209,10 +358,10 @@ const activePopup = ref<PopupMenuKind>(null);
 const defaultModel = ref<ModelSelection | null>(null);
 const parallelIntent=ref(false);
 const preferredEmployees=ref<string[]>([]);
-const { locale, t, toggleLocale } = useI18n();
+const { locale, t, toggleLocale, setLocale } = useI18n();
 
 const activeMember = ref<SessionSnapshot['teamMember']>();
-const teamEditor=ref<{usesPreferred:boolean;assignedSkills:string[];create:()=>Promise<void>;createWithPreset:(preset:'default'|TeamPreset,overrideGoal?:string)=>Promise<boolean>;setPresetMode:(preset:'default'|TeamPreset)=>void;includeEmployee:(employee:TeamEmployee)=>Promise<boolean>}|null>(null);
+const teamEditor=ref<{usesPreferred:boolean;skillScope:string;workerLabel:string;create:()=>Promise<void>;createWithPreset:(preset:'default'|TeamPreset,overrideGoal?:string)=>Promise<boolean>;setPresetMode:(preset:'default'|TeamPreset)=>void;includeEmployee:(employee:TeamEmployee)=>Promise<boolean>}|null>(null);
 
 // Inspector (Diff / Plan)
 const inspectorOpen = ref(false);
@@ -225,6 +374,16 @@ const applyingDiff = ref(false);
 const reviewingFile = ref<string | null>(null);
 const reviewBaseInput = ref('');
 const settingReviewBase = ref(false);
+const manualReviewConfirmed = ref(false);
+let diffRequest = 0;
+watch(activeSessionId, () => {
+  liveReviews.clear();
+  ++diffRequest;
+  diffData.value = null;
+  diffLoading.value = settingReviewBase.value = manualReviewConfirmed.value = false;
+  diffError.value = null;
+  reviewBaseInput.value = '';
+}, { flush:'sync' });
 
 // Team / Activity View State
 const activity = ref<ActivitySnapshot>({
@@ -263,7 +422,7 @@ function toggleExecutionMode() {
 function saveDefaultApprovalPolicy(policy: ApprovalPolicy) {
   approvalPolicy.value = policy;
   viewStateSync.scheduleWrite('approval-policy', policy, 0);
-  pushToast(`默认审批策略：${getApprovalPolicyLabel(policy)}`, 'done');
+  pushToast(t('默认审批策略 ', 'Default approval policy · ') + getApprovalPolicyLabel(policy), 'done');
 }
 async function saveApprovalPolicy(policy: ApprovalPolicy, silent = false) {
   approvalPolicy.value = policy;
@@ -278,7 +437,7 @@ async function saveApprovalPolicy(policy: ApprovalPolicy, silent = false) {
     }
   }
   if (!silent) {
-    pushToast(`审批策略：${getApprovalPolicyLabel(policy)}`, 'done');
+    pushToast(t('审批策略 ', 'Approval policy · ') + getApprovalPolicyLabel(policy), 'done');
   }
 }
 const showConnectionsModal = ref(false);
@@ -303,19 +462,22 @@ async function workWithEmployee(id:string) {
   if (await teamEditor.value.includeEmployee(employee)) return;
   if (!preferredEmployees.value.includes(id)) preferredEmployees.value.push(id);
 }
-function clearDraftSkill(){
-  const employee=employees.value.find(e=>e.skillId===draftSkillId.value);
-  if(employee) preferredEmployees.value=preferredEmployees.value.filter(id=>id!==employee.id);
-  draftSkillId.value=null;
+function selectDraftSkill(id: string | null) {
+  if (isContinuingSession.value && parallelIntent.value) parallelSkillId.value=id;
+  else if (!isContinuingSession.value) draftSkillId.value=id;
   sendError.value=null;
 }
+function clearDraftSkill(){ selectDraftSkill(null); }
 async function assignEmployee(id:string) {
   const origin=activeSessionId.value, generation=blankGeneration.value;
   await refreshStateAndActivityQuietly();
   if (activeSessionId.value!==origin || generation!==blankGeneration.value || !showMarket.value) return;
   if(!skills.value.some(s=>s.id===id)){pushToast('这项技能已停用或移除','fail');return;}
   showMarket.value=false;
-  if (isContinuingSession.value) {
+  if (parallelIntent.value) {
+    selectDraftSkill(id);
+    closeMarket();
+  } else if (isContinuingSession.value) {
     const carry=draftText.value, model=selectedModel.value, workspacePath=effectiveWorkspacePath.value;
     const mode=effectiveMode.value, intent=draftIntent.value, completion=draftGoalCompletion.value;
     startNewDraft({skillId:id,workspacePath,carry});
@@ -530,23 +692,12 @@ const effectiveWorkspacePath = computed<string | null>(() =>
   isContinuingSession.value ? activeSession.value!.workspacePath : draftWorkspacePath.value,
 );
 
-const effectiveSkill = computed<Skill | null>(() => {
-  const id = isContinuingSession.value ? activeSession.value!.skillId : draftSkillId.value;
-  if (!id) {
-    return null;
-  }
-  return skills.value.find((s) => s.id === id) ?? null;
-});
-
-
-const parallelSkillLabel = computed(() => {
-  const id=effectiveSkill.value?.id;
-  if (!parallelIntent.value || !id) return '';
-  if (teamEditor.value?.assignedSkills.includes(id)) return t('已分配','Assigned');
-  if (teamEditor.value?.usesPreferred && employees.value.some(e=>e.skillId===id && preferredEmployees.value.includes(e.id)))
-    return t('优先选用','Preferred');
-  return t('仅对话','Chat only');
-});
+const selectedSkillId = computed(() => isContinuingSession.value
+  ? parallelIntent.value ? parallelSkillId.value : activeSession.value!.skillId
+  : draftSkillId.value);
+const effectiveSkill = computed<Skill | null>(() => skills.value.find(s => s.id === selectedSkillId.value) ?? null);
+const parallelSkillLabel = computed(() => parallelIntent.value && selectedSkillId.value
+  ? teamEditor.value?.skillScope || t('本次分工','This run') : '');
 watch(employees,list=>{
   preferredEmployees.value=preferredEmployees.value.filter(id=>list.some(e=>e.id===id && e.skillId));
 });
@@ -1415,6 +1566,7 @@ function reduceEventsIntoState(
           turnId: ev.turnId,
           at: ev.at,
           text: canonicalText,
+          teamRunId: typeof ev.data?.teamRunId === 'string' ? ev.data.teamRunId : undefined,
           streaming: false,
           interrupted: false,
         });
@@ -2045,6 +2197,16 @@ function visitChild(id:string, runId?:string) {
   childOrigin.value = run ? {runId:run, fromTeam:stageMode.value === 'team'} : null;
   void selectSession(id,{preserveStageMode:stageMode.value==='team'});
 }
+async function openTeamChanges(id: string | undefined, runId?: string | null) {
+  if (!id) return;
+  const run = runId ?? sessions.value.find(s => s.id === id)?.teamId;
+  childOrigin.value = run ? {runId:run, fromTeam:stageMode.value === 'team'} : null;
+  await selectSession(id);
+  if (activeSessionId.value !== id || activeSession.value?.id !== id) return;
+  inspectorTab.value='diff';
+  inspectorOpen.value=true;
+  await loadSessionDiff();
+}
 function returnFromChild() {
   const run = teams.value.find(t => t.id === activeSession.value?.teamId);
   if (run?.parentSessionId && childOrigin.value?.runId === run.id && !childOrigin.value.fromTeam) void selectSession(run.parentSessionId);
@@ -2062,6 +2224,7 @@ function enterParallel() {
 }
 function configureParallel() {
   if (!parallelIntent.value) return;
+  if (selectedModel.value) void loadCatalog(selectedModel.value.connectionId);
   showMarket.value=false;
   inspectorOpen.value = false;
   teamPane.value = 'tasks';
@@ -2145,9 +2308,7 @@ async function startParallelFromComposer(focusComposer = true) {
     await selectSession(parent,{parallelOrigin:origin});
     if(activeSessionId.value!==parent || currentDraftKey!=='draft:'+origin)return;
   }
-  const skill=effectiveSkill.value;
-  const employee=skill && employees.value.find(e=>e.skillId===skill.id);
-  if(employee && !preferredEmployees.value.includes(employee.id)) preferredEmployees.value.push(employee.id);
+  parallelSkillId.value=isContinuingSession.value ? activeSession.value!.skillId : null;
   parallelIntent.value=true;
   teamPane.value='tasks';
   stageMode.value='conversation';
@@ -2156,7 +2317,21 @@ async function startParallelFromComposer(focusComposer = true) {
   await loadTeamWorkbench();
   if (focusComposer) nextTick(() => composerTextareaRef.value?.focus());
 }
-async function refreshStateAndActivityQuietly(): Promise<void> {
+// Let callers awaiting a user action see a read started after that action.
+// At most one snapshot is in flight and one follow-up is shared by a burst.
+let readingState: Promise<void> | null = null;
+let nextState: Promise<void> | null = null;
+function refreshStateAndActivityQuietly(): Promise<void> {
+  if (!readingState) {
+    readingState = readWorkbenchState().finally(() => { readingState = null; });
+    return readingState;
+  }
+  return nextState ??= readingState.then(() => {
+    nextState = null;
+    return refreshStateAndActivityQuietly();
+  });
+}
+async function readWorkbenchState(): Promise<void> {
   try {
     const [stateSnap] = await Promise.all([shiftApi.getState(), fetchActivity()]);
     sessions.value = stateSnap.sessions ?? [];
@@ -2189,8 +2364,7 @@ async function initializeWorkbench(): Promise<void> {
       viewStateSync.read<'zh-CN'|'en'>('locale').catch(() => null),
     ]);
     if (savedLocale === 'en' || savedLocale === 'zh-CN') {
-      locale.value = savedLocale;
-      if (typeof document !== 'undefined') document.documentElement.lang = savedLocale;
+      setLocale(savedLocale);
     }
 
     sessions.value = stateSnap.sessions ?? [];
@@ -2741,65 +2915,34 @@ async function handleApprovalDecision(
   }
 }
 
-async function handleTeamNoticeApproval(
-  childSessionId: string,
-  approvalId: string,
-  allow: boolean,
-): Promise<void> {
-  if (submittingApprovals[approvalId]) {
-    return;
-  }
-  submittingApprovals[approvalId] = true;
-  try {
-    await shiftApi.resolveApproval(childSessionId, approvalId, allow);
-    resolvedTeamApprovals.value.add(approvalId);
-    pushToast(allow ? '已允许子任务执行' : '已拒绝子任务操作', allow ? 'done' : 'neutral');
-  } catch (err) {
-    pushToast(err instanceof Error ? err.message : '提交子任务审批失败', 'fail');
-  } finally {
-    submittingApprovals[approvalId] = false;
-  }
-}
-
 async function loadSessionDiff(): Promise<void> {
-  if (!activeSession.value) {
-    return;
-  }
-  diffLoading.value = true;
-  diffError.value = null;
-  try {
-    const d = await shiftApi.getSessionDiff(activeSession.value.id);
-    diffData.value = d;
-    reviewBaseInput.value = d.comparisonRef ?? '';
-    if (selectedDiffFile.value && !d.files.some((f) => f.path === selectedDiffFile.value)) {
-      selectedDiffFile.value = null;
-    }
-  } catch (err) {
-    diffError.value = err instanceof Error ? err.message : '读取工作区变更失败';
-  } finally {
-    diffLoading.value = false;
-  }
+  return readDiff();
 }
 
 async function handleSetReviewBase(refValue: string | null): Promise<void> {
-  if (!activeSession.value || settingReviewBase.value) {
-    return;
-  }
-  const clean = typeof refValue === 'string' && refValue.trim().length > 0 ? refValue.trim() : null;
-  settingReviewBase.value = true;
+  return readDiff(refValue?.trim() || null);
+}
+
+async function readDiff(newBase?: string | null): Promise<void> {
+  const id = activeSession.value?.id;
+  if (!id || settingReviewBase.value) return;
+  const request = ++diffRequest;
+  diffLoading.value = true;
+  settingReviewBase.value = newBase !== undefined;
+  manualReviewConfirmed.value = false;
   diffError.value = null;
   try {
-    const d = await shiftApi.setReviewBase(activeSession.value.id, clean);
+    const d = newBase === undefined ? await shiftApi.getSessionDiff(id) : await shiftApi.setReviewBase(id, newBase);
+    if (diffRequest !== request || activeSessionId.value !== id) return;
     diffData.value = d;
     reviewBaseInput.value = d.comparisonRef ?? '';
-    if (selectedDiffFile.value && !d.files.some((f) => f.path === selectedDiffFile.value)) {
-      selectedDiffFile.value = null;
-    }
-    pushToast(clean ? `已将比较基线设为 ${clean}` : '已恢复默认随当前 HEAD 比较', 'done');
+    if (selectedDiffFile.value && !d.files.some(f => f.path === selectedDiffFile.value)) selectedDiffFile.value = null;
+    if (newBase !== undefined) pushToast(newBase ? `已将比较基线设为 ${newBase}` : '已恢复默认随当前 HEAD 比较', 'done');
   } catch (err) {
-    pushToast(err instanceof Error ? err.message : '设置比较基线失败', 'fail');
+    if (diffRequest !== request) return;
+    diffError.value = err instanceof Error ? err.message : '读取工作区变更失败';
   } finally {
-    settingReviewBase.value = false;
+    if (diffRequest === request) diffLoading.value = settingReviewBase.value = false;
   }
 }
 
@@ -2817,28 +2960,32 @@ function openInspector(tab: InspectorTab): void {
   }
 }
 
+const canApplyDiff = computed(() => {
+  const d = diffData.value;
+  return activeSession.value?.mode === 'isolated' && !isExternalSession.value &&
+    d?.application === 'unapplied' && !d.applyBlocked && !!d.baseline && d.files.length > 0;
+});
+
 async function handleApplyIsolatedDiff(): Promise<void> {
-  if (
-    !activeSession.value ||
-    activeSession.value.mode !== 'isolated' ||
-    !diffData.value?.baseline ||
-    applyingDiff.value
-  ) {
-    return;
-  }
+  const id = activeSession.value?.id;
+  const d = diffData.value;
+  if (!id || !d?.baseline || !canApplyDiff.value || isSessionBusy.value || applyingDiff.value ||
+      diffLoading.value || diffError.value || (d.manualReview && !manualReviewConfirmed.value)) return;
   applyingDiff.value = true;
   try {
-    const res = await shiftApi.applySessionDiff(activeSession.value.id, diffData.value.baseline);
-    if (res.applied) {
-      pushToast('已将隔离工作树改动应用到主工作区', 'done');
-      void loadSessionDiff();
-    } else {
-      pushToast('未能应用改动，请检查工作区是否有冲突', 'fail');
+    const res = await shiftApi.applySessionDiff(id, d.baseline, {
+      manualReview: !!d.manualReview && manualReviewConfirmed.value,
+      reapply: !!d.canReapply,
+    });
+    if (activeSessionId.value === id) {
+      if (res.applied) pushToast('改动已应用到原工作区并暂存', 'done');
+      else pushToast('未能应用改动，请检查工作区是否有冲突', 'fail');
     }
   } catch (err) {
-    pushToast(err instanceof Error ? err.message : '应用补丁失败', 'fail');
+    if (activeSessionId.value === id) pushToast(err instanceof Error ? err.message : '应用补丁失败', 'fail');
   } finally {
     applyingDiff.value = false;
+    if (activeSessionId.value === id) void loadSessionDiff();
   }
 }
 
@@ -2862,7 +3009,8 @@ async function handleReviewDiffFile(filePath: string): Promise<void> {
   }
 }
 
-function noticeLabel(notice:Pick<TeamNotice,'phase'>) {
+function noticeLabel(notice:Pick<TeamNotice,'phase'|'directReason'>) {
+  if (notice.directReason) return t('主模型已回答', 'Answered by main model');
   return {approval:'子任务等待审批',review:'分工等待确认',paused:'并行任务已暂停',completed:'并行任务已完成',failed:'并行任务需要处理',cancelled:'并行任务已停止'}[notice.phase];
 }
 const resolvedTeamApprovals = ref(new Set<string>());
@@ -2890,10 +3038,33 @@ async function markReportsRead() {
   if(saved && activeSessionId.value===id && lastReport.value>seq) void markReportsRead();
 }
 watch([lastReport,stickToBottom,wsState],()=>void markReportsRead(),{flush:'post'});
-const reportedRuns = computed(() => new Set(timelineEntries.value.flatMap(entry=>entry.type==='team-notice' && ['completed','failed','cancelled'].includes(entry.notice.phase) ? [entry.notice.runId] : [])));
-function delegatedRun(output: string | null): string {
-  try { const id=JSON.parse(output || '{}').runId; return typeof id==='string' ? id : ''; } catch { return ''; }
+const timelineView = computed(() => presentTimeline(timelineEntries.value, sortedTeams.value, resolvedTeamApprovals.value));
+const reportedRuns = computed(() => timelineView.value.reported);
+const arenaIds = computed(() => new Set(sortedTeams.value.filter(run => run.preset === 'arena' || run.preset === 'arena-fast' || run.preset === 'arena-adaptive').map(run => run.id)));
+// A trip to the child diff must not collapse the comparison just opened.
+const comparisonView = reactive(new Map<string,{seq:number;open:boolean}>());
+function comparisonOpen(notice: TeamNotice, seq: number) {
+  if (!arenaIds.value.has(notice.runId)) return undefined;
+  const saved = comparisonView.get(notice.runId);
+  return saved?.seq === seq ? saved.open : notice.phase === 'failed';
 }
+function rememberComparison(event: Event, id: string, seq: number) {
+  if (event.currentTarget instanceof HTMLDetailsElement && event.currentTarget.isConnected)
+    comparisonView.set(id, {seq,open:event.currentTarget.open});
+}
+function reportReview(notice: TeamNotice) {
+  return currentReview(notice, liveReviews.get(notice.runId));
+}
+function reportSummary(notice: TeamNotice) {
+  return reportDetail(notice, arenaIds.value.has(notice.runId), liveReviews.get(notice.runId), {
+    checking:t('正在核对原工作区…','Checking the original workspace…'),
+    unavailable:t('尚未确认原工作区的状态。','The current workspace state is unconfirmed.'),
+  });
+}
+const checkLabels = computed(() => ({
+  passed:t('通过', 'Passed'), failed:t('失败', 'Failed'),
+  stale:t('旧版本', 'Earlier version'), unconfirmed:t('未核实', 'Unconfirmed'),
+}));
 function openDelivery(target:PreviewTarget) {
   previewTarget.value=target;
 }
@@ -3231,6 +3402,11 @@ function handleGlobalKeydown(e: KeyboardEvent): void {
       cancelDeleteSession();
       return;
     }
+    if (isCompactDrawerOpen.value && !showConnectionsModal.value && !previewTarget.value) {
+      e.preventDefault();
+      closeCompactSidebar(true);
+      return;
+    }
     if (activePopup.value) {
       e.preventDefault();
       closeActivePopupAndRestoreFocus();
@@ -3266,6 +3442,18 @@ function handleGlobalKeydown(e: KeyboardEvent): void {
       void handleCancelSession();
       pushToast('已发送中断请求（Esc）', 'neutral');
       return;
+    }
+    return;
+  }
+
+  if (isCompactDrawerOpen.value && !showConnectionsModal.value && !previewTarget.value) {
+    if (e.key === 'Tab' && !mod && !e.altKey) {
+      trapCompactSidebarFocus(e);
+      return;
+    }
+    if (mod && e.key.toLowerCase() === 'b') {
+      e.preventDefault();
+      closeCompactSidebar(true);
     }
     return;
   }
@@ -3329,7 +3517,7 @@ function handleGlobalKeydown(e: KeyboardEvent): void {
     startNewDraft();
   } else if (mod && e.key.toLowerCase() === 'b') {
     e.preventDefault();
-    sidebarCollapsed.value = !sidebarCollapsed.value;
+    toggleSidebar();
   } else if (mod && e.shiftKey && e.key.toLowerCase() === 'm') {
     e.preventDefault();
     if (showTeamPane.value) stageMode.value = 'conversation';
@@ -3338,6 +3526,11 @@ function handleGlobalKeydown(e: KeyboardEvent): void {
   }
 }
 
+function handleFocus(): void {
+  void markReportsRead();
+  if (activeSession.value?.mode === 'isolated' && inspectorOpen.value && inspectorTab.value === 'diff' &&
+      !diffLoading.value && !applyingDiff.value) void loadSessionDiff();
+}
 function handleVisibilityChange(): void {
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
     flushAllPersistedStateNow();
@@ -3369,7 +3562,7 @@ onMounted(() => {
 
   window.addEventListener('keydown', handleGlobalKeydown);
   window.addEventListener('blur', flushAllPersistedStateNow);
-  window.addEventListener('focus', markReportsRead);
+  window.addEventListener('focus', handleFocus);
   window.addEventListener('pagehide', flushAllPersistedStateNow);
   document.addEventListener('visibilitychange', handleVisibilityChange);
 
@@ -3402,7 +3595,6 @@ onMounted(() => {
         return;
       }
       const teamEvent=event.kind==='team.changed' || event.kind==='activity.snapshot';
-      if(teamEvent) teamChanged.value++;
       if(event.kind==='activity.snapshot') teamReconnect.value++;
       if(event.kind==='team.changed' && event.teamId) teamRevisions[event.teamId]=(teamRevisions[event.teamId] ?? 0)+1;
       if (teamEvent) overviewNeedsState = true;
@@ -3418,7 +3610,34 @@ onMounted(() => {
   });
 });
 
+watch([showMarket, showConnectionsModal, previewTarget], ([market, settings, preview]) => {
+  if ((market || settings || preview) && compactSidebarOpen.value) {
+    closeCompactSidebar(false);
+  }
+});
+
+onMounted(() => {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+  compactMediaQuery = window.matchMedia(COMPACT_MEDIA_QUERY);
+  isCompactViewport.value = compactMediaQuery.matches;
+  if (typeof compactMediaQuery.addEventListener === 'function') {
+    compactMediaQuery.addEventListener('change', handleCompactMediaChange);
+  } else if (typeof compactMediaQuery.addListener === 'function') {
+    compactMediaQuery.addListener(handleCompactMediaChange);
+  }
+});
+
 onBeforeUnmount(() => {
+  if (compactMediaQuery) {
+    if (typeof compactMediaQuery.removeEventListener === 'function') {
+      compactMediaQuery.removeEventListener('change', handleCompactMediaChange);
+    } else if (typeof compactMediaQuery.removeListener === 'function') {
+      compactMediaQuery.removeListener(handleCompactMediaChange);
+    }
+    compactMediaQuery = null;
+  }
+  syncMainColumnInert(false);
+  previousFocusEl = null;
   flushAllPersistedStateNow();
   disconnectActiveStream();
   overviewStream?.dispose();
@@ -3434,19 +3653,30 @@ onBeforeUnmount(() => {
   }
   window.removeEventListener('keydown', handleGlobalKeydown);
   window.removeEventListener('blur', flushAllPersistedStateNow);
-  window.removeEventListener('focus',markReportsRead);
+  window.removeEventListener('focus',handleFocus);
   window.removeEventListener('pagehide', flushAllPersistedStateNow);
   document.removeEventListener('visibilitychange', handleVisibilityChange);
 });
 </script>
 
 <template>
-  <div class="workbench-shell" :data-sidebar-collapsed="sidebarCollapsed">
+  <div class="workbench-shell" :data-sidebar-collapsed="isCompactViewport ? !compactSidebarOpen : sidebarCollapsed">
     <!-- ── Left Navigation & Sessions Rail ────────────────────────────── -->
+    <div
+      v-if="isCompactDrawerOpen"
+      class="sidebar-scrim"
+      aria-hidden="true"
+      @click="closeCompactSidebar(true)"
+    />
     <aside
-      v-if="!sidebarCollapsed"
+      v-if="isSidebarVisible"
+      ref="sidebarRef"
       class="sidebar-rail"
-      aria-label="工作台导航与历史会话"
+      :class="{ 'sidebar-rail--compact-open': isCompactDrawerOpen }"
+      :aria-label="t('工作台导航与历史会话', 'Workspace navigation and history')"
+      :role="isCompactDrawerOpen ? 'dialog' : undefined"
+      :aria-modal="isCompactDrawerOpen ? 'true' : undefined"
+      :tabindex="isCompactDrawerOpen ? -1 : undefined"
     >
       <div class="sidebar-top drag-region">
         <div class="brand-lockup no-drag">
@@ -3455,12 +3685,13 @@ onBeforeUnmount(() => {
         </div>
 
         <button
+          ref="sidebarCloseBtnRef"
           type="button"
           class="icon-btn interactive no-drag"
-          title="收起侧栏 (Ctrl+B)"
-          aria-label="收起侧栏"
-          :aria-expanded="!sidebarCollapsed"
-          @click="sidebarCollapsed = true"
+          :title="t('收起侧栏 (Ctrl+B)', 'Collapse sidebar (Ctrl+B)')"
+          :aria-label="t('收起侧栏', 'Collapse sidebar')"
+          :aria-expanded="isSidebarVisible"
+          @click="closeSidebar"
         >
           <PanelLeftClose :size="18" aria-hidden="true" />
         </button>
@@ -3471,7 +3702,7 @@ onBeforeUnmount(() => {
           type="button"
           class="new-session-btn interactive"
           :class="{ 'new-session-btn--current': activeSessionId === null }"
-          @click="startNewDraft()"
+          @click="closeCompactSidebar(true); startNewDraft()"
         >
           <Plus :size="18" aria-hidden="true" />
           <span>{{ t('新建会话', 'New Session') }}</span>
@@ -3508,7 +3739,7 @@ onBeforeUnmount(() => {
             :class="{
               'session-row--active': ownerId === sess.id,
             }"
-            @click="selectSession(sess.id)"
+            @click="closeCompactSidebar(true); selectSession(sess.id)"
           >
             <span
               class="session-dot"
@@ -3521,7 +3752,7 @@ onBeforeUnmount(() => {
             <span class="session-row-body">
               <span class="session-row-title">{{ sess.title || '未命名任务' }}</span>
               <span class="session-row-meta">
-                <span v-if="sidebarReports.get(sess.id)?.unreadPhase" class="session-unread">{{ noticeLabel({ phase:sidebarReports.get(sess.id)!.unreadPhase! }) }} · 未读</span>
+                <span v-if="sidebarReports.get(sess.id)?.unreadPhase" class="session-unread">{{ noticeLabel({ phase:sidebarReports.get(sess.id)!.unreadPhase!, directReason:sidebarReports.get(sess.id)?.directReason }) }} · 未读</span>
                 <span v-else-if="sess.connectionId === 'external'" class="meta-tag">导入记录</span>
                 <span v-else-if="sess.workspacePath" class="meta-folder">
                   {{ getPathBasename(sess.workspacePath) }}
@@ -3551,7 +3782,7 @@ onBeforeUnmount(() => {
                 type="button"
                 class="session-confirm-btn interactive"
                 :disabled="deletingSessionId === sess.id"
-                aria-label="取消删除"
+                :aria-label="t('取消删除', 'Cancel deletion')"
                 @click.stop="cancelDeleteSession"
               >
                 <X :size="12" aria-hidden="true" />
@@ -3562,7 +3793,7 @@ onBeforeUnmount(() => {
               type="button"
               class="session-delete-trigger interactive"
               :disabled="deletingSessionId !== null"
-              title="删除会话"
+              :title="t('删除会话', 'Delete session')"
               :aria-label="`删除会话 ${sess.title || '未命名任务'}`"
               @click.stop="requestDeleteSession(sess.id)"
             >
@@ -3574,14 +3805,14 @@ onBeforeUnmount(() => {
 
       <!-- Sidebar Footer Actions -->
       <div class="sidebar-footer">
-        <button type="button" class="footer-action interactive" :title="t('技能市场', 'Skill Market')" :aria-label="t('技能市场', 'Skill Market')" @click="openMarket">
+        <button type="button" class="footer-action interactive" :title="t('技能市场', 'Skill Market')" :aria-label="t('技能市场', 'Skill Market')" @click="closeCompactSidebar(false); openMarket()">
           <Store :size="18" aria-hidden="true" /><span>{{ t('技能市场', 'Skills') }}</span>
         </button>
         <button
           type="button"
           class="footer-action interactive"
           :title="t('设置', 'Settings')"
-          @click="settingsPage='execution';showConnectionsModal = true"
+          @click="closeCompactSidebar(false); settingsPage='execution'; showConnectionsModal = true"
         >
           <Settings :size="18" aria-hidden="true" />
           <span>{{ t('设置', 'Settings') }}</span>
@@ -3591,7 +3822,7 @@ onBeforeUnmount(() => {
           type="button"
           class="footer-action interactive"
           :title="t('导入本地 Codex / Claude JSONL 会话记录', 'Import local Codex / Claude JSONL transcript')"
-          @click="handleImportTranscript"
+          @click="closeCompactSidebar(false); handleImportTranscript()"
         >
           <FileInput :size="18" aria-hidden="true" />
           <span>{{ t('导入', 'Import') }}</span>
@@ -3611,7 +3842,7 @@ onBeforeUnmount(() => {
     </aside>
 
     <!-- ── Main Workspace Column ──────────────────────────────────────── -->
-    <div class="main-column">
+    <div ref="mainColumnRef" class="main-column">
       <!-- Top Window Header (aligned with Windows caption overlay clearance) -->
       <header
         class="topbar drag-region"
@@ -3619,13 +3850,14 @@ onBeforeUnmount(() => {
       >
         <div class="topbar-left no-drag">
           <button
-            v-if="sidebarCollapsed"
+            v-if="!isSidebarVisible"
+            ref="sidebarToggleBtnRef"
             type="button"
             class="icon-btn interactive"
-            title="展开侧栏 (Ctrl+B)"
-            aria-label="展开侧栏"
-            :aria-expanded="!sidebarCollapsed"
-            @click="sidebarCollapsed = false"
+            :title="t('展开侧栏 (Ctrl+B)', 'Expand sidebar (Ctrl+B)')"
+            :aria-label="t('展开侧栏', 'Expand sidebar')"
+            :aria-expanded="isSidebarVisible"
+            @click="openSidebar"
           >
             <PanelLeftOpen :size="18" aria-hidden="true" />
           </button>
@@ -3635,7 +3867,8 @@ onBeforeUnmount(() => {
               v-if="activeSession.teamId"
               type="button"
               class="btn btn-ghost interactive topbar-team-back"
-              title="返回上一级"
+              :title="t('返回上一级', 'Back')"
+              :aria-label="childOrigin && !childOrigin.fromTeam ? t('返回主对话', 'Back to Chat') : t('返回像素办公室', 'Back to Studio')"
               @click="returnFromChild"
             >
               <ArrowLeft :size="15" aria-hidden="true" />
@@ -3702,6 +3935,7 @@ onBeforeUnmount(() => {
                 type="button"
                 class="workspace-chip-open interactive"
                 :title="`在资源管理器中查看: ${effectiveWorkspacePath}`"
+                :aria-label="`在资源管理器中查看: ${effectiveWorkspacePath}`"
                 @click="revealWorkspaceInExplorer(effectiveWorkspacePath)"
               >
                 <FolderOpen :size="17" aria-hidden="true" />
@@ -3722,6 +3956,7 @@ onBeforeUnmount(() => {
               type="button"
               class="btn btn-ghost interactive"
               :title="t('选择目录', 'Select folder')"
+              :aria-label="t('选择目录', 'Select folder')"
               @click="handlePickOrAttachWorkspace"
             >
               <FolderOpen :size="18" aria-hidden="true" />
@@ -3734,6 +3969,8 @@ onBeforeUnmount(() => {
               type="button"
               class="btn btn-ghost interactive"
               :class="{ 'topbar-toggle--active': inspectorOpen && inspectorTab === 'plan' }"
+              :title="t('进度', 'Plan') + (planSummary ? ' ' + planSummary.completed + '/' + planSummary.total : '')"
+              :aria-label="t('进度', 'Plan') + (planSummary ? ' ' + planSummary.completed + '/' + planSummary.total : '')"
               @click="openInspector('plan')"
             >
               <ListChecks :size="18" aria-hidden="true" />
@@ -3748,6 +3985,8 @@ onBeforeUnmount(() => {
               type="button"
               class="btn btn-ghost interactive"
               :class="{ 'topbar-toggle--active': inspectorOpen && inspectorTab === 'diff' }"
+              :title="t('变更', 'Diff') + (diffData?.files?.length ? ' · ' + diffData.files.length : '')"
+              :aria-label="t('变更', 'Diff') + (diffData?.files?.length ? ' · ' + diffData.files.length : '')"
               @click="openInspector('diff')"
             >
               <FileDiff :size="18" aria-hidden="true" />
@@ -3871,7 +4110,7 @@ onBeforeUnmount(() => {
 
               <!-- Chronological Event Timeline -->
               <div v-if="activeSession" class="timeline-list">
-                <template v-for="entry in timelineEntries" :key="entry.key">
+                <template v-for="entry in timelineView.visible" :key="entry.key">
                   <!-- User Message -->
                   <template v-if="entry.type === 'user'">
                     <article class="msg-user">
@@ -3881,7 +4120,7 @@ onBeforeUnmount(() => {
                       </details>
                       <div v-else class="msg-user-bubble">{{ entry.text }}</div>
                     </article>
-                    <TeamThread v-if="entry.teamRunId" :id="entry.teamRunId" :reported="reportedRuns.has(entry.teamRunId)" :revision="(teamRevisions[entry.teamRunId] || 0) + teamReconnect"
+                    <TeamThread v-if="entry.teamRunId" :parent-session-id="ownerId" @delivery="recordReview" :id="entry.teamRunId" :reported="reportedRuns.has(entry.teamRunId)" :revision="(teamRevisions[entry.teamRunId] || 0) + teamReconnect"
                       @open="openTeamGoalFromSidebar" @session="id => visitChild(id,entry.teamRunId)" @preview="openDelivery" />
                   </template>
 
@@ -3973,27 +4212,43 @@ onBeforeUnmount(() => {
                     </div>
                   </article>
 
-                  <section v-else-if="entry.type==='team-notice'" class="team-report" aria-label="并行工作汇报">
-                    <header><b>{{ entry.notice.approvalId && resolvedTeamApprovals.has(entry.notice.approvalId) ? '子任务审批已处理' : noticeLabel(entry.notice) }}</b><small v-if="entry.notice.total">{{ entry.notice.done }}/{{ entry.notice.total }} 项已交付</small>
-                      <template v-if="entry.notice.phase==='approval' && entry.notice.childSessionId && entry.notice.approvalId && !resolvedTeamApprovals.has(entry.notice.approvalId)">
-                        <button type="button" class="notice-jump notice-approve" :disabled="submittingApprovals[entry.notice.approvalId]" @click="handleTeamNoticeApproval(entry.notice.childSessionId, entry.notice.approvalId, true)">允许</button>
-                        <button type="button" class="notice-jump notice-deny" :disabled="submittingApprovals[entry.notice.approvalId]" @click="handleTeamNoticeApproval(entry.notice.childSessionId, entry.notice.approvalId, false)">拒绝</button>
-                      </template>
-                      <button v-if="entry.notice.childSessionId" type="button" class="notice-jump" @click="visitChild(entry.notice.childSessionId,entry.notice.runId)">{{ entry.notice.phase==='approval' && !resolvedTeamApprovals.has(entry.notice.approvalId || '') ? '查看详情' : '查看子会话' }}</button>
+                  <section v-else-if="entry.type==='team-notice' && !entry.notice.directReason" class="team-report" aria-label="并行工作汇报">
+                    <header><b>{{ noticeLabel(entry.notice) }}</b><small v-if="entry.notice.total">{{ entry.notice.done }}/{{ entry.notice.total }} 项已交付</small>
+                      <button v-if="entry.notice.childSessionId" type="button" class="notice-jump" @click="visitChild(entry.notice.childSessionId,entry.notice.runId)">{{ entry.notice.phase==='approval' ? '查看并审批' : '查看子会话' }} <ArrowUpRight :size="13"/></button>
                       <button v-if="entry.notice.phase==='review'||entry.notice.phase==='paused'||entry.notice.phase==='failed'" class="notice-jump" type="button" @click="openTeamGoalFromSidebar(entry.notice.runId)">查看分工</button>
+                      <button v-if="entry.notice.phase==='completed' && reportReview(entry.notice)?.deliverySessionId" type="button" class="notice-jump"
+                        @click="openTeamChanges(reportReview(entry.notice)?.deliverySessionId,entry.notice.runId)"><FileDiff :size="14"/>查看选中改动</button>
                     </header>
-                    <p v-if="entry.notice.detail">{{entry.notice.detail}}</p>
-                    <div v-for="out in entry.notice.deliveries" :key="out.sessionId" class="team-report-result"><button class="notice-jump" type="button" @click="visitChild(out.sessionId,entry.notice.runId)">{{out.title}} <ArrowUpRight :size="13"/></button><p>{{out.text}}</p></div>
-                    <template v-for="f in entry.notice.files" :key="f.sessionId+':'+f.seq">
-                      <InlineArtifact v-if="isVisualFile(f.path)" :target="f" @expand="openDelivery" />
-                      <button v-else type="button" class="notice-jump" @click="openDelivery(f)"><FileInput :size="14" /> {{f.path}}</button>
-                    </template>
+                    <p v-if="reportSummary(entry.notice)">{{ reportSummary(entry.notice) }}</p>
+                    <component v-if="entry.notice.deliveries?.length" :is="arenaIds.has(entry.notice.runId) ? 'details' : 'div'" class="team-outputs"
+                      :open="comparisonOpen(entry.notice,entry.seq)" @toggle.self="rememberComparison($event,entry.notice.runId,entry.seq)">
+                      <summary v-if="arenaIds.has(entry.notice.runId)">{{ t('比较候选','Compare candidates') }} · {{ entry.notice.deliveries.length }}</summary>
+                      <p v-if="recordedChecks(entry.notice,reportReview(entry.notice))?.length" class="command-key">{{ t('终审记录中，相同编号代表相同测试命令。','At review time, matching labels identify the same test command.') }}</p>
+                      <div v-for="out in deliveryRows(entry.notice,reportReview(entry.notice))" :key="out.sessionId" class="team-report-result">
+                        <div class="candidate-line">
+                          <button class="notice-jump" type="button" @click="visitChild(out.sessionId,entry.notice.runId)">{{out.title}} <ArrowUpRight :size="13"/></button>
+                          <template v-if="out.checks">
+                            <small v-if="!out.checks.length">{{ t('没有测试记录','No test results') }}</small>
+                            <small v-for="[label,state] in out.checks" :key="label" class="candidate-check" :data-result="state">{{ label }} {{ checkLabels[state] }}</small>
+                            <button class="notice-jump" type="button" :aria-label="out.title + ' · ' + t('查看差异','View diff')" @click="openTeamChanges(out.sessionId,entry.notice.runId)"><FileDiff :size="14" />{{ t('查看差异','View diff') }}</button>
+                          </template>
+                        </div>
+                        <p><span class="candidate-source">{{ t('模型自述','Model report') }} · </span>{{out.text}}</p>
+                      </div>
+                    </component>
+                    <div v-if="entry.notice.files?.length" class="team-report-files">
+                      <template v-for="f in deliveryFiles(entry.notice,reportReview(entry.notice),t('候选','Candidate'))" :key="f.sessionId+':'+f.seq">
+                        <InlineArtifact v-if="isVisualFile(f.path)" :target="f" @expand="openDelivery" />
+                        <button v-else type="button" class="notice-jump" @click="openDelivery(f)"><FileInput :size="14" /> {{f.displayName}}</button>
+                      </template>
+                    </div>
                   </section>
 
                   <!-- Tool Execution Row -->
-                  <TeamThread v-else-if="entry.type==='tool' && entry.name==='delegate_tasks' && (entry.teamRunId || (entry.ok && delegatedRun(entry.output)))"
-                    :id="entry.teamRunId || delegatedRun(entry.output)" :reported="reportedRuns.has(entry.teamRunId || delegatedRun(entry.output))" :revision="(teamRevisions[entry.teamRunId || delegatedRun(entry.output)] || 0) + teamReconnect" @open="openTeamGoalFromSidebar"
-                    @session="id=>visitChild(id)" @preview="openDelivery" />
+                  <TeamThread v-else-if="entry.type==='tool' && entry.name==='delegate_tasks' && entry.teamRunId"
+                    :id="entry.teamRunId" :parent-session-id="ownerId" :reported="reportedRuns.has(entry.teamRunId)"
+                    :revision="(teamRevisions[entry.teamRunId] || 0) + teamReconnect" @open="openTeamGoalFromSidebar"
+                    @session="id=>visitChild(id,entry.teamRunId)" @delivery="recordReview" @preview="openDelivery" />
                   <div v-else-if="entry.type === 'tool'" class="tool-trace-card">
                     <div class="tool-trace-row">
                       <button
@@ -4279,7 +4534,7 @@ onBeforeUnmount(() => {
         </section>
 
         <!-- ── Persistent Composer Stack (Centered on New Session, Bottom-Docked After) ── -->
-        <footer key="persistent-composer-dock" class="composer-dock" aria-label="输入区">
+        <footer key="persistent-composer-dock" class="composer-dock" :aria-label="t('输入区', 'Composer')">
           <div class="composer-frame">
             <div v-if="isCenteredComposer || parallelIntent" class="composer-mode-row">
               <fieldset v-if="isCenteredComposer" class="composer-modes" :aria-label="t('工作模式', 'Work mode')" :disabled="isSending" :data-parallel="parallelIntent">
@@ -4287,54 +4542,47 @@ onBeforeUnmount(() => {
                 <label><input type="radio" name="work-mode" :checked="parallelIntent" @change="startParallelFromComposer(false)" /><Network :size="15" aria-hidden="true" />{{ t('并行', 'Parallel') }}</label>
               </fieldset>
               <span v-else class="parallel-token"><Network :size="14" />{{ t('并行', 'Parallel') }}<button type="button" :aria-label="t('取消并行任务草稿', 'Cancel parallel draft')" :disabled="isSending" @click="cancelParallel()"><X :size="12" /></button></span>
-              <Transition name="mode-action"><button v-if="parallelIntent" type="button" class="mode-config" aria-controls="swarm-pane" :aria-expanded="visibleTeamPane" @click="visibleTeamPane ? stageMode='conversation' : configureParallel()"><SlidersHorizontal :size="14" />{{ t('配置分工', 'Team Setup') }}<span v-if="teamEditor?.usesPreferred && preferredEmployees.length"> · {{preferredEmployees.length}} {{ t('个常用代理', 'hired') }}</span></button></Transition>
+              <Transition name="mode-action"><button v-if="parallelIntent" type="button" class="mode-config" aria-controls="swarm-pane" :aria-expanded="visibleTeamPane" @click="visibleTeamPane ? stageMode='conversation' : configureParallel()"><SlidersHorizontal :size="14" />{{ t('配置分工', 'Team Setup') }}<span v-if="teamEditor?.workerLabel" class="worker-choice" :title="teamEditor.workerLabel">· {{teamEditor.workerLabel}}</span><span v-if="teamEditor?.usesPreferred && preferredEmployees.length"> · {{preferredEmployees.length}} {{ t('个常用代理', 'hired') }}</span></button></Transition>
             </div>
-            <div v-if="!isExternalSession && (effectiveWorkspacePath || effectiveSkill || (!parallelIntent && draftIntent !== 'normal') || effectiveMode === 'isolated' || planningOnly)"
-              class="composer-context-bar" aria-label="当前任务选项">
+            <div v-if="!isExternalSession && (effectiveWorkspacePath || selectedSkillId || (!parallelIntent && draftIntent !== 'normal') || effectiveMode === 'isolated' || planningOnly)"
+              class="composer-context-bar" :aria-label="t('当前任务选项', 'Current task options')">
               <button v-if="effectiveMode==='plan'" type="button" class="context-trigger interactive" @click="continueInRunMode">{{ t('在新会话中执行','Run in a new chat') }}</button>
-              <button v-else-if="executionMode==='plan'" type="button" class="context-trigger interactive" title="点击切回执行模式（Shift+Tab）" @click="toggleExecutionMode()">
-                只读规划 <X :size="13" aria-label="退出只读规划" />
+              <button v-else-if="executionMode==='plan'" type="button" class="context-trigger interactive" :title="t('点击切回执行模式（Shift+Tab）', 'Return to run mode (Shift+Tab)')" @click="toggleExecutionMode()">
+                {{ t('只读规划', 'Plan') }} <X :size="13" :aria-label="t('退出只读规划', 'Exit read-only plan')" />
               </button>
               <button v-if="!parallelIntent && draftIntent !== 'normal'" type="button" class="context-trigger interactive" @click="resetDraftIntent()">
-                {{ getIntentMeta(draftIntent).label }} <X :size="13" aria-label="移除" />
+                {{ getIntentMeta(draftIntent).label }} <X :size="13" :aria-label="t('移除', 'Remove')" />
               </button>
               <button v-if="effectiveWorkspacePath" type="button" class="context-trigger interactive" :title="`更换目录：${effectiveWorkspacePath}`"
                 @click="handlePickOrAttachWorkspace()">
                 <FolderOpen :size="15" />{{ getPathBasename(effectiveWorkspacePath) }}
-                <span v-if="!isContinuingSession" class="context-chip-x" role="button" tabindex="0" title="取消关联目录" aria-label="取消关联目录" @click.stop="clearDraftWorkspace()" @keydown.enter.stop.prevent="clearDraftWorkspace()">
+                <span v-if="!isContinuingSession" class="context-chip-x" role="button" tabindex="0" :title="t('取消关联目录', 'Detach folder')" :aria-label="t('取消关联目录', 'Detach folder')" @click.stop="clearDraftWorkspace()" @keydown.enter.stop.prevent="clearDraftWorkspace()">
                   <X :size="12" aria-hidden="true" />
                 </span>
               </button>
               <button v-if="effectiveMode === 'isolated'" type="button" class="context-trigger interactive" :disabled="isContinuingSession" :title="isContinuingSession ? '已开始的会话无法更改隔离工作树模式' : '点击关闭隔离工作树'" @click="draftMode='ask'">
-                {{ getModeMeta(effectiveMode).label }} <X v-if="!isContinuingSession" :size="13" aria-label="移除" />
+                {{ getModeMeta(effectiveMode).label }} <X v-if="!isContinuingSession" :size="13" :aria-label="t('移除', 'Remove')" />
               </button>
-              <button v-if="effectiveSkill" type="button" class="context-trigger interactive" :disabled="isContinuingSession" :title="isContinuingSession ? '已开始的会话无法更换技能，请在新建会话中切换' : '点击移除技能'" @click="clearDraftSkill">
-                {{ effectiveSkill.name }}<span v-if="parallelSkillLabel"> · {{ parallelSkillLabel }}</span> <X v-if="!isContinuingSession" :size="13" aria-label="移除技能" />
+              <button v-if="selectedSkillId" type="button" class="context-trigger interactive" :disabled="isContinuingSession && !parallelIntent"
+                :title="isContinuingSession && !parallelIntent ? t('新会话或下一次并行可更换技能','Start a new chat or parallel task to change the skill') : t('移除本次技能','Remove skill from this task')" @click="clearDraftSkill">
+                {{ effectiveSkill?.name || t('技能不可用','Skill unavailable') }}<span v-if="parallelSkillLabel"> · {{ parallelSkillLabel }}</span>
+                <X v-if="!isContinuingSession || parallelIntent" :size="13" :aria-label="t('移除技能','Remove skill')" />
               </button>
             </div>
 
             <!-- Isolated Worktree Pending Changes Banner -->
             <div
-              v-if="activeSession?.mode === 'isolated' && !isSessionBusy && !isExternalSession && diffData && diffData.files.length > 0"
+              v-if="canApplyDiff && diffData && !isSessionBusy && !diffLoading && !diffError && !(inspectorOpen && inspectorTab === 'diff')"
               class="isolated-diff-banner"
               role="status"
             >
               <div class="isolated-diff-banner-info">
                 <FileDiff :size="15" aria-hidden="true" />
-                <span>隔离工作树有 <b>{{ diffData.files.length }}</b> 个文件待审阅，尚未应用到主工作区</span>
+                <span>隔离工作树有 <b>{{ diffData.files.length }}</b> 个文件待审阅</span>
               </div>
               <div class="isolated-diff-banner-actions">
                 <button type="button" class="btn btn-ghost interactive" @click="openInspector('diff')">
                   查看差异
-                </button>
-                <button
-                  v-if="diffData.baseline"
-                  type="button"
-                  class="btn btn-primary interactive"
-                  :disabled="applyingDiff"
-                  @click="handleApplyIsolatedDiff"
-                >
-                  {{ applyingDiff ? '应用中…' : '应用到主工作区' }}
                 </button>
               </div>
             </div>
@@ -4446,7 +4694,7 @@ onBeforeUnmount(() => {
                 v-if="slashMenuItems.length > 0"
                 class="slash-command-menu"
                 role="listbox"
-                aria-label="快捷指令"
+                :aria-label="t('快捷指令', 'Commands')"
               >
                 <button
                   v-for="(cmd, idx) in slashMenuItems"
@@ -4481,7 +4729,7 @@ onBeforeUnmount(() => {
                           ? t('描述持续目标与完成标准…', 'Describe your autonomous goal and completion criteria…')
                           : t('输入任务，按 / 查看指令…', 'Enter a task or type / for commands…')
                 "
-                :aria-label="parallelIntent ? '并行任务' : draftIntent === 'goal' ? '目标内容' : '任务输入'"
+                :aria-label="parallelIntent ? t('并行任务', 'Parallel task') : draftIntent === 'goal' ? t('目标内容', 'Goal') : t('任务输入', 'Task input')"
                 @input="resizeComposerTextarea"
                 @blur="handleComposerBlur"
                 @keydown="handleComposerKeydown"
@@ -4492,17 +4740,17 @@ onBeforeUnmount(() => {
                 v-if="!isExternalSession && !parallelIntent && !planningOnly && draftIntent === 'goal'"
                 class="composer-goal-row"
                 role="group"
-                aria-label="持续目标参数"
+                :aria-label="t('持续目标参数', 'Goal options')"
               >
                 <label class="composer-goal-field composer-goal-field--wide">
-                  <span class="composer-goal-label">完成条件</span>
+                  <span class="composer-goal-label">{{ t('完成条件', 'Completion criteria') }}</span>
                   <input
                     v-model="draftGoalCompletion"
                     type="text"
                     maxlength="500"
                     class="composer-goal-input"
-                    placeholder="可选：达成什么结果后停止"
-                    aria-label="目标完成条件"
+                    :placeholder="t('可选：达成什么结果后停止', 'Optional completion criteria')"
+                    :aria-label="t('目标完成条件', 'Goal completion criteria')"
                     @input="clearGoalValidationError"
                     @keydown="handleGoalParamKeydown"
                   />
@@ -4510,7 +4758,7 @@ onBeforeUnmount(() => {
               </div>
               <div class="composer-controls">
                 <div class="composer-controls-left" v-if="!isExternalSession">
-                  <button ref="plusTriggerRef" type="button" class="context-trigger interactive composer-plus-trigger" aria-label="添加工具或任务选项"
+                  <button ref="plusTriggerRef" type="button" class="context-trigger interactive composer-plus-trigger" :aria-label="t('添加工具或任务选项', 'Add tools or task options')"
                     aria-haspopup="menu" :aria-expanded="activePopup==='plus'" @click="togglePopup('plus')">
                     <Plus :size="19" aria-hidden="true" />
                   </button>
@@ -4534,8 +4782,8 @@ onBeforeUnmount(() => {
                       :data-policy="effectiveApprovalPolicy"
                       aria-haspopup="menu"
                       :aria-expanded="activePopup === 'approval'"
-                      title="切换审批策略 (Ctrl+Shift+A)"
-                      aria-label="选择审批策略"
+                      :title="t('切换审批策略 (Ctrl+Shift+A)', 'Change approval policy (Ctrl+Shift+A)')"
+                      :aria-label="t('选择审批策略', 'Choose approval policy')"
                       @click="togglePopup('approval')"
                     >
                       <ShieldCheck :size="14" aria-hidden="true" />
@@ -4550,7 +4798,7 @@ onBeforeUnmount(() => {
                       :width="276"
                       :preferred-max-height="260"
                       role="menu"
-                      aria-label="审批策略选项"
+                      :aria-label="t('审批策略选项', 'Approval options')"
                       @close="(restoreFocus) => { activePopup = null; if (restoreFocus) nextTick(() => approvalTriggerRef?.focus()); }"
                     >
                       <div
@@ -4608,7 +4856,7 @@ onBeforeUnmount(() => {
                     :planning="planningOnly" :intent="draftIntent" :mode="effectiveMode" :workspace-path="effectiveWorkspacePath" :skills="skills" :selected-skill-id="effectiveSkill?.id ?? null"
                     @close="closePlus" @toggle-intent="setIntent" @pick-workspace="handlePickOrAttachWorkspace" @open-files="openSessionFiles" @start-parallel="startParallelFromComposer"
                     @toggle-isolated="draftMode=draftMode==='isolated'?'ask':'isolated'; closePlus(true)"
-                    @select-skill="id=>{ if(!id) clearDraftSkill(); else draftSkillId=id; closePlus(true) }" @open-market="openMarket" />
+                    @select-skill="id=>{ selectDraftSkill(id); closePlus(true) }" @open-market="openMarket" />
                 </div>
 
                 <!-- Right Controls: Model/Connection Selector + Send / Steer / Stop -->
@@ -4616,7 +4864,7 @@ onBeforeUnmount(() => {
                   <div class="popup-anchor">
                     <button ref="connectionTriggerRef" type="button" class="ctrl-chip ctrl-chip--plain interactive"
                       :disabled="isContinuingSession && isExternalSession" aria-haspopup="dialog"
-                      :aria-expanded="activePopup === 'connection'" :title="effectiveConnection ? effectiveConnection.label + ' · ' + (selectedModel?.model || '选择模型') : '选择模型 (Ctrl+/)'"
+                      :aria-expanded="activePopup === 'connection'" :title="effectiveConnection ? effectiveConnection.label + ' · ' + (selectedModel?.model || t('选择模型', 'Select model')) : t('选择模型 (Ctrl+/)', 'Select model (Ctrl+/)')"
                       @click="activePopup === 'connection' ? closeModelPicker(true) : openModelPicker()">
                       <span class="model-chip-text">
                         <span v-if="effectiveConnection && selectedModel?.model" class="model-chip-account">
@@ -4638,7 +4886,7 @@ onBeforeUnmount(() => {
                       type="button"
                       class="btn btn-danger interactive composer-submit-btn"
                       :disabled="isCancelling"
-                      aria-label="停止"
+                      :aria-label="t('停止', 'Stop')"
                       @click="handleCancelSession"
                     >
                       <Square fill="currentColor" :size="13" aria-hidden="true" />
@@ -4649,7 +4897,7 @@ onBeforeUnmount(() => {
                       type="button"
                       class="btn btn-primary interactive composer-submit-btn"
                       :disabled="isSending || !draftText.trim()"
-                      aria-label="调整任务"
+                      :aria-label="t('调整任务', 'Steer task')"
                       @click="submitMessage(false, true)"
                     >
                       <span>{{ isSending ? '提交中' : '调整任务' }}</span>
@@ -4661,7 +4909,7 @@ onBeforeUnmount(() => {
                     type="button"
                     class="composer-send-circle interactive"
                     :disabled="isSending || !draftText.trim()"
-                    aria-label="发送"
+                    :aria-label="t('发送', 'Send')"
                     @click="submitMessage(false, false)"
                   >
                     <ArrowUp :size="22" aria-hidden="true" />
@@ -4678,10 +4926,10 @@ onBeforeUnmount(() => {
         <!-- ============================================================ -->
         <Transition name="swarm-panel">
         <aside v-show="showTeamPane && !showMarket" id="swarm-pane" class="swarm-pane" :aria-label="t('像素办公室与并行面板', 'Pixel Office & Parallel Studio')">
-          <header class="swarm-pane-head"><b>{{ parallelIntent ? t('并行设置', 'Dream Team Setup') : t('像素办公室 · 并行工作室', 'Pixel Office · Studio') }}</b>
+          <header class="swarm-pane-head"><b>{{ parallelIntent ? t('并行设置', 'Team Setup') : t('像素办公室 · 并行工作室', 'Pixel Office · Studio') }}</b>
             <select v-if="!parallelIntent && sortedTeams.length>1" :aria-label="t('本会话的并行任务', 'Team runs in session')" :value="activeTeamRunId ?? ''" @change="parallelIntent=false;openTeamGoalFromSidebar(($event.target as HTMLSelectElement).value)"><option disabled value="">{{ t('选择分工', 'Select run') }}</option><option v-for="tItem in sortedTeams" :key="tItem.id" :value="tItem.id">{{ tItem.goal }}</option></select>
-            <button class="icon-btn interactive" :aria-label="t('关闭并行面板', 'Close studio panel')" @click="stageMode='conversation'"><X :size="16" /></button></header>
-          <div v-if="showTeamPane && !parallelIntent && sortedTeams.length && hasNativeAgents" class="team-view-switch" aria-label="并行视图">
+            <button class="icon-btn interactive" :aria-label="t('关闭并行面板', 'Close parallel panel')" @click="stageMode='conversation'"><X :size="16" /></button></header>
+          <div v-if="showTeamPane && !parallelIntent && sortedTeams.length && hasNativeAgents" class="team-view-switch" :aria-label="t('并行视图', 'Parallel view')">
             <button :aria-pressed="teamPane==='tasks'" @click="teamPane='tasks'">团队任务</button>
             <button :aria-pressed="teamPane==='graph'" @click="teamPane='graph';fetchActivity()">原生子代理</button>
           </div>
@@ -4692,13 +4940,14 @@ onBeforeUnmount(() => {
               :active="parallelIntent || (teamPane==='tasks' && stageMode==='team')" :composing="parallelIntent" :goal-text="draftText" @configure="configureParallel" @select-model="openModelPicker()"
               :key="ownerId ?? 'new'"
               :current-session="activeSessionId" :return-view="teamReturnView" :parent-session-id="ownerId" :read-only="planningOnly" @created="adoptRun"
-              :changed="teamChanged"
+              :changed="(activeTeamRunId ? teamRevisions[activeTeamRunId] || 0 : 0) + teamReconnect"
               :connections="connections"
               :skills="skills"
               :catalogs="catalogs"
               :selected-run-id="activeTeamRunId"
-              :create-nonce="teamCreateNonce"
-              :employees="employees" :preferred-employees="preferredEmployees" @prefer="id=>{preferredEmployees=preferredEmployees.includes(id)?preferredEmployees.filter(e=>e!==id):[...preferredEmployees,id]}" @employees-changed="refreshStateAndActivityQuietly" @changes="async id => { await selectSession(id); if (activeSessionId===id) { stageMode='conversation'; inspectorTab='diff'; inspectorOpen=true; void loadSessionDiff(); } }" @preview="openDelivery"
+              :create-nonce="teamCreateNonce" :task-skill-id="parallelIntent ? selectedSkillId : null"
+              @change-model="model=>chooseModel(model,false)"
+              :employees="employees" :preferred-employees="preferredEmployees" @prefer="id=>{preferredEmployees=preferredEmployees.includes(id)?preferredEmployees.filter(e=>e!==id):[...preferredEmployees,id]}" @employees-changed="refreshStateAndActivityQuietly" @changes="id => openTeamChanges(id,activeTeamRunId)" @preview="openDelivery"
               :initial-mode="activeSession?.mode ?? draftMode"  :initial-workspace="effectiveWorkspacePath" :approval-policy="effectiveApprovalPolicy" :selection="selectedModel"
               @catalog="loadCatalog"
               @settings="settingsPage='connections';showConnectionsModal=true"
@@ -5091,21 +5340,24 @@ onBeforeUnmount(() => {
                 >
                   刷新
                 </button>
-                <button
-                  v-if="
-                    activeSession.mode === 'isolated' &&
-                    diffData?.baseline &&
-                    diffData.files.length > 0 &&
-                    !isExternalSession
-                  "
-                  type="button"
-                  class="btn btn-primary interactive"
-                  :disabled="applyingDiff"
-                  @click="handleApplyIsolatedDiff"
-                >
-                  {{ applyingDiff ? '应用中…' : '应用改动' }}
+                <button v-if="canApplyDiff && diffData" type="button" class="btn btn-primary interactive"
+                  :disabled="applyingDiff || isSessionBusy || diffLoading || !!diffError || (diffData.manualReview && !manualReviewConfirmed)"
+                  @click="handleApplyIsolatedDiff">
+                  {{ applyingDiff ? '应用中…' : diffData.canReapply ? '重新应用' : '应用改动' }}
                 </button>
               </div>
+            </div>
+            <div v-if="diffData && !diffLoading && !diffError && activeSession.mode === 'isolated' && diffData.files.length"
+              class="delivery-status" role="status">
+              <span v-if="diffData.application === 'applied'"><Check :size="14"/> 已应用到原工作区并暂存</span>
+              <span v-else-if="diffData.applyBlocked">{{ diffData.applyBlocked }}</span>
+              <span v-else-if="diffData.application !== 'unapplied'">无法确认原工作区是否仍有这些改动。请检查原分支和暂存区后刷新。</span>
+              <template v-else>
+                <span v-if="diffData.canReapply">原工作区已撤销这份改动。重新应用会再次暂存。</span>
+                <label v-if="diffData.manualReview"><input type="checkbox" v-model="manualReviewConfirmed" />
+                  此版本没有有效的验收记录，我已核对差异
+                </label>
+              </template>
             </div>
 
             <!-- Custom Comparison Baseline Bar (for ask / plan / external sessions on Git repos) -->
@@ -5345,7 +5597,7 @@ onBeforeUnmount(() => {
                   <dd>
                     {{ effectiveConnection.label }}
                     <template v-if="effectiveConnection.billing">
-                      · {{ effectiveConnection.billing }}
+                      · {{ getConnectionBillingLabel(effectiveConnection.billing) }}
                     </template>
                   </dd>
                 </div>
@@ -5389,7 +5641,7 @@ onBeforeUnmount(() => {
           </div>
         </aside>
         <KeepAlive>
-          <SkillMarket v-if="showMarket" :parallel="parallelIntent || stageMode==='team'" :employees="employees"
+          <SkillMarket v-if="showMarket" :parallel="parallelIntent" :employees="employees"
             :has-active-session="isContinuingSession" @close="closeMarket" @assign="assignEmployee" @staff="workWithEmployee"
             @session="id=>{showMarket=false;selectSession(id)}" @changed="refreshStateAndActivityQuietly" />
         </KeepAlive>
@@ -5462,6 +5714,57 @@ onBeforeUnmount(() => {
   background: var(--bg-subtle);
   border-right: 1px solid var(--line);
   height: 100%;
+}
+
+.sidebar-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  background: rgba(0, 0, 0, 0.45);
+  animation: sidebar-scrim-in 160ms ease;
+}
+
+.sidebar-rail.sidebar-rail--compact-open {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  height: auto;
+  width: min(296px, calc(100vw - 48px));
+  max-width: 100vw;
+  z-index: 60;
+  box-shadow: var(--shadow-float);
+  overscroll-behavior: contain;
+  outline: none;
+  animation: sidebar-drawer-in 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@keyframes sidebar-scrim-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes sidebar-drawer-in {
+  from {
+    transform: translateX(-16px);
+    opacity: 0.96;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-scrim,
+  .sidebar-rail.sidebar-rail--compact-open {
+    animation: none;
+    transition: none;
+  }
 }
 
 .sidebar-top {
@@ -7313,6 +7616,7 @@ onBeforeUnmount(() => {
 }
 
 .diff-toolbar {
+  flex-wrap: wrap;
   padding: 8px 12px;
   border-bottom: 1px solid var(--line);
   display: flex;
@@ -7333,6 +7637,7 @@ onBeforeUnmount(() => {
 }
 
 .diff-toolbar-actions {
+  margin-left: auto;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -7611,6 +7916,8 @@ onBeforeUnmount(() => {
   padding: 0 2px;
 }
 
+.mode-config { min-width: 0; }
+.worker-choice { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 18ch; }
 .context-trigger {
   height: 28px;
   padding: 0 8px;

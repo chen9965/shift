@@ -53,7 +53,7 @@ export function formatRelativeTime(timestampMs: number | null | undefined): stri
   const now = Date.now();
   const diffSec = Math.max(0, Math.floor((now - timestampMs) / 1000));
 
-  if (diffSec < 45) {
+  if (diffSec < 60) {
     return bi('刚刚', 'Just now');
   }
   const diffMin = Math.floor(diffSec / 60);
@@ -97,11 +97,12 @@ export function formatDurationMs(ms: number | null | undefined): string | null {
     return `${Math.max(1, Math.round(ms))}ms`;
   }
   const sec = ms / 1000;
-  if (sec < 60) {
+  if (Math.round(sec) < 60) {
     return `${sec.toFixed(sec < 10 ? 1 : 0)}s`;
   }
-  const min = Math.floor(sec / 60);
-  const rem = Math.round(sec % 60);
+  const rounded = Math.round(sec);
+  const min = Math.floor(rounded / 60);
+  const rem = rounded % 60;
   return `${min}m ${rem}s`;
 }
 
@@ -419,7 +420,7 @@ export function getConnectionKindLabel(kind: ConnectionKind): string {
     case 'opencode':
       return 'OpenCode';
     case 'openai-compatible':
-      return 'OpenAI 兼容 API';
+      return bi('OpenAI 兼容 API', 'OpenAI-compatible API');
     case 'openai-responses':
       return 'OpenAI Responses';
     case 'anthropic-messages':
@@ -427,11 +428,24 @@ export function getConnectionKindLabel(kind: ConnectionKind): string {
     case 'google-generative':
       return 'Google Generative';
     case 'routing-group':
-      return '路由分组';
+      return bi('路由分组', 'Routing group');
     case 'external':
-      return '外部导入';
+      return bi('外部导入', 'Imported');
     default:
-      return kind || '本地连接';
+      return kind || bi('本地连接', 'Local connection');
+  }
+}
+
+export function getConnectionBillingLabel(billing: string): string {
+  switch (billing) {
+    case 'API · 所选账户组':
+      return bi(billing, 'API · Selected group');
+    case 'API · 端点账户':
+      return bi(billing, 'API · Endpoint account');
+    case '本机客户端 · 当前登录账户':
+      return bi(billing, 'Local client · Signed-in account');
+    default:
+      return billing;
   }
 }
 
@@ -442,22 +456,22 @@ export function getConnectionSetupMeta(
 ): { label: string; tone: StatusTone } {
   switch (setup) {
     case 'client_detected':
-      return { label: '已检测到本机程序', tone: 'neutral' };
+      return { label: bi('已检测到本机程序', 'Local client detected'), tone: 'neutral' };
     case 'client_missing':
-      return { label: '未检测到本机程序', tone: 'fail' };
+      return { label: bi('未检测到本机程序', 'Local client missing'), tone: 'fail' };
     case 'configured':
-      return { label: '已保存配置', tone: 'neutral' };
+      return { label: bi('已保存配置', 'Configured'), tone: 'neutral' };
     case 'missing_credential':
-      return { label: '缺少凭据', tone: 'wait' };
+      return { label: bi('缺少凭据', 'Missing credentials'), tone: 'wait' };
     default:
       if (isCli) {
         return fallbackAvailable
-          ? { label: '已检测到本机程序', tone: 'neutral' }
-          : { label: '未检测到本机程序', tone: 'fail' };
+          ? { label: bi('已检测到本机程序', 'Local client detected'), tone: 'neutral' }
+          : { label: bi('未检测到本机程序', 'Local client missing'), tone: 'fail' };
       }
       return fallbackAvailable
-        ? { label: '已保存配置', tone: 'neutral' }
-        : { label: '配置未就绪', tone: 'wait' };
+        ? { label: bi('已保存配置', 'Configured'), tone: 'neutral' }
+        : { label: bi('配置未就绪', 'Setup required'), tone: 'wait' };
   }
 }
 
@@ -466,14 +480,14 @@ export function getConnectionCatalogMeta(
 ): { label: string; tone: StatusTone } {
   switch (catalog) {
     case 'discovered':
-      return { label: '已获取模型列表', tone: 'run' };
+      return { label: bi('已获取模型列表', 'Models loaded'), tone: 'run' };
     case 'manual':
-      return { label: '手动填写模型 ID', tone: 'neutral' };
+      return { label: bi('手动填写模型 ID', 'Enter model ID'), tone: 'neutral' };
     case 'failed':
-      return { label: '目录获取失败', tone: 'fail' };
+      return { label: bi('目录获取失败', 'Catalog unavailable'), tone: 'fail' };
     case 'unknown':
     default:
-      return { label: '未获取模型列表', tone: 'neutral' };
+      return { label: bi('未获取模型列表', 'Models not loaded'), tone: 'neutral' };
   }
 }
 

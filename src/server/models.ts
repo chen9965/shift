@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
-import { Connections, executable, runnerEnv, type Profile, type Runner, type CatalogModel as Model } from './connections.js';
+import { Connections, isNonChatModel, executable, runnerEnv, type Profile, type Runner, type CatalogModel as Model } from './connections.js';
 import { publicProfile } from './provider-directory.js';
 import { ApiError, fail, modelId } from './protocol.js';
 import { clientInfo, Lines, Rpc, type Wire } from './runner-transport.js';
@@ -153,6 +153,7 @@ export class ModelCatalogs {
     const models: Model[] = [];
     const seen = new Set<string>();
     let preferred: string | null = null;
+    let incompatible = 0;
     const fallbackCatalog = (detail: string) => {
       const profile = publicProfile(p.kind, p.baseUrl!);
       if (profile) {
@@ -191,9 +192,16 @@ export class ModelCatalogs {
           ? data?.models ?? data?.data ?? []
           : data?.data ?? data?.models;
       for (const m of rows(listRaw)) {
-        if (Array.isArray(m.modalities?.output) && !m.modalities.output.includes('text')) continue;
-        if (google && Array.isArray(m.supportedGenerationMethods) && !m.supportedGenerationMethods.includes('generateContent')) continue;
         const id = google ? String(m.name || m.id || '').replace(/^models\//, '') : m.id;
+        const output = m.modalities?.output ?? m.output_modalities ?? m.architecture?.output_modalities;
+        const task = m.task ?? m.pipeline_tag ?? m.type;
+        if ((Array.isArray(output) && output.length && !output.includes('text')) ||
+            (google && Array.isArray(m.supportedGenerationMethods) && !m.supportedGenerationMethods.includes('generateContent')) ||
+            (typeof task === 'string' && /^(?:embeddings?|feature-extraction|rerank(?:ing)?|text-to-(?:image|speech)|speech-to-text|image-generation|moderation)$/i.test(task)) ||
+            (typeof id === 'string' && isNonChatModel(id))) {
+          incompatible++;
+          continue;
+        }
         if (m.is_default === true) preferred = id;
         const credits = typeof m.credits === 'string' ? /^x(\d+(?:\.\d+)?)$/i.exec(m.credits.trim()) : null;
         models.push({ id, label: m.displayName || m.display_name || m.name || id,
@@ -207,10 +215,12 @@ export class ModelCatalogs {
       seen.add(cursor);
       url.searchParams.set(google ? 'pageToken' : 'after_id', cursor);
     } while (true);
+    const source = google ? 'Gemini · models.list' : anthropic ? 'Anthropic · /models' : 'API · /models';
     if (!models.length) {
+      if (incompatible) return { models, defaultModel: null, source, detail:'当前目录没有可用于对话的模型。可手动填写支持对话的模型 ID，或更换连接。' };
       return fallbackCatalog('服务端返回了空模型列表，已回退到预置目录或手动模型 ID。');
     }
-    return { models, defaultModel: models.some(m => m.id === preferred) ? preferred : null, source: google ? 'Gemini · models.list' : anthropic ? 'Anthropic · /models' : 'API · /models' };
+    return { models, defaultModel: models.some(m => m.id === preferred) ? preferred : null, source };
   }
   private async client(p: Profile, signal: AbortSignal) {
     const bin = executable(p.kind as Runner);

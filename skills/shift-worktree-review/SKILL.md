@@ -6,7 +6,7 @@ license: MIT
 
 # Shift Worktree Review — Fresh-Context Diff & Regression Gate
 
-Verify changes with zero confirmation bias by auditing the actual Git diff and running behavioral edge-case checks in a fresh context.
+Review the actual Git diff and check behavioral edge cases independently of the implementation summary.
 
 ## Core Principles
 

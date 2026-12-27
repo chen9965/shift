@@ -77,8 +77,9 @@ export function configPath(repo: string): string {
   return path.join(shiftDir(repo), CONFIG_FILE);
 }
 
-export function worktreesRoot(repo: string): string {
-  return path.join(repo, WORKTREE_DIR);
+/** New sessions keep checkouts with the store. Old sessions keep their original repo-local path. */
+export function worktreesRoot(repo: string, dataDir?: string): string {
+  return dataDir === undefined ? path.join(repo, WORKTREE_DIR) : path.join(dataDir, 'worktrees');
 }
 
 export async function configExists(repo: string): Promise<boolean> {

@@ -480,13 +480,16 @@ test('Scenario 2: Shared plain directory concurrent write protection vs Git isol
 
     // Main repo must remain completely clean before any patch is applied.
     const mainStatusBefore = (
-      await git(grantedRepo, ['status', '--porcelain', '--', '.', ':(top,exclude).shift-worktrees'])
+      await git(grantedRepo, ['status', '--porcelain', '--untracked-files=all'])
     ).trim();
     assert.equal(mainStatusBefore, '', 'Original repo working tree must stay clean while edits live in worktrees');
 
     const sessionA = finished.tasks.find((t) => t.id === 'isoA').attempts.at(-1).sessionId;
     const sessionB = finished.tasks.find((t) => t.id === 'isoB').attempts.at(-1).sessionId;
 
+    for (const id of [sessionA, sessionB]) {
+      assert.match(await readFile(path.join(dataDir, 'worktrees', id, '.git'), 'utf8'), /^gitdir: /);
+    }
     const diffA = await client.getJson(`/api/sessions/${sessionA}/diff`);
     const diffB = await client.getJson(`/api/sessions/${sessionB}/diff`);
     assert.equal(diffA.isGit, true);

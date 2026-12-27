@@ -1281,11 +1281,17 @@ export class PermissionRuleStore {
     }
   }
 
-  private persist() {
+  private persist(next: PermissionRule[]) {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const tmp = `${this.file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.rules, null, 2), 'utf8');
-    fs.renameSync(tmp, this.file);
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2), {encoding:'utf8', flag:'wx', mode:0o600});
+    try {
+      fs.renameSync(tmp, this.file);
+      this.rules = next;
+    } catch (error) {
+      fs.rmSync(tmp, {force:true});
+      throw error;
+    }
   }
 
   list(workspacePath?: string | null): PermissionRule[] {
@@ -1314,7 +1320,8 @@ export class PermissionRuleStore {
       throw new Error('无效的权限规则格式，请使用如 run_command(npm test *) 或 write_file(src/**)。');
     }
     const wsNorm = normalizeWorkspaceKey(input.workspacePath);
-    const scope: PermissionRuleScope = input.scope === 'workspace' && wsNorm ? 'workspace' : 'global';
+    if (input.scope === 'workspace' && !wsNorm) throw Error('当前会话没有工作区，无法保存工作区规则。');
+    const scope: PermissionRuleScope = input.scope ?? 'global';
     const storedWs = scope === 'workspace' ? path.resolve(input.workspacePath!.trim()) : null;
 
     const existing = this.rules.find(
@@ -1334,16 +1341,14 @@ export class PermissionRuleStore {
       workspacePath: storedWs,
       createdAt: Date.now(),
     };
-    this.rules.unshift(rule);
-    this.persist();
+    this.persist([rule, ...this.rules]);
     return rule;
   }
 
   remove(id: string): { deleted: boolean } {
-    const before = this.rules.length;
-    this.rules = this.rules.filter((r) => r.id !== id);
-    if (this.rules.length !== before) {
-      this.persist();
+    const next = this.rules.filter((r) => r.id !== id);
+    if (next.length !== this.rules.length) {
+      this.persist(next);
       return { deleted: true };
     }
     return { deleted: false };

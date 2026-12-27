@@ -1,6 +1,6 @@
 {
   "name": "@shift-run/desktop",
-  "version": "0.4.0",
+  "version": "0.4.1-preview.15",
   "private": true,
   "description": "Shift cross-platform desktop client",
   "license": "MIT",
@@ -16,7 +16,7 @@
     "build": "vite build && tsc -p tsconfig.electron.json",
     "typecheck": "vue-tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "start": "electron .",
-    "package:win": "npm run build && electron-builder --win nsis --x64"
+    "package:win": "npm --prefix .. run package:win"
   },
   "dependencies": {
     "@dagrejs/dagre": "3.1.4",

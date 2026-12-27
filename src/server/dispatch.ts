@@ -5,6 +5,7 @@ import { runnerTurn } from './runners.js';
 import { EndpointFailure } from './provider-endpoints.js';
 import { reason, type Event } from './protocol.js';
 import type { Context } from './tools.js';
+import type { Store } from './store.js';
 
 export async function dispatch(
   ctx: Context,
@@ -12,7 +13,7 @@ export async function dispatch(
   selected: Profile,
   events: Event[],
   skill: string,
-  dir: string,
+  store: Store,
 ) {
   const group = selected.kind === 'routing-group' ? connections.group(selected.id)! : null;
   const members = group?.connectionIds ?? [selected.id];
@@ -38,29 +39,27 @@ export async function dispatch(
       if (p.baseUrl) {
         const run = p.kind === 'anthropic-messages' || p.kind === 'google-generative' ? sdkTurn : apiTurn;
         await run(scoped, p, connections.key(p), events, skill);
-      } else await runnerTurn(scoped, p, events, skill, dir);
+      } else await runnerTurn(scoped, p, events, skill, store.dir);
       ctx.signal.throwIfAborted();
-      connections.recordSuccess(p.id, actualModel);
-      if (group) {
-        connections.recordSuccess(group.id, actualModel);
-        ctx.emit('route.result', { connectionId: p.id, model: p.model, actualModel, completed: true });
-      }
-      return;
+      // Commit success with the final answer and turn status. Failed attempts
+      // must still be durable before trying the next connection.
+      return { connectionId: p.id, model: p.model, actualModel, groupId: group?.id };
     } catch (error) {
       ctx.signal.throwIfAborted();
-      connections.recordFailure(p.id, reason(error));
       const retry =
         !!group &&
         !accepted &&
         error instanceof EndpointFailure &&
         [429, 502, 503, 504, 529].includes(error.status) &&
         index + 1 < members.length;
-      if (group)
-        ctx.emit('route.result', { connectionId: p.id, model: p.model, error: reason(error), retry });
-      if (!retry) {
-        if (group) connections.recordFailure(group.id, reason(error));
-        throw error;
-      }
+      store.atomic(() => {
+        connections.recordFailure(p.id, reason(error));
+        if (group) {
+          if (!retry) connections.recordFailure(group.id, reason(error));
+          ctx.emit('route.result', { connectionId: p.id, model: p.model, error: reason(error), retry });
+        }
+      });
+      if (!retry) throw error;
     }
   }
 }

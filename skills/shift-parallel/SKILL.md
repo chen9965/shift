@@ -1,12 +1,12 @@
 ---
 name: shift-parallel
-description: Dependency-aware DAG task decomposition with scoped handoffs and non-overlapping file ownership for parallel coding agents. Use when breaking down multi-module features, migrations, or refactors to run faster and burn fewer tokens without merge conflicts.
+description: Split multi-module work into independent tasks with explicit dependencies and scoped file ownership. Use for migrations, refactors, and parallel investigations across unrelated components.
 license: MIT
 ---
 
 # Shift Parallel — Dependency DAG & Scoped Handoff Protocol
 
-Turn sprawling multi-file work into clean, conflict-free parallel branches that finish faster and consume dramatically fewer tokens.
+Give each worker the smallest context it needs. Parallel work adds cost, so split only when at least two tasks can make useful progress independently.
 
 ## When to Use
 
@@ -17,7 +17,7 @@ Turn sprawling multi-file work into clean, conflict-free parallel branches that 
 
 ## If Shift MCP Is Connected
 
-Call `shift_parallel_run({ goal, workspacePath })` to let Shift's local scheduler decompose the dependency graph, enforce isolated Git worktrees on concurrent writers, compact upstream handoffs, and collect unified diffs automatically.
+Call `shift_parallel_run` with a clear `goal` and a permitted `workspacePath` if files are needed. For analysis set `readOnly: true`. Check the tool schema before using `workerModel`, `workerConnectionId`, or `taskSkillId`. Use configured accounts only. Confirm actual file isolation and inspect the returned tasks and diffs before reporting completion. Check an existing run with `shift_run_status` to avoid launching duplicate work.
 
 ## Native Execution Protocol
 

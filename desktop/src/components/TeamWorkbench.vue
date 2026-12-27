@@ -19,6 +19,7 @@ import PixelOffice from './PixelOffice.vue';
 import VerdictCard from './VerdictCard.vue';
 import EmployeePortrait from './EmployeePortrait.vue';
 import ResultDocument from './ResultDocument.vue';
+import ExecutionReceipt from './ExecutionReceipt.vue';
 import type { PreviewTarget } from '@/utils/preview';
 import ProviderGlyph from './ProviderGlyph.vue';
 import { requestApi, shiftApi, ShiftApiError, type TeamFileOverlap } from '@/services/api';
@@ -52,6 +53,7 @@ const props = defineProps<{
   skills: Skill[];
   employees: TeamEmployee[];
   preferredEmployees:string[];
+  taskSkillId?: string | null;
   catalogs: Record<string, ConnectionCatalogState | undefined>;
   parentSessionId: string | null;
   readOnly: boolean;
@@ -74,6 +76,7 @@ const emit = defineEmits<{
   settings: [];
   configure: [];
   selectModel: [];
+  changeModel:[model:ModelSelection];
   created: [run:TeamRun];
   session: [id:string, view?:{runId:string;task:string|null;panel:TeamPanelTab}];
   preview: [target: PreviewTarget];
@@ -100,11 +103,14 @@ const screen = ref<'new' | 'run'>('new');
 let disposed = false;
 onDeactivated(()=>closePicker());
 const run = ref<TeamRun | null>(null);
-const pausedArena = computed(()=>run.value?.status==='paused' && ['arena','arena-fast'].includes(run.value.preset ?? ''));
+const isArena = computed(()=>['arena','arena-fast','arena-adaptive'].includes(run.value?.preset ?? ''));
+const pausedArena = computed(()=>run.value?.status==='paused' && isArena.value);
+const interrupted = computed(() => !isArena.value && run.value && ['paused','running','failed'].includes(run.value.status)
+  ? run.value.tasks.filter(task => task.status === 'interrupted') : []);
 const canResume = computed(()=>{
   if(run.value?.status!=='paused') return false;
   const tasks=run.value.tasks;
-  if(!pausedArena.value) return tasks.some(t=>t.status==='queued');
+  if(!pausedArena.value) return !interrupted.value.length && tasks.some(t=>t.status==='queued');
   return tasks.some(t=>['interrupted','queued'].includes(t.status)) &&
     tasks.every(t=>['interrupted','queued','completed'].includes(t.status));
 });
@@ -117,6 +123,27 @@ function hasConnection(id?: string): boolean {
   return props.connections.some(c => c.available && (!id || c.id === id));
 }
 const autoChoice = computed(() => props.selection && hasConnection(props.selection.connectionId) ? props.selection : null);
+const executor = ref<ModelSelection | null>(null);
+const workerLabel = computed(() => !custom.value && executor.value?.model ? executor.value.model : '');
+const selectedSkillName = computed(() => props.skills.find(s => s.id === props.taskSkillId)?.name);
+const isArenaMode = computed(() => !custom.value && ['arena', 'arena-fast', 'arena-adaptive'].includes(preset.value));
+const workerUnavailable = computed(() => !!executor.value && !hasConnection(executor.value.connectionId));
+const cheaperExecutor = computed(() => {
+  const choice = autoChoice.value;
+  if (!choice?.model || executor.value || custom.value) return null;
+  const catalog = props.catalogs[choice.connectionId];
+  if (catalog?.status !== 'ready' || catalog.data?.connectionId !== choice.connectionId) return null;
+  const options = catalog.data.models;
+  const rate = options.find(m => m.id === choice.model)?.multiplier;
+  if (rate == null || !(rate > 0)) return null;
+  const candidate = options.filter(m => m.toolCall === true && m.multiplier != null && m.multiplier >= 0 && m.multiplier < rate)
+    .sort((a,b) => a.multiplier! - b.multiplier!)[0];
+  return candidate ? { connectionId:choice.connectionId, id:candidate.id, rate:candidate.multiplier, mainRate:rate } : null;
+});
+function useSuggestedWorker() {
+  const suggested = cheaperExecutor.value;
+  if (suggested) executor.value = {connectionId:suggested.connectionId, model:suggested.id};
+}
 const templateOptions = computed(() => [
   { id: 'roast-code', name: t('代码评审', 'Code review') },
   { id: 'yc-pitch', name: t('创业想法评审', 'Pitch review') },
@@ -132,7 +159,14 @@ const singleSplitOptIn = ref(false);
 const planner = ref<ModelSelection | null>(null);
 const workers = ref<Worker[]>([]);
 const usesPreferred = computed(()=>!custom.value && preset.value==='default');
-const assignedSkills = computed(()=>custom.value ? workers.value.flatMap(w=>w.skillId ? [w.skillId] : []) : []);
+const skillScope = computed(() => {
+  if (isArenaMode.value) return t('候选方案', 'Candidates');
+  if (templateSelection.value) return t('汇总', 'Synthesis');
+  if (!custom.value) return t('本次分工', 'This run');
+  if (workers.value.some(w => w.skillId === props.taskSkillId)) return t('已分配', 'Assigned');
+  if (workers.value.length && workers.value.every(w => w.skillId)) return planned.value ? t('规划', 'Planning') : t('未分配', 'Unassigned');
+  return t('默认技能', 'Default skill');
+});
 watch(()=>props.employees,list=>{
   for (const w of [...workers.value]) {
     if(!w.employeeId) continue;
@@ -164,9 +198,9 @@ function openTaskDetail(taskId: string, origin: 'office' | 'board' | 'members' |
   panelChoice.value = 'team';
 }
 const latestOutputs = computed(() => {
-  const delivered = (run.value?.tasks ?? []).filter(t => t.attempts.some(a => a.status === 'completed'));
+  const delivered = (run.value?.tasks ?? []).filter(t => t.status === 'completed' && t.attempts.at(-1)?.status === 'completed');
   const consumed = new Set(delivered.flatMap(t => t.dependsOn));
-  return delivered.map(t => ({ task: t, attempt: t.attempts.findLast(a => a.status === 'completed')!, final: !consumed.has(t.id) }));
+  return delivered.map(t => ({ task: t, attempt: t.attempts.at(-1)!, final: !consumed.has(t.id) }));
 });
 const pendingEmployee = ref<TeamEmployee | null>(null);
 const editingEmployee = ref<string | null>(null);
@@ -222,12 +256,14 @@ const inspectedAttemptIdx = reactive<Record<string, number>>({});
 
 const busy = ref(false);
 const error = ref('');
-const retryWorker = ref<Record<string, string>>({});
+const retryWorker = ref<Record<string, string>>(Object.create(null));
 const picker = ref('');
 const anchor = ref<HTMLElement | null>(null);
 const editRevision = ref(0);
 
 const activeChoice = computed<ModelSelection | null>(() => {
+  if (picker.value === '@executor') return executor.value ?? autoChoice.value;
+  if (picker.value === '@main') return autoChoice.value;
   if (picker.value === '@planner') {
     return planner.value;
   }
@@ -434,7 +470,11 @@ function choose(s: ModelSelection): void {
   if (!s.model) {
     return;
   }
-  if (picker.value === '@planner') {
+  if (picker.value === '@executor') {
+    executor.value = {connectionId:s.connectionId, model:s.model};
+  } else if (picker.value === '@main') {
+    emit('changeModel',s);
+  } else if (picker.value === '@planner') {
     planner.value = s;
   } else if (picker.value === '@add-worker') {
     const employee = pendingEmployee.value;
@@ -587,6 +627,8 @@ function applyRun(next: TeamRun): void {
   if (isRunChanged) {
     overlapReqSeq++;
     overlaps.value = [];
+    retryWorker.value = Object.create(null);
+    for (const key of Object.keys(inspectedAttemptIdx)) delete inspectedAttemptIdx[key];
   }
   run.value = next;
   syncSelectedTask(next, isRunChanged);
@@ -594,22 +636,18 @@ function applyRun(next: TeamRun): void {
 
 async function openRun(id: string): Promise<void> {
   const version = ++selection;
+  const changed = props.changed;
   try {
     const next = await requestApi<TeamRun>('/api/teams/' + encodeURIComponent(id));
-    if (disposed || version !== selection || next.parentSessionId !== props.parentSessionId) {
+    if (disposed || version !== selection || next.id !== id || next.parentSessionId !== props.parentSessionId) {
       return;
     }
-    const isRunChanged = run.value?.id !== next.id;
-    if (isRunChanged) {
-      overlapReqSeq++;
-      overlaps.value = [];
-    }
-    run.value = next;
-    syncSelectedTask(next, isRunChanged);
+    applyRun(next);
     screen.value = 'run';
     editing.value = null;
     error.value = '';
     emit('update:selectedRunId', next.id);
+    if (props.changed !== changed) void refresh();
   } catch (e) {
     if (version === selection) {
       error.value = e instanceof Error ? e.message : String(e);
@@ -629,21 +667,18 @@ async function refresh(): Promise<void> {
     return;
   }
   refreshing = true;
+  const version = selection;
+  const selected = screen.value === 'run' ? run.value?.id : null;
   try {
-    do {
-      dirty = false;
-      const selected = screen.value === 'run' ? run.value?.id : null;
-      if (!selected) return;
-      const detail = await requestApi<TeamRun>('/api/teams/' + encodeURIComponent(selected));
-      if (disposed) return;
-      if (screen.value === 'run' && run.value?.id === selected) {
-        applyRun(detail);
-      }
-    } while (dirty && props.active);
+    if (!selected || selected !== props.selectedRunId) return;
+    const detail = await requestApi<TeamRun>('/api/teams/' + encodeURIComponent(selected));
+    if (!disposed && version === selection && selected === props.selectedRunId &&
+        detail.id === selected && detail.parentSessionId === props.parentSessionId) applyRun(detail);
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
+    if (!disposed && version === selection) error.value = e instanceof Error ? e.message : String(e);
   } finally {
     refreshing = false;
+    if (dirty && !disposed) { dirty = false; void refresh(); }
   }
 }
 
@@ -680,6 +715,9 @@ watch(
   (nextId) => {
     if (nextId && (screen.value !== 'run' || run.value?.id !== nextId)) {
       void openRun(nextId);
+    } else {
+      selection++;
+      if (nextId) void refresh();
     }
   },
 );
@@ -689,6 +727,7 @@ watch(
   (nonce, prev) => {
     if (typeof nonce === 'number' && nonce > 0 && nonce !== prev) {
       beginNew();
+      executor.value=null;
       workers.value=[]; planner.value=null; manual.value=[]; planned.value=false; singleSplitOptIn.value=false;
       custom.value = false;
       preset.value='default';
@@ -716,9 +755,11 @@ async function mutate(url: string, body: object): Promise<boolean> {
   }
   busy.value = true;
   error.value = '';
+  const version = selection;
   try {
     const next = await requestApi<TeamRun>(url, { method: 'POST', body: JSON.stringify(body) });
-    if (disposed || !props.active) return false;
+    if (disposed || !props.active || version !== selection ||
+        (url !== '/api/teams' && (next.id !== props.selectedRunId || next.parentSessionId !== props.parentSessionId))) return false;
     selection++;
     applyRun(next);
     if (url === '/api/teams') emit('created',next);
@@ -729,7 +770,8 @@ async function mutate(url: string, body: object): Promise<boolean> {
     void refresh();
     return true;
   } catch (e) {
-    emit('configure');
+    if (disposed || version !== selection) return false;
+    if (url === '/api/teams') emit('configure');
     error.value = e instanceof ShiftApiError && e.code === 'arena_isolation_required'
       ? t('并行修改需要没有待提交改动的 Git 项目。请退出已有的隔离工作区，或改用只读规划、自动分工。',
           'Arena edits need a clean Git project outside an existing isolated workspace. Choose Plan Only or Auto instead.')
@@ -740,7 +782,20 @@ async function mutate(url: string, body: object): Promise<boolean> {
   }
 }
 
+function verifyDraft(useCustom: boolean): boolean {
+  if (!useCustom && workerUnavailable.value) {
+    error.value = t('执行模型的连接已不可用，请重新选择或改为跟随主模型。', 'The worker connection is unavailable. Choose a model or follow the main model.');
+  } else if (props.taskSkillId && !selectedSkillName.value) {
+    error.value = t('这项技能已不可用，请移除或重新选择。', 'The selected skill is unavailable. Remove it or select another.');
+  } else if (useCustom && props.taskSkillId && workers.value.length && !planned.value &&
+      workers.value.every(w => w.skillId && w.skillId !== props.taskSkillId)) {
+    error.value = t('所有成员都已指定其他技能。请给一位成员使用本次技能，或移除它。', 'Every agent has a different skill. Assign this skill to one of them or remove it.');
+  } else return true;
+  emit('configure');
+  return false;
+}
 async function create(): Promise<void> {
+  if (!verifyDraft(custom.value)) return;
   if (!hasConnection()) {
     emit('settings');
     return;
@@ -774,6 +829,7 @@ async function create(): Promise<void> {
       : manual.value;
 
   const context = {
+    ...(props.taskSkillId ? {taskSkillId:props.taskSkillId} : {}),
     ...(props.parentSessionId ? { parentSessionId: props.parentSessionId } : {}),
     ...(props.readOnly ? { readOnly: true } : {}),
     approvalPolicy: props.approvalPolicy ?? 'ask',
@@ -785,6 +841,7 @@ async function create(): Promise<void> {
     ...(preset.value !== 'default' ? { preset: preset.value } : {}),
     ...(usesPreferred.value && props.preferredEmployees.length ? { preferredEmployeeIds: props.preferredEmployees } : {}),
     selection: autoChoice.value,
+    ...(executor.value ? {workerSelection:executor.value} : {}),
     mode: mode.value,
     workspacePath: workspace.value,
   } : {
@@ -798,6 +855,7 @@ async function create(): Promise<void> {
   };
 
   if (await mutate('/api/teams', { ...data, id: requestFor(data) })) {
+    executor.value = null;
     custom.value = false;
     preset.value = 'default';
     workers.value = [];
@@ -893,11 +951,8 @@ async function createWithPreset(targetPreset: 'default' | TeamPreset, overrideGo
     emit('settings');
     return false;
   }
-  const choice = autoChoice.value?.model
-    ? autoChoice.value
-    : run.value?.workers[0] && hasConnection(run.value.workers[0].connectionId)
-      ? { connectionId: run.value.workers[0].connectionId, model: run.value.workers[0].model }
-      : null;
+  if (!verifyDraft(false)) return false;
+  const choice = autoChoice.value;
   if (!choice?.model) {
     emit('selectModel');
     return false;
@@ -911,11 +966,14 @@ async function createWithPreset(targetPreset: 'default' | TeamPreset, overrideGo
     ...(targetPreset !== 'default' ? { preset: targetPreset } : {}),
     ...(targetPreset==='default' && props.preferredEmployees.length ? { preferredEmployeeIds: props.preferredEmployees } : {}),
     selection: choice,
+    ...(props.taskSkillId ? {taskSkillId:props.taskSkillId} : {}),
+    ...(executor.value ? {workerSelection:executor.value} : {}),
     mode: mode.value,
     workspacePath: workspace.value,
   };
   const ok = await mutate('/api/teams', { ...data, id: requestFor(data) });
   if (ok) {
+    executor.value = null;
     custom.value = false;
     preset.value = 'default';
     panelChoice.value = null;
@@ -936,11 +994,11 @@ async function launchShipFromVerdict(payload: { prompt: string; preset: 'arena' 
   }
 }
 
-defineExpose({ create, createWithPreset, setPresetMode, includeEmployee, usesPreferred, assignedSkills });
+defineExpose({ create, createWithPreset, setPresetMode, includeEmployee, usesPreferred, skillScope, workerLabel });
 </script>
 
 <template>
-  <section class="team-workbench" aria-label="团队目标">
+  <section class="team-workbench" :aria-label="t('团队目标', 'Team goal')">
     <div class="tw-inner" :class="{ 'tw-inner--wide': screen === 'run' && !editing }">
       <p v-if="error" class="tw-error" role="alert">{{ error }}</p>
 
@@ -966,6 +1024,10 @@ defineExpose({ create, createWithPreset, setPresetMode, includeEmployee, usesPre
               <input type="radio" name="assignment-mode" :checked="!custom && preset === 'arena'" @change="setPresetMode('arena')" />
               <span>Arena<small>{{ t('对照 3 个候选方案并交叉检查', 'Cross-check 3 candidates') }}</small></span>
             </label>
+            <label class="tw-adaptive">
+              <input type="radio" name="assignment-mode" :checked="!custom && preset === 'arena-adaptive'" @change="setPresetMode('arena-adaptive')" />
+              <span>Arena Adaptive<small>{{ readOnly ? t('独立分析两种思路', 'Compare two approaches') : t('两份改动独立保存，发现问题再派人修复', 'Keep both patches and add a repair when needed') }}</small></span>
+            </label>
           </div>
           <label class="tw-template-picker">
             <span>{{ t('或用任务模板', 'Or use a template') }}</span>
@@ -975,8 +1037,41 @@ defineExpose({ create, createWithPreset, setPresetMode, includeEmployee, usesPre
             </select>
           </label>
         </fieldset>
+        <div v-if="!custom" class="tw-routing">
+          <div class="tw-model-line">
+            <label for="tw-main-model">{{ usesPreferred ? t('主模型', 'Main') : t('终审模型', 'Final reviewer') }}</label>
+            <button id="tw-main-model" type="button" class="tw-model-button" aria-haspopup="dialog" :aria-expanded="picker==='@main'"
+              :title="autoChoice?.model || undefined" @click="openPicker('@main',$event)">
+              <ProviderGlyph v-if="autoChoice" :kind="direct(autoChoice.connectionId)?.kind || ''" :size="15"/>
+              <span>{{ autoChoice?.model || t('选择模型','Choose model') }}<small v-if="autoChoice">{{ direct(autoChoice.connectionId)?.label }}</small></span>
+              <ChevronDown :size="14"/>
+            </button>
+          </div>
+          <div class="tw-model-line">
+            <label for="tw-worker-model">{{ t('执行模型','Workers') }}</label>
+            <button id="tw-worker-model" type="button" class="tw-model-button" aria-haspopup="dialog" :aria-expanded="picker==='@executor'"
+              :title="executor?.model || undefined" :class="{unavailable:workerUnavailable}" @click="openPicker('@executor',$event)">
+              <ProviderGlyph v-if="executor" :kind="direct(executor.connectionId)?.kind || ''" :size="15"/>
+              <span>{{ executor?.model || t('跟随主模型','Follow main') }}<small v-if="executor">{{ workerUnavailable ? t('连接不可用','Unavailable') : direct(executor.connectionId)?.label }}</small></span>
+              <ChevronDown :size="14"/>
+            </button>
+            <button v-if="executor" type="button" class="tw-link tw-follow" :title="t('跟随主模型','Follow main')" :aria-label="t('跟随主模型','Follow main')" @click="executor=null;error=''"><RotateCcw :size="14"/></button>
+          </div>
+          <button v-if="cheaperExecutor" type="button" class="tw-link tw-rate" @click="useSuggestedWorker">
+            {{ t('执行可选', 'Use for workers') }} {{ cheaperExecutor.id }} · {{ t('服务商倍率', 'Provider rate') }} ×{{ cheaperExecutor.rate }} / ×{{ cheaperExecutor.mainRate }}
+          </button>
+          <p v-if="executor" class="tw-note">
+            {{ usesPreferred ? t('主模型分工并汇总，子任务使用执行模型。', 'The main model delegates and synthesizes. Workers run the subtasks.')
+              : t('主模型负责终审，其余步骤使用执行模型。','The main model reviews the result. All other roles use the worker model.') }}
+          </p>
+        </div>
+        <p v-if="taskSkillId && selectedSkillName" class="tw-note">
+          {{ selectedSkillName }} · {{ isArenaMode ? t('仅用于候选，盲测和终审独立执行。','Candidates only. Tests and final review stay independent.')
+            : templateSelection ? t('用于汇总，保留各成员的专属技能。','Used for synthesis. Specialists keep their own skills.')
+            : t('用于规划和未单独指定技能的成员。','Used by the planner and agents without a dedicated skill.') }}
+        </p>
         <p v-if="readOnly" class="tw-note">{{ t('只读规划已开启。成员只会分析和提出建议，不会改动文件。', 'Plan Only is on. Agents can analyze and suggest changes without editing files.') }}</p>
-        <p v-else-if="!custom && (preset === 'arena-fast' || preset === 'arena')" class="tw-note">
+        <p v-else-if="isArenaMode" class="tw-note">
           {{ t('并行修改需要干净的 Git 项目。候选改动独立保存，完成后可查看检查结果再决定是否应用。', 'Arena edits need a clean Git project. Review checks and isolated changes before applying them.') }}
         </p>
         <p v-if="templateSelection" class="tw-note">
@@ -1180,7 +1275,7 @@ defineExpose({ create, createWithPreset, setPresetMode, includeEmployee, usesPre
           <span v-if="run.workspacePath" class="tw-run-ws mono" :title="run.workspacePath">
             · {{ getPathBasename(run.workspacePath) }}
           </span>
-          <label class="tw-policy-select">
+          <label v-if="['planning','running','paused','review'].includes(run.status)" class="tw-policy-select">
             <span class="sr-only">{{ t('团队审批策略', 'Team approval policy') }}</span>
             <select
               :value="run.approvalPolicy ?? 'ask'"
@@ -1204,16 +1299,23 @@ defineExpose({ create, createWithPreset, setPresetMode, includeEmployee, usesPre
           </button>
         </div>
 
+        <div v-if="interrupted.length" class="tw-actions">
+          <small>{{ interrupted.length }} {{ t('项任务中断，请核对执行记录后逐项重试。','interrupted. Check each attempt before retrying.') }}</small>
+          <button v-if="panel !== 'team' || selectedTask?.status !== 'interrupted'" type="button" class="tw-link"
+            @click="openTaskDetail(interrupted[0].id, 'office')">
+            {{ t('查看中断任务','Review interrupted task') }}<ArrowUpRight :size="13" />
+          </button>
+        </div>
         <p v-if="run.isolatedWrites" class="tw-note">写入任务各自在独立工作树执行。可在员工会话中预览并应用改动。</p>
         <div v-if="run.planner" class="tw-plan-line">
           <span>
-            总规划 · <b>{{ run.planner.model }}</b>
+            {{ run.directReason ? t('主模型','Main model') : t('总规划','Coordinator') }} · <b>{{ run.planner.model }}</b>
             <template v-if="direct(run.planner.connectionId)?.label">
               · {{ direct(run.planner.connectionId)?.label }}
             </template>
           </span>
           <button
-            v-if="planAttempt?.turnId"
+            v-if="planAttempt?.turnId && !run.directReason"
             type="button"
             class="tw-link"
             aria-label="打开规划会话"
@@ -1302,18 +1404,18 @@ defineExpose({ create, createWithPreset, setPresetMode, includeEmployee, usesPre
           <SwarmBoard :key="panel" v-else-if="panel==='board'||panel==='members'" :run="run" :members="panel==='members'" :current-session="currentSession" @session="viewSession" @task="id=>openTaskDetail(id, panel==='members' ? 'members' : 'board')" @preview="t=>emit('preview',t)"/>
           <template v-else-if="panel==='results'">
 
-            <p v-if="!latestOutputs.length" class="tw-note">还没有已完成的子任务。</p>
+            <section v-if="run.hasSynthesis && planAttempt && !planAttempt.deliverySessionId" class="team-delivery">
+              <header><h4>{{ t('主模型结论', 'Main answer') }}</h4></header>
+              <ResultDocument :text="planAttempt.result" :session-id="planAttempt.sessionId" :turn-id="planAttempt.turnId" @preview="target => emit('preview',target)" />
+            </section>
+            <p v-if="!latestOutputs.length && !run.hasSynthesis" class="tw-note">{{ t('还没有已完成的子任务。', 'No completed assignments yet.') }}</p>
             <section v-for="out in latestOutputs.filter(o => o.final || o.attempt.artifacts?.length)" :key="out.task.id" class="team-delivery">
               <header><h4>{{ out.task.title || out.task.instruction }}</h4>
                 <button v-if="run.workspacePath && !run.arenaReview && out.task.access !== 'read'" type="button" class="tw-link" @click="emit('changes',out.attempt.sessionId)">工作区改动</button>
                 <button type="button" class="tw-link" @click="viewSession(out.attempt.sessionId)">查看过程<ArrowUpRight :size="13" /></button></header>
               <ResultDocument :text="out.final ? out.attempt.result : ''" :session-id="out.attempt.sessionId" :turn-id="out.attempt.turnId" @preview="target=>emit('preview',target)" />
             </section>
-            <details v-if="run.execution?.total" class="execution-receipt"><summary>执行记录</summary>
-              <p>同时处于执行状态的子代理最多 {{ run.execution.peak }} 个</p>
-              <p v-if="run.execution.reported">已上报用量 · 输入 {{ run.execution.input?.toLocaleString() ?? '—' }} / 输出 {{ run.execution.output?.toLocaleString() ?? '—' }} token · {{ run.execution.reported }}/{{ run.execution.total }} 次执行有记录</p>
-              <p v-if="run.execution.priced">服务方报告费用 · USD {{ run.execution.usd.toLocaleString(undefined,{maximumFractionDigits:6}) }} · {{ run.execution.priced }}/{{ run.execution.total }} 次执行有记录</p>
-            </details>
+            <ExecutionReceipt :run="run" />
           </template>
           <template v-else-if="panel==='dependencies'">
           <TeamTaskGraph
@@ -1547,6 +1649,10 @@ defineExpose({ create, createWithPreset, setPresetMode, includeEmployee, usesPre
           </div>
         </template>
 
+        <section v-else-if="run.directReason && planAttempt" class="tw-direct">
+          <ExecutionReceipt :run="run" />
+          <ResultDocument :text="planAttempt.result" :session-id="planAttempt.sessionId" :turn-id="planAttempt.turnId" @preview="target => emit('preview',target)" />
+        </section>
         <p v-else class="tw-note">
           {{ run.status === 'planning' ? '正在由规划模型拆解子任务…' : '尚未派出工作。' }}
         </p>
@@ -1605,6 +1711,21 @@ defineExpose({ create, createWithPreset, setPresetMode, includeEmployee, usesPre
 </template>
 
 <style scoped>
+.tw-routing { display: grid; gap: 7px; border-top: 1px solid var(--line); padding-top: 12px; }
+.tw-model-line { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.tw-model-line label { min-width: 5.5em; font-size: 13px; color: var(--muted); }
+.tw-model-button {
+  display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; padding: 7px 10px;
+  border-radius: var(--radius-md); background: var(--bg-subtle); color: var(--ink);
+  transition: background-color var(--dur-1) var(--ease-out); font-size: 13px; text-align: left;
+}
+.tw-model-button:hover, .tw-model-button[aria-expanded=true] { background: var(--surface-2); }
+.tw-model-button span { flex: 1; min-width: 0; }
+.tw-model-button small, .tw-model-button span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tw-model-button small { font-size: 11px; color: var(--muted); }
+.tw-model-button.unavailable small { color: var(--fail); }
+.tw-model-line .tw-follow { padding: 8px; }
+.tw-routing .tw-rate { text-align: left; font-size: 12px; overflow-wrap: anywhere; }
 .tw-mode-picker {
   margin: 0;
   padding: 0;
@@ -1631,6 +1752,7 @@ defineExpose({ create, createWithPreset, setPresetMode, includeEmployee, usesPre
   overflow-wrap: anywhere;
 }
 .tw-mode-options label { cursor: pointer; }
+.tw-mode-options .tw-adaptive { grid-column: 1 / -1; }
 .tw-mode-options label:hover { background: var(--bg-subtle); }
 .tw-mode-options label:has(:checked) {
   background: color-mix(in srgb, var(--accent) 8%, transparent);

@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path';
 import readline from 'node:readline';
 import { HeadlessShift, type HeadlessShiftOptions, type RunStatusPayload } from './runtime.js';
 
@@ -15,6 +16,32 @@ interface JsonRpcResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
+const workerProperties = {
+  workerConnectionId: {type:'string', description:'Optional worker connection ID or unique label. Omit to use the main account.'},
+  workerModel: {type:'string', description:'Model for delegated work and independent Arena checks. The main model handles coordination and the final verdict.'},
+  taskSkillId: {type:'string', description:'An installed skill ID for this run. In Arena, only candidates receive this skill.'},
+};
+
+function flag(value: unknown, name: string, defaultValue: boolean): boolean {
+  if (value === undefined) return defaultValue;
+  if (typeof value !== 'boolean') throw new Error(name + ' must be a boolean.');
+  return value;
+}
+
+function modelOptions(args: Record<string, unknown>) {
+  const read = (name: string) => {
+    const value = args[name];
+    if (value === undefined) return;
+    if (typeof value !== 'string' || !value.trim()) throw new Error(name + ' must be a non-empty string.');
+    return value.trim();
+  };
+  return {
+    connectionId: read('connectionId'), model: read('model'),
+    workerConnectionId: read('workerConnectionId'), workerModel: read('workerModel'),
+    taskSkillId: read('taskSkillId'),
+  };
+}
+
 const MCP_TOOLS = [
   {
     name: 'shift_arena_solve',
@@ -29,22 +56,23 @@ const MCP_TOOLS = [
         },
         workspacePath: {
           type: 'string',
-          description: 'Absolute path to the target Git repository (defaults to current working directory).',
+          description: 'Absolute path to the Git repository. Omit to use the configured workspace. With --no-workspace, edits require an explicit path.',
         },
         tier: {
           type: 'string',
-          enum: ['fast', 'full'],
+          enum: ['fast', 'full', 'adaptive'],
           description:
-            'Fast uses two candidates. Full uses three plus separate reviewers and a comparison of divergent behavior. Default is fast.',
+            'Fast uses two candidates. Full uses three with separate reviewers. Adaptive checks two independently and adds a targeted repair when needed. Default is fast.',
         },
         connectionId: {
           type: 'string',
-          description: 'Optional Shift connection ID, label, or provider kind (uses the configured selection if omitted).',
+          description: 'Use the saved selection or sole configured account. When several match, set the exact ID from shift_connections.',
         },
         model: {
           type: 'string',
           description: 'Optional model ID override (e.g. deepseek-chat, qwen3-coder).',
         },
+        ...workerProperties,
         readOnly: {
           type: 'boolean',
           description: 'If true, run read-only analysis without editing any files.',
@@ -65,9 +93,10 @@ const MCP_TOOLS = [
       type: 'object',
       properties: {
         goal: { type: 'string', description: 'Goal to decompose and run in parallel.' },
-        workspacePath: { type: 'string', description: 'Optional workspace directory path.' },
-        connectionId: { type: 'string', description: 'Optional Shift connection ID or label.' },
+        workspacePath: { type: 'string', description: 'Optional absolute workspace path. With --no-workspace, omitting this leaves the run unlinked to a project.' },
+        connectionId: { type: 'string', description: 'Connection ID or unique label. Use shift_connections when no unambiguous default is available.' },
         model: { type: 'string', description: 'Optional model ID override.' },
+        ...workerProperties,
         readOnly: { type: 'boolean', description: 'Run in read-only plan mode.' },
         wait: { type: 'boolean', description: 'Wait for completion or an approval request (default: true).' },
       },
@@ -90,7 +119,7 @@ const MCP_TOOLS = [
   {
     name: 'shift_connections',
     description:
-      'List all available model connections detected by Shift (native subscriptions like Claude Code / Codex / OpenCode / Antigravity, configured APIs like DeepSeek / OpenRouter, local Ollama, and 429 failover routing groups) along with the recommended default for cheap parallel execution.',
+      'List all available model connections detected by Shift (native subscriptions like Claude Code / Codex / OpenCode / Antigravity, configured APIs like DeepSeek / OpenRouter, local Ollama, and 429 failover routing groups) and the saved or sole configured default. A null recommendation means you must select a connection.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -121,7 +150,7 @@ export function formatRunMarkdown(result: RunStatusPayload): string {
   const lines: string[] = [
     `# Shift Parallel Run (${result.preset}) — ${result.status.toUpperCase()}`,
     `- **Run ID**: \`${result.runId}\``,
-    `- **Progress**: ${result.progress.done}/${result.progress.total} tasks completed`,
+    ...(result.progress.total ? [`- **Progress**: ${result.progress.done}/${result.progress.total} tasks completed`] : []),
   ];
   if (result.approvalRequired) {
     const {pending, dataDir, nextStep} = result.approvalRequired;
@@ -134,22 +163,49 @@ export function formatRunMarkdown(result: RunStatusPayload): string {
     return lines.join('\n');
   }
   if (result.workspacePath) lines.push(`- **Workspace**: \`${result.workspacePath}\``);
-  if (result.preset === 'arena' || result.preset === 'arena-fast') {
+  if (result.preset === 'arena' || result.preset === 'arena-fast' || result.preset === 'arena-adaptive') {
     const review = result.arenaReview;
     lines.push('- **Review** ' + (review?.status ?? 'No review recorded'));
     if (review?.winner) lines.push('- **Selected candidate** ' + review.winner);
     if (review?.summary) lines.push('', review.summary);
+    if (review?.candidateChecks?.length) {
+      lines.push('', '**Local commands at review** (same label = same command, coverage may differ)');
+      for (const row of review.candidateChecks) {
+        const labels = Object.entries(row.commands).map(([id, state]) => id + ' ' + state);
+        lines.push('- Candidate ' + row.candidate + ' · ' + (labels.join(', ') || 'No test result'));
+      }
+    }
     if (result.reviewValidity !== 'not-applicable') lines.push('- **Reviewed files** ' + result.reviewValidity);
     if (result.application !== 'not-applicable') lines.push('- **Application** ' + result.application);
     if (review?.status === 'checks-passed' && result.application !== 'applied') lines.push('Local tests passed. Check the changes against the goal before applying them.');
   }
-  if (result.execution?.reported) {
-    const tokens = `in ${result.execution.input?.toLocaleString() ?? '—'} / out ${result.execution.output?.toLocaleString() ?? '—'}`;
-    const usd = result.execution.priced ? ` · $${result.execution.usd.toFixed(4)}` : '';
-    lines.push(`- **Execution Receipt**: peak ${result.execution.peak} parallel agents · ${tokens} tokens${usd}`);
+  const stats = result.execution;
+  if (stats?.total) {
+    const info = [];
+    if (stats.elapsedMs !== undefined) info.push((stats.elapsedMs / 1000).toFixed(2) + ' s elapsed');
+    if (stats.peak) info.push('peak ' + stats.peak + ' simultaneous workers');
+    if (stats.apiRequests) info.push(stats.apiRequests + ' API attempts including retries' + (stats.counted !== stats.total ? ' (partial)' : ''));
+    if (stats.reported) info.push('in ' + (stats.input?.toLocaleString() ?? '—') + ' / out ' +
+      (stats.output?.toLocaleString() ?? '—') + ' tokens' + (stats.partialUsage || stats.reported < stats.total ? ' (partial)' : ''));
+    const money = (amount: number) => amount > 0 && amount < 1e-8 ? '<0.00000001' : amount.toLocaleString('en-US',{maximumFractionDigits:8});
+    info.push(stats.priced ? 'reported USD ' + money(stats.usd) +
+      (stats.partialCost || stats.priced < stats.total ? ' (partial)' : '') : 'cost unreported');
+    lines.push('- **Execution Receipt** ' + info.join(' · '));
+    for (const kind of ['list','allowance','estimate'] as const) {
+      const price = stats.referencePrices?.[kind];
+      if (!price) continue;
+      const label = {list:'List price',allowance:'Go allowance used',estimate:'Provider estimate'}[kind];
+      lines.push('  - ' + label + ' USD ' + money(price.usd) + ' (' + price.requests + ' requests, separate from reported cost)');
+    }
+    for (const row of stats.models) {
+      const id = (row.reportedModel || row.requested || '—').replace(/`/g, '');
+      const count = row.apiRequests ? ' · ' + row.apiRequests + ' calls' + (row.counted !== row.total ? ' (partial)' : '') : '';
+      const cost = row.priced ? ' · USD ' + money(row.usd) + (row.partialCost || row.priced < row.total ? ' (partial)' : '') : '';
+      lines.push('  - ' + row.role + ' · `' + id + '`' + count + cost);
+    }
   }
 
-  lines.push('', '## Tasks');
+  if (result.tasks.length) lines.push('', '## Tasks');
   for (const task of result.tasks) {
     lines.push(`- **${task.title}** (${task.worker} · \`${task.model}\`): **${task.status}**${task.error ? ` — ${task.error}` : ''}`);
   }
@@ -161,11 +217,17 @@ export function formatRunMarkdown(result: RunStatusPayload): string {
   if (result.diffs.length > 0) {
     lines.push('', '## Candidate diffs', '', 'This command does not apply changes.');
     for (const d of result.diffs) {
+      if (d.withheld) {
+        lines.push('', '### ' + d.title + ' (' + d.taskId + ')',
+          ...(d.selected ? ['**Selected candidate**'] : []),
+          'Diff withheld because it may include sensitive content. Inspect this worktree locally.');
+        continue;
+      }
       lines.push(
         '',
         `### ${d.title} (\`${d.taskId}\`, ${d.files.length} file(s))`,
         ...(d.selected ? ['**Selected candidate**'] : []),
-        ...(d.error ? [d.error] : d.applied !== undefined ? [d.applied ? 'Applied' : 'Not applied'] : []),
+        ...(d.error ? [d.error] : d.applied !== undefined ? [d.applied === null ? 'Application unconfirmed' : d.applied ? 'Applied' : 'Not applied'] : []),
         ...(d.files.length || d.error ? [] : ['No changes']),
         ...d.files.map((f) => `- \`${f.status}\` ${f.path}`),
         '',
@@ -180,7 +242,16 @@ export function formatRunMarkdown(result: RunStatusPayload): string {
   return lines.join('\n');
 }
 
-export function createMcpHandler(runtime: HeadlessShift, version: string, defaultWorkspace?: string | null) {
+export function createMcpHandler(runtime: HeadlessShift, version: string, defaultWorkspace: string | null = process.cwd()) {
+  // Explicit null means --no-workspace. Both tools and prompts must respect it.
+  function workspaceFor(value: unknown) {
+    if (value === undefined) return defaultWorkspace;
+    if (typeof value !== 'string' || !isAbsolute(value.trim())) {
+      throw new Error('workspacePath must be an absolute path. Omit it to use the configured workspace.');
+    }
+    return value.trim();
+  }
+
   return async function handleMessage(msg: JsonRpcRequest): Promise<JsonRpcResponse | null> {
     const id = msg.id ?? null;
     const isNotification = msg.id === undefined;
@@ -232,7 +303,9 @@ export function createMcpHandler(runtime: HeadlessShift, version: string, defaul
           const name = String(msg.params?.name ?? '');
           const args = (msg.params?.arguments as Record<string, string> | undefined) ?? {};
           const goal = args.goal || '<describe the task>';
-          const ws = args.workspacePath || defaultWorkspace || process.cwd();
+          const ws = workspaceFor(args.workspacePath);
+          const scope = ws ? 'workspacePath=' + JSON.stringify(ws) :
+            'readOnly=true and no workspace unless the user specifies a project for edits';
           if (name === 'shift-arena-fast' || name === 'shift-arena-full') {
             const tier = name === 'shift-arena-full' ? 'full' : 'fast';
             return {
@@ -245,7 +318,7 @@ export function createMcpHandler(runtime: HeadlessShift, version: string, defaul
                     role: 'user',
                     content: {
                       type: 'text',
-                      text: `Use the \`shift_arena_solve\` tool with tier="${tier}", workspacePath="${ws}", and goal:\n\n${goal}\n\nCheck the review status and test evidence. Inspect each candidate diff before applying changes.`,
+                      text: `Use the \`shift_arena_solve\` tool with tier="${tier}", ${scope}, and goal:\n\n${goal}\n\nCheck the review status and test evidence. Inspect each candidate diff before applying changes.`,
                     },
                   },
                 ],
@@ -276,46 +349,18 @@ export function createMcpHandler(runtime: HeadlessShift, version: string, defaul
             };
           }
 
-          if (name === 'shift_arena_solve') {
-            const goal = typeof args.goal === 'string' ? args.goal : '';
-            const tier = args.tier === 'full' ? 'arena' : 'arena-fast';
-            const workspacePath =
-              typeof args.workspacePath === 'string' && args.workspacePath.trim()
-                ? args.workspacePath.trim()
-                : defaultWorkspace ?? process.cwd();
+          if (name === 'shift_arena_solve' || name === 'shift_parallel_run') {
+            const arena = name === 'shift_arena_solve';
+            if (arena && args.tier !== undefined && args.tier !== 'fast' && args.tier !== 'full' && args.tier !== 'adaptive') {
+              throw new Error('tier must be fast, full or adaptive.');
+            }
             const result = await runtime.runParallel({
-              goal,
-              workspacePath,
-              preset: tier,
-              connectionId: typeof args.connectionId === 'string' ? args.connectionId : undefined,
-              model: typeof args.model === 'string' ? args.model : undefined,
-              readOnly: Boolean(args.readOnly),
-              wait: args.wait !== false,
-            });
-            return {
-              jsonrpc: '2.0',
-              id,
-              result: {
-                content: [{ type: 'text', text: formatRunMarkdown(result) }],
-                structuredContent: result,
-              },
-            };
-          }
-
-          if (name === 'shift_parallel_run') {
-            const goal = typeof args.goal === 'string' ? args.goal : '';
-            const workspacePath =
-              typeof args.workspacePath === 'string' && args.workspacePath.trim()
-                ? args.workspacePath.trim()
-                : defaultWorkspace ?? process.cwd();
-            const result = await runtime.runParallel({
-              goal,
-              workspacePath,
-              preset: 'default',
-              connectionId: typeof args.connectionId === 'string' ? args.connectionId : undefined,
-              model: typeof args.model === 'string' ? args.model : undefined,
-              readOnly: Boolean(args.readOnly),
-              wait: args.wait !== false,
+              goal: typeof args.goal === 'string' ? args.goal : '',
+              workspacePath: workspaceFor(args.workspacePath),
+              preset: arena ? (args.tier === 'full' ? 'arena' : args.tier === 'adaptive' ? 'arena-adaptive' : 'arena-fast') : 'default',
+              ...modelOptions(args),
+              readOnly: flag(args.readOnly, 'readOnly', false),
+              wait: flag(args.wait, 'wait', true),
             });
             return {
               jsonrpc: '2.0',
@@ -330,7 +375,7 @@ export function createMcpHandler(runtime: HeadlessShift, version: string, defaul
           if (name === 'shift_run_status') {
             const runId = typeof args.runId === 'string' ? args.runId.trim() : '';
             if (!runId) throw new Error('runId is required.');
-            const result = await runtime.getRunStatus(runId, args.includeDiff !== false);
+            const result = await runtime.getRunStatus(runId, flag(args.includeDiff, 'includeDiff', true));
             return {
               jsonrpc: '2.0',
               id,

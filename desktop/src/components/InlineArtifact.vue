@@ -10,7 +10,7 @@ const host=ref<HTMLElement|null>(null), visible=ref(false), content=ref<PreviewC
 const key=computed(()=> 'text' in props.target ? props.target.text : JSON.stringify(props.target));
 const inViewport=ref(false), appVisible=ref(!document.hidden);
 const onVisibility=()=>{appVisible.value=!document.hidden;};
-const title=computed(()=> 'title' in props.target ? props.target.title : props.target.path || '交付物');
+const title=computed(()=> 'title' in props.target ? props.target.title : ('seq' in props.target && props.target.displayName) || props.target.path || '交付物');
 let observer:IntersectionObserver | undefined;
 onMounted(()=>{
   document.addEventListener('visibilitychange',onVisibility);

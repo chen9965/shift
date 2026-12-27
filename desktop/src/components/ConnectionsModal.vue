@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  ArrowLeft,
   BookOpen,
   Check,
   ChevronDown,
@@ -18,7 +19,6 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
-  SlidersHorizontal,
   Trash2,
   X,
 } from '@lucide/vue';
@@ -48,6 +48,7 @@ import {
   formatRelativeTime,
   getConnectionCatalogMeta,
   getConnectionInferenceTone,
+  getConnectionBillingLabel,
   getConnectionKindLabel,
   getConnectionSetupMeta,
   isApiConnectionKind,
@@ -88,6 +89,11 @@ const emit = defineEmits<{
 type FormTab = 'api' | 'runner' | 'group';
 
 const formSectionRef = ref<HTMLElement | null>(null);
+const addGatewayRef = ref<HTMLButtonElement | null>(null);
+const modalBody = ref<HTMLElement | null>(null);
+const visibleCount = ref(8);
+let returnElement: HTMLElement | null = null;
+let returnScrollTop = 0;
 const catalogSearchInputRef = ref<HTMLInputElement | null>(null);
 
 // ── Primary Searchable Provider Catalog State (GET /api/connect/catalog) ──
@@ -267,6 +273,24 @@ const filteredCatalog = computed(() => {
   return scoped.sort((a, b) => catalogRank(a) - catalogRank(b));
 });
 
+const visibleCatalog = computed(() => filteredCatalog.value.slice(0, visibleCount.value));
+const hasMoreProviders = computed(() => visibleCount.value < filteredCatalog.value.length);
+watch([catalogQuery, catalogFilter], () => {
+  visibleCount.value = catalogQuery.value.trim() || catalogFilter.value !== 'all' ? 24 : 8;
+  expandedKeyProviderId.value = null;
+  keyRevealProviderId.value = null;
+  const list = modalBody.value?.querySelector('.connect-catalog-list');
+  if (list) list.scrollTop = 0;
+});
+function showMoreProviders() {
+  const firstNew = visibleCount.value;
+  visibleCount.value += 32;
+  void nextTick(() => {
+    const rows = modalBody.value?.querySelectorAll<HTMLButtonElement>('.connect-row-main');
+    rows?.item(firstNew)?.focus();
+  });
+}
+
 const apiConnections = computed(() =>
   props.connections.filter((c) => isApiConnectionKind(c.kind)),
 );
@@ -410,18 +434,18 @@ function canEditConnection(c: Connection): boolean {
 function getEffectiveCatalogMeta(c: Connection) {
   const live = props.catalogs[c.id];
   if (live?.status === 'loading') {
-    return { label: '正在获取目录…', tone: 'run' as const };
+    return { label: t('正在获取目录…', 'Loading models…'), tone: 'run' as const };
   }
   if (live?.status === 'error') {
-    return { label: '目录获取失败', tone: 'fail' as const };
+    return { label: t('目录获取失败', 'Catalog unavailable'), tone: 'fail' as const };
   }
   if (live?.status === 'ready' && live.data) {
     const count = live.data.models.length;
     if (count > 0) {
-      return { label: `已发现 ${count} 个模型`, tone: 'run' as const };
+      return { label: t(`已发现 ${count} 个模型`, `${count} ${count === 1 ? 'model' : 'models'} found`), tone: 'run' as const };
     }
     if (live.data.allowCustomModel) {
-      return { label: '手动填写模型 ID', tone: 'neutral' as const };
+      return { label: t('手动填写模型 ID', 'Enter model ID'), tone: 'neutral' as const };
     }
   }
   return getConnectionCatalogMeta(c.readiness?.catalog);
@@ -443,9 +467,29 @@ function getMemberLabels(groupConnId: string): string[] {
   return group.connectionIds.map((id) => connectionById.value.get(id)?.label || id);
 }
 
-function scrollFormIntoView(): void {
+function focusForm(): void {
   void nextTick(() => {
-    formSectionRef.value?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' });
+    if (modalBody.value) modalBody.value.scrollTop = 0;
+    formSectionRef.value?.querySelector<HTMLElement>('form input:not(:disabled), form select:not(:disabled)')?.focus({preventScroll:true});
+  });
+}
+function openCustomGateway(): void {
+  if (advancedOpen.value) return;
+  cancelEditConnection();
+  cancelEditGroup();
+  connFormTab.value = 'api';
+  advancedOpen.value = true;
+}
+function returnToCatalog(): void {
+  if (connSubmitting.value || groupSubmitting.value) return;
+  advancedOpen.value = false;
+  cancelEditConnection();
+  cancelEditGroup();
+  apiKeyVisible.value = false;
+  void nextTick(() => {
+    if (modalBody.value) modalBody.value.scrollTop = returnScrollTop;
+    (returnElement?.isConnected ? returnElement : addGatewayRef.value)?.focus({preventScroll:true});
+    returnElement = null;
   });
 }
 
@@ -626,7 +670,6 @@ async function startEditConnection(conn: Connection): Promise<void> {
       runnerForm.profileDir =
         cfg.kind === 'codex' || cfg.kind === 'claude' ? (cfg.profileDir ?? '') : '';
     }
-    scrollFormIntoView();
   } catch (err) {
     emit('toast', err instanceof Error ? err.message : '读取连接配置失败', 'fail');
   } finally {
@@ -653,7 +696,6 @@ function startEditGroup(groupConnId: string): void {
   for (const cid of group.connectionIds) {
     emit('browse-catalog', cid);
   }
-  scrollFormIntoView();
 }
 
 async function handleDiscoverMagpie(): Promise<void> {
@@ -881,9 +923,15 @@ async function submitConnectionForm(): Promise<void> {
             }),
       };
 
-      saved = isEditing
-        ? await shiftApi.updateConnectionConfig(editingConnectionId.value!, payload)
-        : await shiftApi.createConnection(payload);
+      if (!isEditing) {
+        const result = await requestApi<ConnectProviderResult>('/api/connect?new=1', {
+          method:'POST', body:JSON.stringify(payload),
+        });
+        resetApiForm();
+        emit('provider-connected', result);
+        return;
+      }
+      saved = await shiftApi.updateConnectionConfig(editingConnectionId.value!, payload);
     }
 
     if (isEditing) {
@@ -903,6 +951,8 @@ async function submitConnectionForm(): Promise<void> {
       connFormError.value = t('连接已保存，暂时不可用。请检查客户端安装状态或确认环境变量已设置，并重启 Shift 服务。', 'Saved, but the connection is unavailable. Check the client or environment variable and restart the Shift service.');
       return;
     }
+    advancedOpen.value = false;
+    manageExistingOpen.value = true;
     emit(
       'toast',
       isEditing
@@ -948,6 +998,8 @@ async function submitGroupForm(): Promise<void> {
       : await shiftApi.createConnectionGroup(payload);
 
     cancelEditGroup();
+    advancedOpen.value = false;
+    manageExistingOpen.value = true;
     await loadGroups();
     emit('groups-changed');
     emit(
@@ -1059,7 +1111,11 @@ watch(
       keyRevealProviderId.value = null;
       apiKeyVisible.value = false;
       expandedKeyProviderId.value = null;
-      apiForm.apiKey = '';
+      cancelEditConnection();
+      cancelEditGroup();
+      advancedOpen.value = false;
+      returnElement = null;
+      visibleCount.value = 8;
       catalogQuery.value = '';
       catalogFilter.value = 'all';
       for (const drafts of [providerKeyDrafts, providerEnvDrafts, providerConnectErrors]) {
@@ -1171,7 +1227,24 @@ function findConfiguredConnectionForEntry(entry: ConnectCatalogEntry): Connectio
 }
 
 function handleModalKeydown(e: KeyboardEvent): void {
-  if (e.key !== 'Escape') return;
+  if (e.key === 'Tab') {
+    const dialog = e.currentTarget as HTMLElement;
+    const items = [...dialog.querySelectorAll<HTMLElement>('input:not(:disabled),select:not(:disabled),button:not(:disabled),a[href],summary,textarea:not(:disabled)')]
+      .filter(el => el.tabIndex >= 0 && el.getClientRects().length);
+    const first = items[0], last = items.at(-1);
+    if (first && last && document.activeElement === (e.shiftKey ? first : last)) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+    }
+    return;
+  }
+  if (e.key !== 'Escape' || e.isComposing) return;
+  if (advancedOpen.value) {
+    e.preventDefault();
+    e.stopPropagation();
+    returnToCatalog();
+    return;
+  }
   if (expandedKeyProviderId.value) {
     e.preventDefault();
     e.stopPropagation();
@@ -1179,12 +1252,7 @@ function handleModalKeydown(e: KeyboardEvent): void {
     expandedKeyProviderId.value = null;
     keyRevealProviderId.value = null;
     providerConnectErrors[id] = null;
-    return;
-  }
-  if (editingConnectionId.value) {
-    e.preventDefault();
-    e.stopPropagation();
-    cancelEditConnection();
+    document.getElementById('provider-' + id)?.focus();
     return;
   }
   if (confirmingDeleteTarget.value) {
@@ -1203,9 +1271,7 @@ watch(
     keyRevealProviderId.value = null;
     apiKeyVisible.value = false;
     clearDeleteState();
-    if (totalExistingCount.value > 0) {
-      manageExistingOpen.value = true;
-    }
+    manageExistingOpen.value = false;
     void loadConnectCatalog();
     void loadGroups();
     if (advancedOpen.value && !providersLoaded.value && !providersLoading.value) {
@@ -1218,7 +1284,14 @@ watch(
 );
 
 watch(advancedOpen, (isOpen) => {
-  if (isOpen) scrollFormIntoView();
+  if (isOpen) {
+    returnElement = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    returnScrollTop = modalBody.value?.scrollTop ?? 0;
+    keyRevealProviderId.value = null;
+    apiKeyVisible.value = false;
+    expandedKeyProviderId.value = null;
+    focusForm();
+  }
   if (isOpen && !providersLoaded.value && !providersLoading.value) {
     void loadProviders();
   }
@@ -1239,7 +1312,19 @@ watch(advancedOpen, (isOpen) => {
       >
         <div class="modal-card connections-modal">
           <div class="modal-head">
-            <h2 id="conn-modal-title" class="modal-title">{{ t('设置', 'Settings') }}</h2>
+            <div class="conn-heading">
+              <button v-if="advancedOpen" type="button" class="icon-btn interactive" :disabled="connSubmitting || groupSubmitting"
+                :aria-label="t('返回模型与连接', 'Back to connections')" @click="returnToCatalog">
+                <ArrowLeft :size="18" aria-hidden="true" />
+              </button>
+              <h2 id="conn-modal-title" class="modal-title">
+                {{ advancedOpen
+                  ? editingConnectionId ? t('编辑连接', 'Edit connection') + ' · ' + editingConnectionLabel
+                    : editingGroupId ? t('编辑账户组', 'Edit account group') + ' · ' + editingGroupLabel
+                    : t('添加连接', 'Add connection')
+                  : page === 'connections' && !selectedModel ? t('连接模型', 'Connect a model') : t('设置', 'Settings') }}
+              </h2>
+            </div>
             <button
               type="button"
               class="icon-btn interactive"
@@ -1250,7 +1335,7 @@ watch(advancedOpen, (isOpen) => {
             </button>
           </div>
 
-          <nav class="settings-tabs" :aria-label="t('设置分类', 'Settings sections')">
+          <nav v-if="!advancedOpen" class="settings-tabs" :aria-label="t('设置分类', 'Settings sections')">
             <button type="button" :aria-pressed="page==='execution'" @click="emit('page','execution')">{{ t('执行与审批', 'Execution & Safety') }}</button>
             <button type="button" :aria-pressed="page==='connections'" @click="emit('page','connections')">{{ t('模型与连接', 'Models & Connections') }}</button>
           </nav>
@@ -1417,9 +1502,10 @@ watch(advancedOpen, (isOpen) => {
               </div>
             </details>
           </div>
-          <div v-else key="connections" class="modal-body">
+          <div v-else key="connections" ref="modalBody" class="modal-body">
             <!-- ── 1. Primary Compact Searchable Provider Picker ──────── -->
-            <section class="connect-picker" aria-label="快速连接服务商">
+            <section v-show="!advancedOpen" class="connect-picker" :aria-label="t('快速连接服务商', 'Connect a provider')">
+              <div class="catalog-actions">
               <div class="connect-search-bar">
                 <Search :size="15" class="connect-search-icon" aria-hidden="true" />
                 <input
@@ -1428,7 +1514,7 @@ watch(advancedOpen, (isOpen) => {
                   type="text"
                   class="connect-search-input"
                   :placeholder="t('搜索服务商、客户端或本地模型', 'Search providers, clients or local models')"
-                  aria-label="搜索服务商或本机客户端"
+                  :aria-label="t('搜索服务商或本机客户端', 'Search providers and local clients')"
                   autocomplete="off"
                   spellcheck="false"
                 />
@@ -1436,7 +1522,7 @@ watch(advancedOpen, (isOpen) => {
                   v-if="catalogQuery.length > 0"
                   type="button"
                   class="icon-btn interactive connect-search-clear"
-                  aria-label="清空搜索"
+                  :aria-label="t('清空搜索', 'Clear search')"
                   @click="
                     catalogQuery = '';
                     catalogSearchInputRef?.focus();
@@ -1448,15 +1534,20 @@ watch(advancedOpen, (isOpen) => {
                   type="button"
                   class="icon-btn interactive connect-search-clear"
                   :disabled="catalogLoading"
-                  title="刷新可连接列表"
-                  aria-label="刷新可连接列表"
+                  :title="t('刷新可连接列表', 'Refresh available providers')"
+                  :aria-label="t('刷新可连接列表', 'Refresh available providers')"
                   @click="loadConnectCatalog"
                 >
                   <RefreshCw :size="14" aria-hidden="true" />
                 </button>
               </div>
 
-              <div v-if="catalogEntries.length > 0" class="connect-filter-bar" role="tablist" aria-label="连接类型筛选">
+              <button ref="addGatewayRef" type="button" class="btn btn-secondary interactive add-gateway"
+                :disabled="!!connectingProviderId" @click="openCustomGateway">
+                <Plus :size="15" aria-hidden="true" />{{ t('自定义连接', 'Custom connection') }}
+              </button>
+              </div>
+              <div v-if="catalogEntries.length > 0" class="connect-filter-bar" role="tablist" :aria-label="t('连接类型筛选', 'Filter connections')">
                 <button
                   type="button"
                   role="tab"
@@ -1507,12 +1598,12 @@ watch(advancedOpen, (isOpen) => {
                   class="btn btn-ghost interactive conn-mini-btn"
                   @click="loadConnectCatalog"
                 >
-                  重试
+                  {{ t('重试', 'Retry') }}
                 </button>
               </div>
 
               <div v-else-if="catalogLoading && catalogEntries.length === 0" class="conn-empty connect-list-pad">
-                正在检测本机客户端与服务商…
+                {{ t('正在检测本机客户端与服务商…', 'Checking local clients and providers…') }}
               </div>
 
               <div v-else-if="filteredCatalog.length === 0" class="conn-empty connect-list-pad">
@@ -1520,14 +1611,14 @@ watch(advancedOpen, (isOpen) => {
                 <button v-if="catalogFilter !== 'all' && catalogFilterCounts.all" type="button" class="btn btn-ghost interactive conn-mini-btn" @click="catalogFilter = 'all'">
                   {{ t('查看全部匹配项', 'Show all matches') }}
                 </button>
-                <button v-else type="button" class="btn btn-ghost interactive conn-mini-btn" @click="advancedOpen = true; scrollFormIntoView()">
+                <button v-else type="button" class="btn btn-ghost interactive conn-mini-btn" @click="openCustomGateway">
                   {{ t('添加自定义服务', 'Add a custom provider') }}
                 </button>
               </div>
 
-              <div v-else class="connect-catalog-list" role="list" aria-label="服务商列表">
+              <div v-else class="connect-catalog-list" role="list" :aria-label="t('服务商列表', 'Providers')">
                 <div
-                  v-for="entry in filteredCatalog"
+                  v-for="entry in visibleCatalog"
                   :key="entry.id"
                   role="listitem"
                   class="connect-item"
@@ -1539,6 +1630,7 @@ watch(advancedOpen, (isOpen) => {
                   <div class="connect-row">
                     <button
                       type="button"
+                      :id="'provider-' + entry.id"
                       class="connect-row-main interactive"
                       :disabled="connectingProviderId !== null || entry.installed === false"
                       :aria-expanded="entry.requiresKey ? expandedKeyProviderId === entry.id : undefined"
@@ -1574,57 +1666,20 @@ watch(advancedOpen, (isOpen) => {
                       >
                         {{ t('本地服务', 'Local service') }}
                       </span>
-                      <span v-else class="connect-key-hint">
-                        <KeyRound :size="12" aria-hidden="true" />
-                        <span>{{ canStoreSecrets ? 'API Key' : t('环境变量', 'Environment') }}</span>
+                      <span class="connect-key-hint">
+                        <KeyRound v-if="entry.requiresKey" :size="12" aria-hidden="true" />
+                        <span v-if="connectingProviderId === entry.id">{{ t('连接中…', 'Connecting…') }}</span>
+                        <span v-else-if="entry.requiresKey">{{ expandedKeyProviderId === entry.id ? t('收起', 'Collapse') : canStoreSecrets ? t('填写密钥', 'Enter key') : t('设置变量', 'Set variable') }}</span>
+                        <span v-else-if="entry.installed !== false">{{ entry.configured ? t('使用', 'Use') : t('连接', 'Connect') }}</span>
+                        <ChevronRight v-if="entry.installed !== false" :size="14" aria-hidden="true" />
                       </span>
                     </button>
-
-                    <button
-                      v-if="entry.installed === false"
-                      type="button"
-                      class="btn btn-secondary interactive conn-mini-btn"
-                      disabled
-                      title="请先在本机安装并登录该官方 CLI 客户端，然后点击上方刷新"
-                    >
-                      {{ t('未安装', 'Not installed') }}
+                    <button v-if="entry.requiresKey && entry.configured && findConfiguredConnectionForEntry(entry)"
+                      type="button" class="btn btn-secondary interactive conn-mini-btn"
+                      :aria-label="t('使用', 'Use') + ' ' + entry.label" :disabled="!!connectingProviderId"
+                      @click="emit('select-connection', findConfiguredConnectionForEntry(entry)!.id)">
+                      {{ t('使用', 'Use') }}
                     </button>
-                    <button
-                      v-else-if="!entry.requiresKey"
-                      type="button"
-                      class="btn interactive conn-mini-btn"
-                      :class="entry.configured ? 'btn-secondary' : 'btn-primary'"
-                      :disabled="connectingProviderId !== null"
-                      @click="submitProviderConnect(entry)"
-                    >
-                      {{
-                        connectingProviderId === entry.id
-                          ? t('连接中…', 'Connecting…')
-                          : entry.configured
-                            ? t('使用', 'Use')
-                            : t('连接', 'Connect')
-                      }}
-                    </button>
-                    <template v-else>
-                      <button
-                        v-if="entry.configured && findConfiguredConnectionForEntry(entry)"
-                        type="button"
-                        class="btn btn-secondary interactive conn-mini-btn"
-                        :disabled="connectingProviderId !== null"
-                        @click="emit('select-connection', findConfiguredConnectionForEntry(entry)!.id)"
-                      >
-                        使用
-                      </button>
-                      <button
-                        type="button"
-                        class="btn btn-secondary interactive conn-mini-btn"
-                        :disabled="connectingProviderId !== null"
-                        :aria-expanded="expandedKeyProviderId === entry.id"
-                        @click="handleCatalogRowClick(entry)"
-                      >
-                        {{ expandedKeyProviderId === entry.id ? t('收起', 'Collapse') : canStoreSecrets ? t('填写密钥', 'Enter key') : t('设置变量', 'Set variable') }}
-                      </button>
-                    </template>
                   </div>
 
                   <p v-if="entry.requiresKey && expandedKeyProviderId === entry.id && !canStoreSecrets" class="connect-env-note">
@@ -1655,15 +1710,15 @@ watch(advancedOpen, (isOpen) => {
                         :type="keyRevealProviderId === entry.id ? 'text' : 'password'"
                         autocomplete="off"
                         class="field-input mono connect-key-input"
-                        placeholder="粘贴 API Key（将通过系统凭据库加密保存）"
+                        :placeholder="t('粘贴 API Key（将通过系统凭据库加密保存）', 'Paste API key for encrypted storage')"
                         :aria-label="`${entry.label} API Key`"
                         :disabled="connectingProviderId === entry.id"
                       />
                       <button
                         type="button"
                         class="icon-btn interactive key-reveal-btn"
-                        :aria-label="keyRevealProviderId === entry.id ? '隐藏密钥' : '显示密钥'"
-                        :title="keyRevealProviderId === entry.id ? '隐藏密钥' : '显示密钥'"
+                        :aria-label="keyRevealProviderId === entry.id ? t('隐藏密钥', 'Hide key') : t('显示密钥', 'Show key')"
+                        :title="keyRevealProviderId === entry.id ? t('隐藏密钥', 'Hide key') : t('显示密钥', 'Show key')"
                         @click="keyRevealProviderId = keyRevealProviderId === entry.id ? null : entry.id"
                       >
                         <EyeOff v-if="keyRevealProviderId === entry.id" :size="14" aria-hidden="true" />
@@ -1683,7 +1738,7 @@ watch(advancedOpen, (isOpen) => {
                       :disabled="connectingProviderId === entry.id"
                       @click="expandedKeyProviderId = null; keyRevealProviderId = null; providerConnectErrors[entry.id] = null"
                     >
-                      取消
+                      {{ t('取消', 'Cancel') }}
                     </button>
                   </form>
 
@@ -1695,11 +1750,16 @@ watch(advancedOpen, (isOpen) => {
                     {{ providerConnectErrors[entry.id] }}
                   </div>
                 </div>
+                <div v-if="hasMoreProviders" role="listitem">
+                  <button type="button" class="btn btn-ghost interactive provider-more" @click="showMoreProviders">
+                    {{ t('显示更多服务商', 'More providers') }} · {{ visibleCatalog.length }} / {{ filteredCatalog.length }}
+                  </button>
+                </div>
               </div>
             </section>
 
             <!-- ── 2. Collapsed Existing Connections Management ───────── -->
-            <section v-if="totalExistingCount > 0" class="conn-disclosure">
+            <section v-show="!advancedOpen" v-if="totalExistingCount > 0" class="conn-disclosure">
               <button
                 type="button"
                 class="conn-disclosure-trigger interactive"
@@ -1712,14 +1772,14 @@ watch(advancedOpen, (isOpen) => {
                   aria-hidden="true"
                 />
                 <ChevronRight v-else :size="15" aria-hidden="true" />
-                <span>管理已有连接</span>
+                <span>{{ t('管理已有连接', 'Manage connections') }}</span>
                 <span class="conn-disclosure-count mono">{{ totalExistingCount }}</span>
               </button>
 
               <div v-if="manageExistingOpen" class="conn-disclosure-body">
                 <!-- API Connections -->
                 <template v-if="apiConnections.length > 0">
-                  <div class="conn-section-label">API 连接</div>
+                  <div class="conn-section-label">{{ t('API 连接', 'API connections') }}</div>
                   <div class="conn-list">
                     <div
                       v-for="c in apiConnections"
@@ -1745,7 +1805,7 @@ watch(advancedOpen, (isOpen) => {
                           <ProviderGlyph :kind="c.kind" :size="15" />
                           <span class="conn-card-label">{{ c.label }}</span>
                           <span class="meta-tag">{{ getConnectionKindLabel(c.kind) }}</span>
-                          <span v-if="c.billing" class="meta-tag">{{ c.billing }}</span>
+                          <span v-if="c.billing" class="meta-tag">{{ getConnectionBillingLabel(c.billing) }}</span>
                         </div>
 
                         <div class="conn-status-row">
@@ -1772,7 +1832,7 @@ watch(advancedOpen, (isOpen) => {
                         </div>
 
                         <div v-if="c.model || c.detail" class="conn-card-detail">
-                          <span v-if="c.model" class="mono">默认模型: {{ c.model }}</span>
+                          <span v-if="c.model" class="mono">{{ t('默认模型', 'Default model') }} · {{ c.model }}</span>
                           <span v-if="c.detail">{{ c.detail }}</span>
                         </div>
 
@@ -1800,7 +1860,7 @@ watch(advancedOpen, (isOpen) => {
                             :disabled="deletingTargetId === c.id"
                             @click="confirmingDeleteTarget = null"
                           >
-                            取消
+                            {{ t('取消', 'Cancel') }}
                           </button>
                         </template>
                         <template v-else>
@@ -1835,7 +1895,7 @@ watch(advancedOpen, (isOpen) => {
                             @click="requestDelete('connection', c.id)"
                           >
                             <Trash2 :size="13" aria-hidden="true" />
-                            <span>删除</span>
+                            <span>{{ t('删除', 'Delete') }}</span>
                           </button>
                           <button
                             type="button"
@@ -1843,7 +1903,7 @@ watch(advancedOpen, (isOpen) => {
                             :disabled="deletingTargetId !== null"
                             @click="emit('select-connection', c.id)"
                           >
-                            选择模型
+                            {{ t('选择模型', 'Select model') }}
                           </button>
                         </template>
                       </div>
@@ -1873,7 +1933,7 @@ watch(advancedOpen, (isOpen) => {
                           <Layers :size="15" aria-hidden="true" />
                           <span class="conn-card-label">{{ c.label }}</span>
                           <span class="meta-tag">路由分组</span>
-                          <span v-if="c.billing" class="meta-tag">{{ c.billing }}</span>
+                          <span v-if="c.billing" class="meta-tag">{{ getConnectionBillingLabel(c.billing) }}</span>
                         </div>
                         <div class="conn-card-detail">
                           <span v-if="c.model" class="mono">固定模型: {{ c.model }}</span>
@@ -1905,7 +1965,7 @@ watch(advancedOpen, (isOpen) => {
                             :disabled="deletingTargetId === c.id"
                             @click="confirmingDeleteTarget = null"
                           >
-                            取消
+                            {{ t('取消', 'Cancel') }}
                           </button>
                         </template>
                         <template v-else>
@@ -1929,7 +1989,7 @@ watch(advancedOpen, (isOpen) => {
                             @click="requestDelete('group', c.id)"
                           >
                             <Trash2 :size="13" aria-hidden="true" />
-                            <span>删除</span>
+                            <span>{{ t('删除', 'Delete') }}</span>
                           </button>
                           <button
                             type="button"
@@ -1937,7 +1997,7 @@ watch(advancedOpen, (isOpen) => {
                             :disabled="deletingTargetId !== null"
                             @click="emit('select-connection', c.id)"
                           >
-                            选择模型
+                            {{ t('选择模型', 'Select model') }}
                           </button>
                         </template>
                       </div>
@@ -1972,7 +2032,7 @@ watch(advancedOpen, (isOpen) => {
                           <ProviderGlyph :kind="c.kind" :size="15" />
                           <span class="conn-card-label">{{ c.label }}</span>
                           <span class="meta-tag">{{ getConnectionKindLabel(c.kind) }}</span>
-                          <span v-if="c.billing" class="meta-tag">{{ c.billing }}</span>
+                          <span v-if="c.billing" class="meta-tag">{{ getConnectionBillingLabel(c.billing) }}</span>
                         </div>
 
                         <div class="conn-status-row">
@@ -2015,7 +2075,7 @@ watch(advancedOpen, (isOpen) => {
                             :disabled="deletingTargetId === c.id"
                             @click="confirmingDeleteTarget = null"
                           >
-                            取消
+                            {{ t('取消', 'Cancel') }}
                           </button>
                         </template>
                         <template v-else>
@@ -2050,7 +2110,7 @@ watch(advancedOpen, (isOpen) => {
                             @click="requestDelete('connection', c.id)"
                           >
                             <Trash2 :size="13" aria-hidden="true" />
-                            <span>删除</span>
+                            <span>{{ t('删除', 'Delete') }}</span>
                           </button>
                           <button
                             type="button"
@@ -2058,7 +2118,7 @@ watch(advancedOpen, (isOpen) => {
                             :disabled="deletingTargetId !== null"
                             @click="emit('select-connection', c.id)"
                           >
-                            选择模型
+                            {{ t('选择模型', 'Select model') }}
                           </button>
                         </template>
                       </div>
@@ -2068,29 +2128,8 @@ watch(advancedOpen, (isOpen) => {
               </div>
             </section>
 
-            <!-- ── 3. Collapsed Custom Gateway & Advanced Connections ─── -->
-            <section ref="formSectionRef" class="conn-disclosure">
-              <button
-                type="button"
-                class="conn-disclosure-trigger interactive"
-                :aria-expanded="advancedOpen"
-                @click="advancedOpen = !advancedOpen"
-              >
-                <ChevronDown v-if="advancedOpen" :size="15" aria-hidden="true" />
-                <ChevronRight v-else :size="15" aria-hidden="true" />
-                <SlidersHorizontal :size="14" aria-hidden="true" />
-                <span>
-                  {{
-                    editingConnectionId
-                      ? `编辑连接：${editingConnectionLabel}`
-                      : editingGroupId
-                        ? `编辑路由分组：${editingGroupLabel}`
-                        : t('自定义网关与高级配置', 'Custom providers and advanced settings')
-                  }}
-                </span>
-              </button>
-
-              <div v-if="advancedOpen" class="conn-disclosure-body">
+            <section v-if="advancedOpen" ref="formSectionRef" class="conn-detail">
+              <div class="conn-disclosure-body">
                 <div class="conn-tabs conn-tabs--three" role="tablist">
                   <button
                     type="button"
@@ -2100,7 +2139,7 @@ watch(advancedOpen, (isOpen) => {
                     :class="{ 'seg-btn--active': connFormTab === 'api' }"
                     @click="selectFormTab('api')"
                   >
-                    {{ editingConnectionId && connFormTab === 'api' ? '编辑 API 连接' : '自定义兼容网关' }}
+                    {{ editingConnectionId && connFormTab === 'api' ? t('编辑 API 连接', 'Edit API') : t('自定义兼容网关', 'Custom gateway') }}
                   </button>
                   <button
                     type="button"
@@ -2110,7 +2149,7 @@ watch(advancedOpen, (isOpen) => {
                     :class="{ 'seg-btn--active': connFormTab === 'runner' }"
                     @click="selectFormTab('runner')"
                   >
-                    {{ editingConnectionId && connFormTab === 'runner' ? '编辑本机 CLI' : '本机 CLI 账户' }}
+                    {{ editingConnectionId && connFormTab === 'runner' ? t('编辑本机 CLI', 'Edit local CLI') : t('本机 CLI 账户', 'Local CLI account') }}
                   </button>
                   <button
                     type="button"
@@ -2120,36 +2159,36 @@ watch(advancedOpen, (isOpen) => {
                     :class="{ 'seg-btn--active': connFormTab === 'group' }"
                     @click="selectFormTab('group')"
                   >
-                    {{ editingGroupId ? '编辑路由分组' : '路由分组' }}
+                    {{ editingGroupId ? t('编辑路由分组', 'Edit group') : t('路由分组', 'Routing group') }}
                   </button>
                 </div>
 
                 <!-- Active Edit Mode Notice -->
                 <div v-if="editingConnectionId" class="conn-edit-banner">
-                  <span>正在编辑连接：<strong>{{ editingConnectionLabel }}</strong>（协议类型已锁定）</span>
+                  <span>{{ t('编辑连接', 'Editing') }} <strong>{{ editingConnectionLabel }}</strong> {{ t('（协议已锁定）', '(protocol locked)') }}</span>
                   <button
                     type="button"
                     class="btn btn-ghost interactive conn-mini-btn"
-                    @click="cancelEditConnection"
+                    @click="returnToCatalog"
                   >
-                    取消编辑
+                    {{ t('取消编辑', 'Cancel editing') }}
                   </button>
                 </div>
                 <div v-else-if="editingGroupId && connFormTab === 'group'" class="conn-edit-banner">
-                  <span>正在编辑路由分组：<strong>{{ editingGroupLabel }}</strong></span>
+                  <span>{{ t('编辑路由分组', 'Editing group') }} <strong>{{ editingGroupLabel }}</strong></span>
                   <button
                     type="button"
                     class="btn btn-ghost interactive conn-mini-btn"
-                    @click="cancelEditGroup"
+                    @click="returnToCatalog"
                   >
-                    取消编辑
+                    {{ t('取消编辑', 'Cancel editing') }}
                   </button>
                 </div>
 
                 <!-- Tab 1: Custom Compatible Gateway / Manual API Connection -->
                 <form v-if="connFormTab === 'api'" class="conn-form" @submit.prevent="submitConnectionForm">
                   <div>
-                    <label class="field-label" for="api-base">API 根地址</label>
+                    <label class="field-label" for="api-base">{{ t('API 根地址', 'Base URL') }}</label>
                     <input
                       id="api-base"
                       v-model="apiForm.baseUrl"
@@ -2161,7 +2200,7 @@ watch(advancedOpen, (isOpen) => {
                       placeholder="https://api.example.com/v1"
                     />
                     <p v-if="!apiForm.label.trim() && derivedGatewayLabel" class="field-hint conn-hint-tight">
-                      将自动命名为：{{ derivedGatewayLabel }}
+                      {{ t('自动名称', 'Automatic name') }} · {{ derivedGatewayLabel }}
                     </p>
                   </div>
 
@@ -2174,8 +2213,8 @@ watch(advancedOpen, (isOpen) => {
                       <span>
                         {{
                           editingHasStoredKey
-                            ? '已保存 API Key（留空将保留原凭据）'
-                            : '已配置环境变量凭据（未修改将保留原凭据）'
+                            ? t('已保存 API Key（留空将保留原凭据）', 'A saved key will be kept if left blank')
+                            : t('已配置环境变量凭据（未修改将保留原凭据）', 'The saved environment variable will be kept unless changed')
                         }}
                       </span>
                       <label class="cred-clear-check">
@@ -2189,18 +2228,18 @@ watch(advancedOpen, (isOpen) => {
                             }
                           "
                         />
-                        <span>清除已保存的凭据</span>
+                        <span>{{ t('清除已保存的凭据', 'Clear saved credentials') }}</span>
                       </label>
                     </div>
                     <p v-if="baseUrlChangedWithCredential" class="cred-warn-hint">
-                      已修改 API 根地址：请填写新凭据，或勾选上方“清除已保存的凭据”。
+                      {{ t('已修改 API 根地址：请填写新凭据，或勾选上方“清除已保存的凭据”。', 'The endpoint changed. Enter new credentials or clear the saved credentials.') }}
                     </p>
                   </div>
 
                   <div class="form-row-grid">
                     <div v-if="canStoreSecrets && apiForm.authMode === 'apiKey'">
                       <label class="field-label" for="api-key">
-                        {{ editingConnectionId && editingHasStoredKey ? '新 API Key（留空保留）' : 'API Key（可选）' }}
+                        {{ editingConnectionId && editingHasStoredKey ? t('新 API Key（留空保留）', 'New API key (blank to keep)') : t('API Key（可选）', 'API key (optional)') }}
                       </label>
                       <div class="key-input-wrap">
                         <input
@@ -2217,8 +2256,8 @@ watch(advancedOpen, (isOpen) => {
                           type="button"
                           class="icon-btn interactive key-reveal-btn"
                           :disabled="Boolean(editingConnectionId && editingClearCredential)"
-                          :aria-label="apiKeyVisible ? '隐藏密钥' : '显示密钥'"
-                          :title="apiKeyVisible ? '隐藏密钥' : '显示密钥'"
+                          :aria-label="apiKeyVisible ? t('隐藏密钥', 'Hide key') : t('显示密钥', 'Show key')"
+                          :title="apiKeyVisible ? t('隐藏密钥', 'Hide key') : t('显示密钥', 'Show key')"
                           @click="apiKeyVisible = !apiKeyVisible"
                         >
                           <EyeOff v-if="apiKeyVisible" :size="14" aria-hidden="true" />
@@ -2243,14 +2282,14 @@ watch(advancedOpen, (isOpen) => {
                     </div>
 
                     <div>
-                      <label for="api-protocol" class="field-label">协议类型</label>
+                      <label for="api-protocol" class="field-label">{{ t('协议类型', 'Protocol') }}</label>
                       <select
                         id="api-protocol"
                         v-model="apiForm.kind"
                         class="field-select"
                         :disabled="Boolean(editingConnectionId)"
                       >
-                        <option value="openai-compatible">OpenAI 兼容</option>
+                        <option value="openai-compatible">{{ t('OpenAI 兼容', 'OpenAI compatible') }}</option>
                         <option value="openai-responses">OpenAI Responses</option>
                         <option value="anthropic-messages">Anthropic Messages</option>
                         <option value="google-generative">Google Generative</option>
@@ -2280,7 +2319,7 @@ watch(advancedOpen, (isOpen) => {
                       @click="handleDiscoverMagpie"
                     >
                       <Search :size="13" aria-hidden="true" />
-                      <span>{{ discoveringMagpie ? '查找中…' : '查找本机 Magpie' }}</span>
+                      <span>{{ discoveringMagpie ? t('查找中…', 'Looking…') : t('查找本机 Magpie', 'Find local Magpie') }}</span>
                     </button>
                   </div>
 
@@ -2291,29 +2330,29 @@ watch(advancedOpen, (isOpen) => {
                   <div v-if="customGatewayMoreOpen" class="gateway-more-panel">
                     <div class="form-row-grid">
                       <div>
-                        <label class="field-label" for="api-label">名称（可选）</label>
+                        <label class="field-label" for="api-label">{{ t('名称（可选）', 'Name (optional)') }}</label>
                         <input
                           id="api-label"
                           v-model="apiForm.label"
                           type="text"
                           class="field-input"
-                          placeholder="例如：我的自建网关"
+                          :placeholder="t('例如：我的自建网关', 'Optional display name')"
                         />
                       </div>
                       <div>
-                        <label class="field-label" for="api-model">默认模型 ID（可选）</label>
+                        <label class="field-label" for="api-model">{{ t('默认模型 ID（可选）', 'Default model ID (optional)') }}</label>
                         <input
                           id="api-model"
                           v-model="apiForm.model"
                           type="text"
                           class="field-input mono"
-                          placeholder="例如：deepseek-chat"
+                          :placeholder="t('例如：deepseek-chat', 'Model ID from your provider')"
                         />
                       </div>
                     </div>
 
                     <div v-if="canStoreSecrets">
-                      <label class="field-label" for="api-auth-mode">凭据方式</label>
+                      <label class="field-label" for="api-auth-mode">{{ t('凭据方式', 'Authentication') }}</label>
                       <select
                         id="api-auth-mode"
                         v-model="apiForm.authMode"
@@ -2321,7 +2360,7 @@ watch(advancedOpen, (isOpen) => {
                         :disabled="Boolean(editingConnectionId && editingClearCredential)"
                       >
                         <option value="apiKey">API Key</option>
-                        <option value="envName">环境变量</option>
+                        <option value="envName">{{ t('环境变量', 'Environment variable') }}</option>
                       </select>
                     </div>
 
@@ -2329,13 +2368,13 @@ watch(advancedOpen, (isOpen) => {
                     <details class="provider-guides">
                       <summary class="provider-guides-summary">
                         <BookOpen :size="14" aria-hidden="true" />
-                        <span>协议参考文档</span>
+                        <span>{{ t('协议参考文档', 'Protocol reference') }}</span>
                         <span v-if="providers.length" class="provider-guides-count">
                           {{ providers.length }}
                         </span>
                       </summary>
                       <div class="provider-guides-body">
-                        <div v-if="providersLoading" class="conn-empty">正在读取参考列表…</div>
+                        <div v-if="providersLoading" class="conn-empty">{{ t('正在读取参考列表…', 'Loading references…') }}</div>
                         <div v-else-if="providersError" class="provider-guides-err">
                           <span>{{ providersError }}</span>
                           <button
@@ -2343,10 +2382,10 @@ watch(advancedOpen, (isOpen) => {
                             class="btn btn-ghost interactive conn-mini-btn"
                             @click="loadProviders"
                           >
-                            重试
+                            {{ t('重试', 'Retry') }}
                           </button>
                         </div>
-                        <div v-else-if="providers.length === 0" class="conn-empty">暂无参考文档条目</div>
+                        <div v-else-if="providers.length === 0" class="conn-empty">{{ t('暂无参考文档条目', 'No documentation available') }}</div>
                         <div v-else class="provider-guide-list">
                           <div v-for="guide in providers" :key="guide.id" class="provider-guide-row">
                             <div class="provider-guide-info">
@@ -2363,7 +2402,7 @@ watch(advancedOpen, (isOpen) => {
                                 class="btn btn-ghost interactive conn-mini-btn"
                                 @click="applyGuideProtocol(guide.kind)"
                               >
-                                选用协议
+                                {{ t('选用协议', 'Use protocol') }}
                               </button>
                               <button
                                 v-if="guide.docs && canOpenExternal && isSafeHttpUrl(guide.docs)"
@@ -2397,16 +2436,16 @@ watch(advancedOpen, (isOpen) => {
                       v-if="editingConnectionId"
                       type="button"
                       class="btn btn-secondary interactive"
-                      @click="cancelEditConnection"
+                      @click="returnToCatalog"
                     >
-                      取消
+                      {{ t('取消', 'Cancel') }}
                     </button>
                     <button
                       type="submit"
                       class="btn btn-primary interactive"
                       :disabled="connSubmitting"
                     >
-                      {{ connSubmitting ? '保存中…' : editingConnectionId ? '保存修改' : '保存连接' }}
+                      {{ connSubmitting ? t('连接中…', 'Connecting…') : editingConnectionId ? t('保存修改', 'Save changes') : t('连接并使用', 'Connect and use') }}
                     </button>
                   </div>
                 </form>
@@ -2496,9 +2535,9 @@ watch(advancedOpen, (isOpen) => {
                       v-if="editingConnectionId"
                       type="button"
                       class="btn btn-secondary interactive"
-                      @click="cancelEditConnection"
+                      @click="returnToCatalog"
                     >
-                      取消
+                      {{ t('取消', 'Cancel') }}
                     </button>
                     <button
                       type="submit"
@@ -2539,7 +2578,7 @@ watch(advancedOpen, (isOpen) => {
                           v-model="groupForm.model"
                           type="text"
                           class="field-input mono"
-                          placeholder="例如：deepseek-chat"
+                          :placeholder="t('例如：deepseek-chat', 'Model ID from your provider')"
                         />
                       </div>
                     </div>
@@ -2590,7 +2629,7 @@ watch(advancedOpen, (isOpen) => {
                             <span class="group-member-title">{{ c.label }}</span>
                             <span class="group-member-meta">
                               {{ getConnectionKindLabel(c.kind) }}
-                              <template v-if="c.billing"> · {{ c.billing }}</template>
+                              <template v-if="c.billing"> · {{ getConnectionBillingLabel(c.billing) }}</template>
                               <template v-if="c.detail"> · {{ c.detail }}</template>
                             </span>
                           </span>
@@ -2656,9 +2695,9 @@ watch(advancedOpen, (isOpen) => {
                         v-if="editingGroupId"
                         type="button"
                         class="btn btn-secondary interactive"
-                        @click="cancelEditGroup"
+                        @click="returnToCatalog"
                       >
-                        取消
+                        {{ t('取消', 'Cancel') }}
                       </button>
                       <button
                         type="submit"
@@ -3038,6 +3077,14 @@ watch(advancedOpen, (isOpen) => {
   overflow: hidden;
 }
 
+.conn-heading, .catalog-actions { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.conn-heading .modal-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.catalog-actions .connect-search-bar { min-width: 0; flex: 1; }
+.add-gateway { white-space: nowrap; flex-shrink: 0; }
+.conn-disclosure, .conn-detail, .connect-picker { flex-shrink: 0; }
+.conn-detail .conn-disclosure-body { padding: 0; border-top: none; }
+.provider-more { align-self: center; flex-shrink: 0; font-size: 12px; }
+
 .modal-head {
   padding: 18px 20px 10px;
   border-bottom: 0;
@@ -3168,7 +3215,7 @@ watch(advancedOpen, (isOpen) => {
 }
 
 .connect-catalog-list {
-  max-height: 296px;
+  max-height: min(38vh, 320px);
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -3176,6 +3223,7 @@ watch(advancedOpen, (isOpen) => {
 }
 
 .connect-item {
+  flex: none;
   border-bottom: 0;
   border-radius: var(--radius-md);
   transition: background-color var(--dur-1) var(--ease-out);
@@ -3209,6 +3257,8 @@ watch(advancedOpen, (isOpen) => {
   color: var(--ink);
 }
 
+.connect-row-main:hover:not(:disabled),
+.connect-row-main:focus-visible { background: var(--surface-2); }
 .connect-row-label {
   font-size: 13px;
   font-weight: 500;

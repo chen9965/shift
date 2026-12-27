@@ -1,18 +1,29 @@
+import { releaseCommandTemp } from './command-scope.js';
 import { randomUUID } from 'node:crypto';
-import { executionDirectory } from './work-session.js';
-import { Store } from './store.js';
+import { executionDirectory, registerSession } from './work-session.js';
+import { Store, type CheckpointEvent } from './store.js';
 import { Connections, executable, type Runner } from './connections.js';
 import { dispatch } from './dispatch.js';
 import { Goals, GoalOutput, goalAction, type TurnOptions } from './goals.js';
 import { readHandoff, readTaskInput, type HandoffFile } from './artifacts.js';
 import type { SkillMarket } from './market.js';
-import { fail, reason, type ApprovalPolicy, type ModelSelection, type Status } from './protocol.js';
-import type { ApprovalMeta, ApprovalOutcome, Context } from './tools.js';
+import { fail, reason, type ApprovalPolicy, type ModelSelection, type Status, type StoredSession, type Data } from './protocol.js';
+import { isLocalLookup, type ApprovalMeta, type ApprovalOutcome, type Context } from './tools.js';
 import {
   evaluateApproval,
   PermissionRuleStore,
   type PermissionRuleScope,
 } from './approval-policy.js';
+
+type TerminalStatus = Extract<Status, 'completed' | 'failed' | 'cancelled' | 'interrupted'>;
+type EngineTurnOptions = TurnOptions & {
+  // Internal only. A new worker, inputs and assignment share the first turn's commit.
+  newWorker?: StoredSession;
+  inputs?: Data;
+  onBegin?: (turnId: string) => void;
+  // Called synchronously after the last event, before publishing the terminal status.
+  onEnd?: (turnId: string, status: TerminalStatus, detail: string) => void;
+};
 interface Pending {
   name: string;
   detail: string;
@@ -38,7 +49,7 @@ interface Redirect {
 export class Engine {
   readonly goals: Goals;
   readonly permissionRules: PermissionRuleStore;
-  teamTools?: (session: Context['session'], turnId: string, signal: AbortSignal) => Pick<Context, 'delegateTasks' | 'collectResults' | 'fileDelivery' | 'listEmployees'>;
+  teamTools?: (session: Context['session'], turnId: string, signal: AbortSignal) => Pick<Context, 'delegateTasks' | 'collectResults' | 'fileDelivery' | 'listEmployees' | 'adaptiveWindow' | 'adaptiveReview' | 'readCandidateDiff'>;
   allowVerifyCommands?: (session: Context['session']) => boolean;
   stopDelegated?: (sessionId: string, turnId: string) => void;
   private live = new Map<string, Live>();
@@ -58,7 +69,7 @@ export class Engine {
     requestId: string,
     interrupt = false,
     override: Partial<ModelSelection> = {},
-    options: TurnOptions = {},
+    options: EngineTurnOptions = {},
   ) {
     const { connectionId, model } = override;
     const mode = options.intent === 'normal' ? undefined : options.intent;
@@ -79,7 +90,10 @@ export class Engine {
         fail(409, 'request_conflict', '这次提交的内容或模型已更改。');
       return redirect.result;
     }
-    const session = this.store.session(id);
+    const draft = options.newWorker;
+    if (draft && (draft.id !== id || !draft.teamId || draft.mode === 'isolated' || !draft.executionPath ||
+        interrupt || options.approvalPolicy || !options.onBegin)) throw new Error('Invalid worker session');
+    const session = draft ?? this.store.session(id);
     if (session.connectionId === 'external') fail(409, 'read_only', '此会话来自外部工具。');
     if (options.approvalPolicy && options.approvalPolicy !== (session.approvalPolicy ?? 'ask')) {
       this.setApprovalPolicy(id, options.approvalPolicy);
@@ -126,11 +140,19 @@ export class Engine {
       this.redirects.delete(id);
     }
   }
-  private start(id: string, text: string, requestId: string, choice: ModelSelection, selection: string | null, options: TurnOptions) {
-    const { turnId, goal } = this.store.atomic(() => {
+  private async start(id: string, text: string, requestId: string, choice: ModelSelection, selection: string | null, options: EngineTurnOptions) {
+    const begin = () => {
+      if (this.closing) fail(503, 'closing', 'Shift 正在关闭。');
+      if (options.newWorker) registerSession(this.store, options.newWorker);
+      if (options.inputs) this.store.event(id, null, 'team.inputs', options.inputs);
       const { turnId } = this.store.begin(id, requestId, text, choice, selection, options.intent, !!options.continueGoal);
-      return { turnId, goal: this.goals.attach(id, turnId, text, choice, options) };
-    });
+      const goal = this.goals.attach(id, turnId, text, choice, options);
+      options.onBegin?.(turnId);
+      return { turnId, goal };
+    };
+    const { turnId, goal } = options.newWorker
+      ? await this.store.startWorker(options.newWorker.teamId!, begin)
+      : this.store.atomic(begin);
     const live: Live = {
       controller: new AbortController(),
       turnId,
@@ -141,10 +163,10 @@ export class Engine {
       redirecting: false,
     };
     this.live.set(id, live);
-    live.done = this.execute(id, live, options.intent === 'plan', goal ? this.goals.instructions(goal) : null);
+    live.done = this.execute(id, live, options.intent === 'plan', goal ? this.goals.instructions(goal) : null, options.onEnd);
     return { turnId };
   }
-  private async execute(id: string, live: Live, plan: boolean, goal: string | null) {
+  private async execute(id: string, live: Live, plan: boolean, goal: string | null, onEnd?: EngineTurnOptions['onEnd']) {
     const turnId = live.turnId,
       signal = live.controller.signal;
     const session = this.store.session(id);
@@ -152,14 +174,56 @@ export class Engine {
     if (plan) session.mode = 'plan';
     const output = goal ? new GoalOutput() : null;
     let pendingDelta = '';
+    // Coalesce adjacent API frames without delaying tool or request barriers.
+    // A stall still flushes on the next event-loop turn.
+    let streamingApi = false;
+    let observations: CheckpointEvent[] = [];
+    let flushHandle: NodeJS.Immediate | undefined;
+    let writeError: unknown;
+    const takeObservations = () => {
+      if (flushHandle) clearImmediate(flushHandle);
+      flushHandle = undefined;
+      const batch = observations;
+      observations = [];
+      return batch;
+    };
+    const flushObservations = () => {
+      if (writeError) throw writeError;
+      if (!observations.length) return;
+      const batch = takeObservations();
+      this.store.atomic(() => {
+        for (const e of batch) this.store.event(id, turnId, e.kind, e.data, e.at);
+      });
+    };
+    const observe = (kind: string, data: CheckpointEvent['data']) => {
+      observations.push({ kind, data, at: Date.now() });
+      flushHandle ??= setImmediate(() => {
+        try { flushObservations(); }
+        catch (error) { writeError = error; }
+      });
+    };
     const ctx: Context = {
       session,
       turnId,
       signal,
       pendingTools: new Set(),
       allowVerifyCommands: this.allowVerifyCommands?.(session) ?? false,
+      checkpoint: async (kind, data) => {
+        if (writeError) throw writeError;
+        if (kind === 'tool.result') ctx.adaptiveWindow?.observe(data);
+        if (streamingApi && kind === 'tool.result' && data.ok === true && isLocalLookup(String(data.name))) {
+          observe(kind, data);
+          return;
+        }
+        await this.store.checkpoint(id, turnId, [...takeObservations(), {kind, data, at:Date.now()}], signal);
+      },
       emit: (kind, data) => {
         signal.throwIfAborted();
+        if (writeError) throw writeError;
+        if (kind === 'usage' || kind === 'route.attempt' || (streamingApi && kind === 'model')) {
+          observe(kind, data);
+          return;
+        }
         if (output && typeof data.text === 'string' && (kind === 'assistant.delta' || kind === 'assistant.message')) {
           const text = kind === 'assistant.delta' ? output.delta(data.text) : output.message(data.text);
           if (!text) {
@@ -170,15 +234,27 @@ export class Engine {
         }
         const event = kind === 'agent.activity' ? { ...data, connectionId: session.connectionId } : data;
         if (kind === 'assistant.delta') {
+          // Never push live text ahead of a preceding answer or model event.
+          if (observations.length) flushObservations();
           if (typeof event.text === 'string') pendingDelta += event.text;
           this.store.ephemeral(id, turnId, kind, event);
           return;
         }
-        if (kind === 'assistant.message') pendingDelta = '';
-        this.store.event(id, turnId, kind, event);
+        if (kind === 'assistant.message') {
+          pendingDelta = '';
+          if (streamingApi) {
+            observe(kind, event);
+            return;
+          }
+        }
+        this.store.atomic(() => {
+          flushObservations();
+          this.store.event(id, turnId, kind, event);
+        });
       },
       approve: (name, detail, meta) => {
         signal.throwIfAborted();
+        flushObservations();
         const approvalId = randomUUID();
         const policy: ApprovalPolicy = session.approvalPolicy ?? 'ask';
         const rules = this.permissionRules.forWorkspace(session.workspacePath);
@@ -219,8 +295,8 @@ export class Engine {
           return Promise.resolve({ allow: true });
         }
         return new Promise<ApprovalOutcome>((resolve) => {
-          live.decisions.set(approvalId, { name, detail, meta, choose: resolve });
           this.store.atomic(() => {
+            this.store.afterCommit(() => live.decisions.set(approvalId, { name, detail, meta, choose: resolve }));
             this.store.event(id, turnId, 'approval.request', {
               id: approvalId,
               name,
@@ -234,7 +310,8 @@ export class Engine {
         });
       },
     };
-    let state: Status = 'completed', detail = '';
+    let state: TerminalStatus = 'completed', detail = '';
+    let success: Awaited<ReturnType<typeof dispatch>>;
     try {
       await executionDirectory(this.store, session);
       signal.throwIfAborted();
@@ -256,8 +333,9 @@ export class Engine {
       };
       const assigned = await this.market.execution(session.skillId, dynamic);
       ctx.readSkillResource = assigned.read;
-      const catalog = dynamic ? this.market.findEnabled('', 12) : [];
-      if (catalog.length) {
+      // Keep discovery lazy: sending every installed description to every worker
+      // both expands the prompt and exposes unrelated local skill metadata.
+      if (dynamic) {
         ctx.findSkills = (query) => this.market.findEnabled(query);
         const loaded = new Set<string>();
         ctx.useSkill = async (id, resource) => {
@@ -269,11 +347,12 @@ export class Engine {
           return result;
         };
       }
-      const inventory = catalog.length ? 'Installed skills relevant to user tasks may be loaded with use_skill; find_skills searches the full collection. Listed entries are metadata.\n' + JSON.stringify(catalog) : '';
-      const skill = [assigned.instructions, inventory, goal].filter(Boolean).join('\n\n');
+      const skill = [assigned.instructions, goal].filter(Boolean).join('\n\n');
       signal.throwIfAborted();
-      await dispatch(ctx, this.connections, p, events, skill, this.store.dir);
+      streamingApi = !!p.baseUrl || p.kind === 'routing-group';
+      const route = await dispatch(ctx, this.connections, p, events, skill, this.store);
       signal.throwIfAborted();
+      success = route;
     } catch (e) {
       state = live.closing || live.redirecting ? 'interrupted' : signal.aborted ? 'cancelled' : 'failed';
       detail = live.closing ? '桌面已关闭。可以从现有记录继续。' : live.redirecting ? '已按新的指示停止上一轮执行。'
@@ -282,12 +361,41 @@ export class Engine {
       live.controller.abort();
       this.clearDecisions(id, live);
       await Promise.allSettled(ctx.pendingTools);
+      try {await releaseCommandTemp(signal)}
+      catch (err) {
+        state='failed';
+        detail='命令临时目录清理未完成。'+reason(err);
+      }
       this.live.delete(id);
+      let receiptError: Error | undefined;
       const next = this.store.atomic(() => {
+        if (writeError) {
+          state = 'failed';
+          detail = reason(writeError);
+        } else flushObservations();
+        if (success && state === 'completed') {
+          const {connectionId, model, actualModel, groupId} = success;
+          this.connections.recordSuccess(connectionId, actualModel);
+          if (groupId) {
+            this.connections.recordSuccess(groupId, actualModel);
+            this.store.event(id, turnId, 'route.result', {connectionId, model, actualModel, completed:true});
+          }
+        }
         if (pendingDelta) this.store.event(id, turnId, 'assistant.delta', { text: pendingDelta, snapshot: true });
-        this.store.setStatus(id, turnId, state, detail);
+        if (onEnd) {
+          // Keep the model's answer and metering even if the parent cannot save
+          // its receipt. Never publish a successful child in that case.
+          this.store.workerSavepoint(() => {
+            this.store.setStatus(id, turnId, state, detail);
+            onEnd(turnId, state, detail);
+          }, error => {
+            receiptError = new Error('无法保存任务回执：' + reason(error));
+            this.store.setStatus(id, turnId, 'failed', receiptError.message);
+          });
+        } else this.store.setStatus(id, turnId, state, detail);
         return output ? this.goals.finish(id, turnId, state, detail, output) : undefined;
       });
+      if (receiptError) throw receiptError;
       if (next) this.continueGoal(id, next);
     }
   }
@@ -310,11 +418,15 @@ export class Engine {
     return this.goals.public(id);
   }
   private clearDecisions(id: string, live: Live) {
-    for (const [key, pending] of live.decisions) {
-      this.store.event(id, live.turnId, 'approval.resolved', { id: key, allow: false });
-      pending.choose(false);
-    }
-    live.decisions.clear();
+    if (!live.decisions.size) return;
+    const pending = [...live.decisions];
+    this.store.atomic(() => {
+      for (const [key] of pending)
+        this.store.event(id, live.turnId, 'approval.resolved', { id: key, allow: false });
+      this.store.afterCommit(() => {
+        for (const [key, request] of pending) if (live.decisions.delete(key)) request.choose(false);
+      });
+    });
   }
   recheckPendingApprovals(targetSessionId?: string) {
     const entries = targetSessionId
@@ -351,7 +463,6 @@ export class Engine {
       if (resolvedList.length > 0) {
         this.store.atomic(() => {
           for (const item of resolvedList) {
-            live.decisions.delete(item.key);
             this.store.event(sid, live.turnId, 'approval.resolved', {
               id: item.key,
               allow: item.allow,
@@ -359,9 +470,12 @@ export class Engine {
               policy,
               ...(item.reason ? { reason: item.reason } : {}),
             });
-            item.pending.choose({ allow: item.allow, reason: item.reason });
           }
-          if (!live.decisions.size) this.store.setStatus(sid, live.turnId, 'running');
+          if (live.decisions.size === resolvedList.length) this.store.setStatus(sid, live.turnId, 'running');
+          this.store.afterCommit(() => {
+            for (const { key, pending, allow, reason } of resolvedList)
+              if (live.decisions.delete(key)) pending.choose({ allow, reason });
+          });
         });
       }
     }
@@ -416,23 +530,24 @@ export class Engine {
     }
 
     let savedRuleId: string | undefined;
-    if (allow && rememberRule) {
-      try {
-        const sess = live.session ?? this.store.session(id);
-        const created = this.permissionRules.add({
-          effect: 'allow',
-          pattern: rememberRule,
-          scope: rememberScope ?? 'workspace',
-          workspacePath: sess.workspacePath,
-        });
-        savedRuleId = created.id;
-      } catch (err) {
-        fail(400, 'invalid_permission_rule', reason(err));
-      }
-    }
-
-    live.decisions.delete(key);
     this.store.atomic(() => {
+      if (allow && rememberRule) {
+        try {
+          const sess = live.session ?? this.store.session(id);
+          const prior = this.permissionRules.list();
+          const created = this.permissionRules.add({
+            effect: 'allow',
+            pattern: rememberRule,
+            scope: rememberScope ?? 'workspace',
+            workspacePath: sess.workspacePath,
+          });
+          if (!prior.some(rule => rule.id === created.id))
+            this.store.onRollback(() => this.permissionRules.remove(created.id));
+          savedRuleId = created.id;
+        } catch (err) {
+          fail(400, 'invalid_permission_rule', reason(err));
+        }
+      }
       this.store.event(id, live.turnId, 'approval.resolved', {
         id: key,
         allow,
@@ -440,9 +555,11 @@ export class Engine {
         ...(allow && rememberRule ? { rememberRule, ruleId: savedRuleId } : {}),
         ...(!allow && feedback ? { reason: feedback } : {}),
       });
-      if (!live.decisions.size) this.store.setStatus(id, live.turnId, 'running');
+      if (live.decisions.size === 1) this.store.setStatus(id, live.turnId, 'running');
+      this.store.afterCommit(() => {
+        if (live.decisions.delete(key)) pending.choose({ allow, reason: !allow ? feedback : undefined });
+      });
     });
-    pending.choose({ allow, reason: !allow ? feedback : undefined });
     if (allow && rememberPolicy) this.setApprovalPolicy(id, rememberPolicy);
     else if (allow && rememberRule) this.recheckPendingApprovals(id);
     return { accepted: true, ...(savedRuleId ? { ruleId: savedRuleId } : {}) };
