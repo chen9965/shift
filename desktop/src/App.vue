@@ -220,6 +220,7 @@ const inspectorTab = ref<InspectorTab>('diff');
 const diffData = ref<SessionDiff | null>(null);
 let diffRequest = 0;
 const applicationLabel = computed(() => {
+  if (diffData.value?.arenaDelivery === 'changed') return '无法确认与 Arena 终审版本一致，请恢复原版本或重新验收';
   switch (diffData.value?.applicationStatus) {
     case 'applied': return '已应用到主工作区';
     case 'changed': return '曾应用，当前分支、文件或暂存区已变化';
@@ -227,6 +228,7 @@ const applicationLabel = computed(() => {
     default: return '';
   }
 });
+const manualCandidate = computed(() => diffData.value?.arenaDelivery === 'manual');
 const diffLoading = ref(false);
 const diffError = ref<string | null>(null);
 const selectedDiffFile = ref<string | null>(null);
@@ -2835,7 +2837,8 @@ async function handleApplyIsolatedDiff(): Promise<void> {
     !activeSession.value ||
     activeSession.value.mode !== 'isolated' ||
     !diffData.value?.baseline ||
-    diffData.value.applicationStatus ||
+    diffData.value.arenaDelivery === 'changed' ||
+    applicationLabel.value ||
     diffLoading.value ||
     applyingDiff.value
   ) {
@@ -2844,7 +2847,7 @@ async function handleApplyIsolatedDiff(): Promise<void> {
   const sessionId = activeSession.value.id;
   applyingDiff.value = true;
   try {
-    const res = await shiftApi.applySessionDiff(sessionId, diffData.value.baseline);
+    const res = await shiftApi.applySessionDiff(sessionId, diffData.value.baseline, diffData.value.arenaDelivery);
     if (res.applied) {
       pushToast('已将隔离工作树改动应用到主工作区', 'done');
       if (activeSessionId.value === sessionId) await loadSessionDiff();
@@ -4337,14 +4340,15 @@ onBeforeUnmount(() => {
             >
               <div class="isolated-diff-banner-info">
                 <FileDiff :size="15" aria-hidden="true" />
-                <span>隔离工作树有 <b>{{ diffData.files.length }}</b> 个文件变更，{{ applicationLabel || '请审阅后应用' }}</span>
+                <span>隔离工作树有 <b>{{ diffData.files.length }}</b> 个文件变更，{{ applicationLabel ||
+                  (manualCandidate ? '该版本未经 Arena 终审通过，请先查看差异' : '请审阅后应用') }}</span>
               </div>
               <div class="isolated-diff-banner-actions">
                 <button type="button" class="btn btn-ghost interactive" @click="openInspector('diff')">
                   查看差异
                 </button>
                 <button
-                  v-if="diffData.baseline && !applicationLabel"
+                  v-if="diffData.baseline && !applicationLabel && !manualCandidate"
                   type="button"
                   class="btn btn-primary interactive"
                   :disabled="applyingDiff || diffLoading"
@@ -5120,12 +5124,13 @@ onBeforeUnmount(() => {
                   :disabled="applyingDiff || diffLoading"
                   @click="handleApplyIsolatedDiff"
                 >
-                  {{ applyingDiff ? '应用中…' : '应用改动' }}
+                  {{ applyingDiff ? '应用中…' : manualCandidate ? '手动应用未验收改动' : '应用改动' }}
                 </button>
               </div>
             </div>
 
             <div v-if="applicationLabel" class="diff-base-bar" role="status">{{ applicationLabel }}</div>
+            <div v-else-if="manualCandidate" class="diff-base-bar" role="status">该版本未经 Arena 终审通过，请手动核对差异和测试。</div>
             <!-- Custom Comparison Baseline Bar (for ask / plan / external sessions on Git repos) -->
             <form
               v-if="diffData?.isGit && activeSession.mode !== 'isolated'"

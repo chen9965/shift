@@ -347,6 +347,7 @@ export interface DiffFileEntry {
 }
 
 export interface SessionDiff {
+  arenaDelivery?: 'current' | 'changed' | 'manual';
   applicationStatus?: 'applied' | 'changed' | 'unverified';
   isGit: boolean;
   files: DiffFileEntry[];

@@ -264,6 +264,7 @@ async function previewPatchedTree(
   baseTree: string,
   patchFile: string,
   tempDir: string,
+  whitespaceArgs: string[],
 ): Promise<string | null> {
   const scratch = await mkdtemp(path.join(tempDir, 'recover-'));
   try {
@@ -281,7 +282,7 @@ async function previewPatchedTree(
         .join(path.delimiter),
     };
     await git(repo, ['read-tree', baseTree], env);
-    await git(repo, ['apply', '--cached', '--binary', '--', patchFile], env);
+    await git(repo, ['apply', '--cached', ...whitespaceArgs, '--binary', '--', patchFile], env);
     return (await git(repo, ['write-tree'], env)).trim() || null;
   } catch {
     return null;
@@ -314,7 +315,7 @@ async function runGitApply(original: string, args: string[]) {
   }
 }
 
-async function movedTarget(dir: string, base: string, originalRef: string) {
+export async function movedTarget(dir: string, base: string, originalRef: string) {
   const [head, ref] = (await git(dir, ['rev-parse', 'HEAD', '--symbolic-full-name', 'HEAD'])).trim().split(/\r?\n/);
   if (head !== base) return 'moved_base';
   if (ref !== originalRef) return 'moved_branch';
@@ -393,6 +394,9 @@ export async function apply(
     if (expected !== base + ':' + tree) fail(409, 'stale_patch', '补丁已更新，请重新审阅。');
     await checkTarget();
     const files = await snapshotFiles(dir, base, tree, env);
+    // Keep the reviewed bytes intact, including Markdown hard breaks. Honor reject-only policies.
+    const policy = (await git(original, ['config', '--default=warn', '--get', 'apply.whitespace'])).trim();
+    const whitespaceArgs = /^(fix|strip)$/i.test(policy) ? ['--whitespace=warn'] : [];
     let patchFile: string | null = null;
     const ensurePatch = async () => {
       if (patchFile) return patchFile;
@@ -421,6 +425,7 @@ export async function apply(
               options.acceptedIndexTree,
               candidatePatch,
               temp,
+              whitespaceArgs,
             );
             if (
               expectedStacked &&
@@ -455,9 +460,9 @@ export async function apply(
     }
     const patch = await ensurePatch();
     if (!(await stat(patch)).size) fail(409, 'empty_patch', '没有可以应用的改动。');
-    await runGitApply(original, ['apply', '--check', '--index', '--binary', '--', patch]);
+    await runGitApply(original, ['apply', '--check', '--index', ...whitespaceArgs, '--binary', '--', patch]);
     recordIntent();
-    await runGitApply(original, ['apply', '--index', '--binary', '--', patch]);
+    await runGitApply(original, ['apply', '--index', ...whitespaceArgs, '--binary', '--', patch]);
     const indexTree = (await git(original, ['write-tree'])).trim();
     return { applied: true, indexTree, files };
   });
