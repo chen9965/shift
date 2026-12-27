@@ -116,14 +116,102 @@ test('Resume rejects any new goal, workspace, model, approval or tier before ope
   }
 });
 
-test('Current selected worktree appears first, other diffs remain visible and an edited patch loses its checks',async t=>{
-  const root = await sandbox(t);
+async function createRepo(root) {
   const dir = path.join(root,'repo');
   const git = (...args) => execFileSync('git',args,{cwd:root,windowsHide:true});
   git('init','--quiet','-b','fixture','repo');
   await writeFile(path.join(dir,'file.txt'),'initial\n');
   git('-C',dir,'add','file.txt');
   git('-C',dir,'-c','user.name=Fixture','-c','user.email=fixture@invalid','-c','commit.gpgsign=false','commit','-qm','fixture');
+  return dir;
+}
+
+// The engine publishes completion before Teams finishes checking the Git snapshots.
+// Intervene at that boundary, without relying on how long Git takes on the host.
+function onModelCompletion(runtime, taskId, action) {
+  let sessionId;
+  const listener = event => {
+    if (event.kind === 'team.assigned' && event.data.taskId === taskId) sessionId = event.sessionId;
+    if (event.sessionId === sessionId && event.kind === 'status' && event.data.status === 'completed') {
+      runtime.store.listeners.delete(listener);
+      action();
+    }
+  };
+  runtime.store.listeners.add(listener);
+}
+
+async function arenaFixture(t) {
+  let runtime, mock;
+  const root = await sandbox(t, async () => {
+    try { await runtime?.close(); }
+    finally { await mock?.close(); }
+  });
+  const workspacePath = await createRepo(root);
+  mock = await createMockModelServer({ models: ['local'] });
+  mock.setDefault(() => ({ text: 'Reviewed.\nWINNER: A\nPOLISH_NEEDED: NO' }));
+  const open = async () => {
+    runtime = await HeadlessShift.open({
+      dataDir: path.join(root, 'data'), env: { SHIFT_BASE_URL: mock.baseUrl, SHIFT_MODEL: 'local' },
+    });
+    return runtime;
+  };
+  await open();
+  const options = { goal: 'Review', workspacePath, preset: 'arena-fast', connectionId: 'Shift Custom (env)' };
+  return { mock, runtime, open, options };
+}
+
+test('Arena shutdown during final review leaves only the judge to resume', {timeout: 60000}, async t => {
+  const { mock, runtime, open, options } = await arenaFixture(t);
+  const closed = Promise.withResolvers();
+  onModelCompletion(runtime, 'judge_fast', () => closed.resolve(runtime.close()));
+  const { runId } = await runtime.runParallel({ ...options, wait: false });
+  await closed.promise;
+
+  const reopened = await open();
+  const saved = reopened.teams.get(runId);
+  const judge = saved.tasks.find(task => task.id === saved.finalArtifactTaskId);
+  assert.equal(saved.status, 'paused');
+  assert.equal(judge.status, 'interrupted');
+  assert.equal(judge.attempts.at(-1).status, 'interrupted');
+  assert.equal(saved.arenaReview, undefined);
+  assert.equal(mock.requests.length, 5);
+  const result = await reopened.resumeArena(runId);
+  assert.equal(mock.requests.length, 6);
+  // The mock never edited any files. A resumed judge still has to verify its choice.
+  assert.equal(result.arenaReview.status, 'needs-review');
+  assert.equal(result.arenaReview.checks, 0);
+  const after = reopened.teams.get(runId);
+  for (const task of saved.tasks) {
+    const attempts = after.tasks.find(other => other.id === task.id).attempts;
+    if (task === judge) assert.equal(attempts.length, 2);
+    else assert.deepEqual(attempts, task.attempts);
+  }
+});
+
+for (const taskId of ['candidate_a', 'judge_fast']) {
+  test('Arena honors a stop after model completion for ' + taskId, {timeout: 60000}, async t => {
+    const { runtime, options, mock } = await arenaFixture(t);
+    let stop;
+    const result = await runtime.runParallel({ ...options, onCreated(id) {
+      onModelCompletion(runtime, taskId, () => {
+        stop = runtime.teams.act(id, { action: 'stop', taskId, requestId: randomUUID() });
+      });
+    } });
+    assert.ok(stop);
+    await stop;
+    const run = runtime.teams.get(result.runId);
+    const stopped = run.tasks.find(task => task.id === taskId);
+    assert.equal(stopped.status, 'cancelled');
+    assert.equal(stopped.attempts.at(-1).status, 'cancelled');
+    assert.equal(stopped.attempts.at(-1).arenaTree, undefined);
+    assert.equal(run.arenaReview?.deliverySessionId, undefined);
+    assert.equal(mock.requests.length, taskId === 'candidate_a' ? 4 : 5);
+  });
+}
+
+test('Current selected worktree appears first, other diffs remain visible and an edited patch loses its checks',async t=>{
+  const root = await sandbox(t);
+  const dir = await createRepo(root);
   const runtime = await HeadlessShift.open({dataDir:path.join(root,'data'),env:{}});
   try {
     runtime.teams.prepareClose(); // No dispatch. Persist two isolated candidates as a status fixture.

@@ -1050,8 +1050,20 @@ export class Teams {
   private finish(job: Job, status: JobStatus, error: string | null, events: Event[] = [], review?: ArenaReview, tree?:string) {
     this.jobs.delete(job.sessionId);
     const run = this.get(job.runId);
-    if (review && !job.stopped && !this.closing && run.status !== 'cancelled') run.arenaReview = review;
-    if (tree) attemptFor(run,job.taskId)!.arenaTree=tree;
+    // An Arena turn can finish before the asynchronous Git checks do. A stop
+    // accepted in that window must not publish a snapshot or unblock the judge.
+    if (arenaRun(run)) {
+      if (job.stopped || run.status === 'cancelled') {
+        status = 'cancelled';
+      } else if (this.closing && status === 'completed' && job.taskId === run.finalArtifactTaskId) {
+        // As in recover(), an uncommitted final review needs an explicit resume.
+        status = 'interrupted';
+      }
+    }
+    if (status === 'completed') {
+      if (review) run.arenaReview = review;
+      if (tree) attemptFor(run, job.taskId)!.arenaTree = tree;
+    }
     this.record(run, job.taskId, status, error, events);
     this.save(run);
   }
