@@ -218,6 +218,15 @@ const teamEditor=ref<{usesPreferred:boolean;assignedSkills:string[];create:()=>P
 const inspectorOpen = ref(false);
 const inspectorTab = ref<InspectorTab>('diff');
 const diffData = ref<SessionDiff | null>(null);
+let diffRequest = 0;
+const applicationLabel = computed(() => {
+  switch (diffData.value?.applicationStatus) {
+    case 'applied': return '已应用到主工作区';
+    case 'changed': return '曾应用，当前分支、文件或暂存区已变化';
+    case 'unverified': return '曾应用，暂时无法核对主工作区';
+    default: return '';
+  }
+});
 const diffLoading = ref(false);
 const diffError = ref<string | null>(null);
 const selectedDiffFile = ref<string | null>(null);
@@ -2765,19 +2774,23 @@ async function loadSessionDiff(): Promise<void> {
   if (!activeSession.value) {
     return;
   }
+  const sessionId = activeSession.value.id;
+  const request = ++diffRequest;
   diffLoading.value = true;
   diffError.value = null;
   try {
-    const d = await shiftApi.getSessionDiff(activeSession.value.id);
+    const d = await shiftApi.getSessionDiff(sessionId);
+    if (activeSessionId.value !== sessionId || request !== diffRequest) return;
     diffData.value = d;
     reviewBaseInput.value = d.comparisonRef ?? '';
     if (selectedDiffFile.value && !d.files.some((f) => f.path === selectedDiffFile.value)) {
       selectedDiffFile.value = null;
     }
   } catch (err) {
+    if (activeSessionId.value !== sessionId || request !== diffRequest) return;
     diffError.value = err instanceof Error ? err.message : '读取工作区变更失败';
   } finally {
-    diffLoading.value = false;
+    if (request === diffRequest) diffLoading.value = false;
   }
 }
 
@@ -2822,16 +2835,19 @@ async function handleApplyIsolatedDiff(): Promise<void> {
     !activeSession.value ||
     activeSession.value.mode !== 'isolated' ||
     !diffData.value?.baseline ||
+    diffData.value.applicationStatus ||
+    diffLoading.value ||
     applyingDiff.value
   ) {
     return;
   }
+  const sessionId = activeSession.value.id;
   applyingDiff.value = true;
   try {
-    const res = await shiftApi.applySessionDiff(activeSession.value.id, diffData.value.baseline);
+    const res = await shiftApi.applySessionDiff(sessionId, diffData.value.baseline);
     if (res.applied) {
       pushToast('已将隔离工作树改动应用到主工作区', 'done');
-      void loadSessionDiff();
+      if (activeSessionId.value === sessionId) await loadSessionDiff();
     } else {
       pushToast('未能应用改动，请检查工作区是否有冲突', 'fail');
     }
@@ -4313,7 +4329,7 @@ onBeforeUnmount(() => {
               </button>
             </div>
 
-            <!-- Isolated Worktree Pending Changes Banner -->
+            <!-- Isolated worktree changes remain reviewable after application. -->
             <div
               v-if="activeSession?.mode === 'isolated' && !isSessionBusy && !isExternalSession && diffData && diffData.files.length > 0"
               class="isolated-diff-banner"
@@ -4321,17 +4337,17 @@ onBeforeUnmount(() => {
             >
               <div class="isolated-diff-banner-info">
                 <FileDiff :size="15" aria-hidden="true" />
-                <span>隔离工作树有 <b>{{ diffData.files.length }}</b> 个文件待审阅，尚未应用到主工作区</span>
+                <span>隔离工作树有 <b>{{ diffData.files.length }}</b> 个文件变更，{{ applicationLabel || '请审阅后应用' }}</span>
               </div>
               <div class="isolated-diff-banner-actions">
                 <button type="button" class="btn btn-ghost interactive" @click="openInspector('diff')">
                   查看差异
                 </button>
                 <button
-                  v-if="diffData.baseline"
+                  v-if="diffData.baseline && !applicationLabel"
                   type="button"
                   class="btn btn-primary interactive"
-                  :disabled="applyingDiff"
+                  :disabled="applyingDiff || diffLoading"
                   @click="handleApplyIsolatedDiff"
                 >
                   {{ applyingDiff ? '应用中…' : '应用到主工作区' }}
@@ -5095,12 +5111,13 @@ onBeforeUnmount(() => {
                   v-if="
                     activeSession.mode === 'isolated' &&
                     diffData?.baseline &&
+                    !applicationLabel &&
                     diffData.files.length > 0 &&
                     !isExternalSession
                   "
                   type="button"
                   class="btn btn-primary interactive"
-                  :disabled="applyingDiff"
+                  :disabled="applyingDiff || diffLoading"
                   @click="handleApplyIsolatedDiff"
                 >
                   {{ applyingDiff ? '应用中…' : '应用改动' }}
@@ -5108,6 +5125,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
+            <div v-if="applicationLabel" class="diff-base-bar" role="status">{{ applicationLabel }}</div>
             <!-- Custom Comparison Baseline Bar (for ask / plan / external sessions on Git repos) -->
             <form
               v-if="diffData?.isGit && activeSession.mode !== 'isolated'"

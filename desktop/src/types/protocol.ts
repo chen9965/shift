@@ -347,6 +347,7 @@ export interface DiffFileEntry {
 }
 
 export interface SessionDiff {
+  applicationStatus?: 'applied' | 'changed' | 'unverified';
   isGit: boolean;
   files: DiffFileEntry[];
   patch: string;

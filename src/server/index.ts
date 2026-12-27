@@ -509,8 +509,10 @@ export async function startShift(options: ServiceOptions) {
           data = await writtenArtifact(store, s, resource[3]!);
         else if (!post && action === 'changes/preview')
           data = await previewChange(s, u.searchParams.get('path') ?? '', u.searchParams.get('baseline') ?? '', dir);
-        else if (!post && action === 'diff') data = await diff(s, dir);
-        else if (!post && action === 'legacy') data = await legacySessions(s.workspacePath);
+        else if (!post && action === 'diff') {
+          const intent = s.applied && store.db.prepare('SELECT originalRef FROM git_intents WHERE sessionId=?').get(id);
+          data = await diff(s, dir, intent ? String(intent.originalRef) : undefined);
+        } else if (!post && action === 'legacy') data = await legacySessions(s.workspacePath);
         else if (post && ['workspace', 'apply', 'review', 'review-base'].includes(action)) {
           if (engine.active(id) || busy.has(id)) fail(409, 'session_busy', '请等待当前操作结束。');
           busy.add(id);

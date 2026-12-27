@@ -205,6 +205,53 @@ test('Git apply rejects stale baseline (409 stale_patch) and dirty workspace (40
   assert.equal(await readFile(path.join(repoDir, 'edit.txt'), 'utf8'), 'version 2\n');
 });
 
+test('Apply retries verify both sides of renames, deletions, staged content and original branch', async t => {
+  const dir = await makeTempDir('shift-retry-');
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await initGitRepo(dir);
+  const id = randomUUID();
+  const iso = await isolate(dir, id);
+  const session = makeFakeSession({ id, mode: 'isolated', workspacePath: dir, ...iso });
+  const original = await readFile(path.join(dir, 'old-name.txt'));
+  await writeFile(path.join(iso.executionPath, 'new-name.txt'), original);
+  await unlink(path.join(iso.executionPath, 'old-name.txt'));
+  await unlink(path.join(iso.executionPath, 'to-delete.txt'));
+  const { baseline } = await diff(session);
+  let intents = 0;
+  const replay = () => apply(session, baseline, os.tmpdir(),
+    { originalRef: iso.originalRef, pending: null }, () => { intents++; });
+  const result = await replay();
+  session.applied = baseline;
+  assert.deepEqual((await replay()).files, result.files);
+  const unavailable = { ...session, workspacePath: path.join(dir, 'missing') };
+  assert.equal((await diff(unavailable, os.tmpdir(), iso.originalRef)).applicationStatus, 'unverified');
+  await writeFile(path.join(iso.executionPath, 'extra.txt'), 'later candidate edit\n');
+  assert.equal((await diff(session, os.tmpdir(), iso.originalRef)).applicationStatus, undefined);
+  await unlink(path.join(iso.executionPath, 'extra.txt'));
+  for (const name of ['old-name.txt', 'to-delete.txt']) {
+    await writeFile(path.join(dir, name), 'restored\n');
+    await assertRejectsApiError(replay, 409, 'applied_patch_changed');
+    assert.equal(await readFile(path.join(dir, name), 'utf8'), 'restored\n');
+    await unlink(path.join(dir, name));
+  }
+  await writeFile(path.join(dir, 'new-name.txt'), 'staged edit\n');
+  await git(dir, ['add', 'new-name.txt']);
+  await writeFile(path.join(dir, 'new-name.txt'), original);
+  await assertRejectsApiError(replay, 409, 'applied_patch_changed');
+  assert.equal(await git(dir, ['show', ':new-name.txt']), 'staged edit\n');
+  await git(dir, ['add', 'new-name.txt']);
+  await git(dir, ['switch', '-c', 'other']);
+  await assertRejectsApiError(replay, 409, 'moved_branch');
+  await git(dir, ['switch', '--detach']);
+  await assertRejectsApiError(replay, 409, 'moved_branch');
+  await git(dir, ['switch', iso.originalRef.slice('refs/heads/'.length)]);
+  await gitModule.cleanupWorktree(dir, iso.executionPath);
+  assert.equal((await replay()).applied, true);
+  await git(dir, ['commit', '-qm', 'accepted']);
+  await assertRejectsApiError(replay, 409, 'moved_base');
+  assert.equal(intents, 1);
+});
+
 test('Multi-parallel isolated branches: diffOverlap detection, stacked sequential apply, patch_conflict, and cleanupWorktree', async (t) => {
   const repoDir = await makeTempDir('shift-git-multi-');
   const tmpDir = await makeTempDir('shift-git-tmp-');
