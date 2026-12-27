@@ -4,7 +4,18 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { testOutputPassed } from '../dist/server/team-arena.js';
+import { testOutputPassed, testRunner } from '../dist/server/team-arena.js';
+
+test('Node runtime flags can precede --test, but a script argument is not a test invocation', () => {
+  for (const prefix of [
+    ['--enable-source-maps'], ['--no-warnings', '--import', './setup.mjs'],
+    ['-r', './setup.cjs'], ['--test-reporter=tap'], ['--conditions', 'development'],
+  ]) assert.equal(testRunner('node', [...prefix, '--test', 'suite.mjs']), true, prefix.join(' '));
+  for (const prefix of [
+    ['app.js'], ['--'], ['--enable-source-maps', 'app.js'], ['--import'], ['-r'],
+    ['-e', 'run()'], ['--eval=run()'], ['--run', 'build'], ['--help'],
+  ]) assert.equal(testRunner('node', [...prefix, '--test']), false, prefix.join(' '));
+});
 
 for (const reporter of ['tap', 'spec']) {
   test(`Arena requires a real Node ${reporter} pass when filters leave empty files`, async t => {

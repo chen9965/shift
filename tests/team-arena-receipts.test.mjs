@@ -54,6 +54,10 @@ test('Successful ordinary commands, stale trees and missing or failed checks can
     assert.equal(judge(pass,events).status,'needs-review');
   }
   assert.equal(judge(pass,[receipt({ok:false}),receipt()]).checks,1);
+  assert.equal(judge(pass,[receipt({ok:false}),receipt()]).status,'checks-passed');
+  assert.match(judge(pass,[receipt({checkedTree:'tree-b'})]).summary,/快照不匹配/);
+  assert.match(judge(pass,[]).summary,/缺少/);
+  assert.match(judge(pass,[receipt({testsPassed:false})]).summary,/缺少/);
   current.get('candidate_b').baseline='another-commit';
   assert.equal(judge().status,'needs-review');
   current.delete('candidate_b');

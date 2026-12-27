@@ -86,3 +86,35 @@ test('literal option keys and empty skip reasons count, and secrets still use th
   ]);
   assert.deepEqual(report.findings.map(f => f.rule), ['test-skip-added', 'secret-leak']);
 });
+
+test('only newly marking existing tests TODO weakens their checks', () => {
+  for (const next of [
+    "test.todo('adds', run);", 'test("adds", { todo: true }, run);',
+    "test('adds', { 'todo': 'pending fix' }, run);", "test('adds', t => { t.todo(); run(); });",
+  ]) {
+    const result = audit(["-test('adds', run);", '+' + next]);
+    assert.deepEqual(result.findings.map(f => [f.rule, f.line]), [['test-todo-added', 11]]);
+  }
+  const multi = audit([" test('sum', {", '-  todo: false,', '+  todo: true,', ' }, run);']);
+  assert.deepEqual(multi.findings.map(f => [f.rule, f.line]), [['test-todo-added', 12]]);
+  assert.equal(audit([
+    " test('sum', run);", "+test.todo('future');", "+test('future 2', {todo:true}, run);",
+    "-test.todo('existing', run);", "+test.todo('existing', other);",
+    "-test('adds', run);", "+test('adds', {todo: false}, run);",
+    "+// test.todo('adds', run);", "+const msg = \"test.todo('adds', run)\";",
+    " test('same', run);", "+test.todo('same');",
+  ]).verdict, 'PASS');
+});
+
+test('test context skips require a matching callback parameter and a changed line', () => {
+  for (const header of ["test('sum', t => {", "it('sum', async (t) => {", "test('sum', function (t) {"]) {
+    const result = audit([' ' + header, "+  t.skip('pending'); return;", ' });']);
+    assert.deepEqual(result.findings.map(f => [f.rule, f.line]), [['test-skip-added', 12]]);
+  }
+  assert.equal(audit(["+test('sum', ctx => { ctx.skip(); });"]).verdict, 'FAIL');
+  assert.equal(audit([
+    " test('sum', ctx => {", '   ctx.skip();', '+  t.skip();', '+  queue.skip();',
+    '+  obj.ctx.skip();', '+  // ctx.skip();', '+  const msg = "ctx.skip()";',
+    '+  items.map(ctx => { ctx.skip(); });', ' });', '+ctx.skip();',
+  ]).verdict, 'PASS');
+});

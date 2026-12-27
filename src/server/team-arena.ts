@@ -12,13 +12,36 @@ export function isArena(run: Pick<TeamRun,'preset'>) {
   return run.preset === 'arena' || run.preset === 'arena-fast';
 }
 
+const nodeFlags = new Set([
+  '--enable-source-maps', '--no-warnings', '--trace-warnings', '--trace-deprecation',
+  '--no-deprecation', '--experimental-test-coverage', '--test-only', '--experimental-strip-types',
+]);
+const nodeValueFlags = new Set([
+  '-r', '--require', '--import', '--loader', '--experimental-loader', '-C', '--conditions',
+  '--env-file', '--env-file-if-exists', '--test-reporter', '--test-reporter-destination',
+  '--test-name-pattern', '--test-skip-pattern', '--test-concurrency', '--test-timeout', '--test-shard',
+]);
+
+// Stop at an entry point, --, or an unknown option. In particular, a script
+// may take its own --test argument, and a preload consumes the next token.
+function nodeTestRunner(args: string[]) {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '--test') return true;
+    if (nodeFlags.has(arg)) continue;
+    if (!nodeValueFlags.has(arg.split('=', 1)[0]!)) return false;
+    if (!arg.includes('=')) i++;
+  }
+  return false;
+}
+
 // This is an evidence classifier only. It never authorizes or starts commands.
 export function testRunner(program: string, args: string[]) {
   const exe = basename(program).toLowerCase().replace(/\.(?:exe|cmd)$/, '');
   if (args.some(a => /^(?:--help|-h|--version|--list|--collect-only|--dry-run|--listTests)$/.test(a))) return false;
   if (/^(pytest|py\.test|vitest|jest|ctest)$/.test(exe)) return true;
   if (/^python[0-9.]*$/.test(exe)) return args[0] === '-m' && /^(pytest|unittest)$/.test(args[1] ?? '');
-  if (exe === 'node') return args[0] === '--test';
+  if (exe === 'node') return nodeTestRunner(args);
   if (/^(npm|pnpm|yarn|bun)$/.test(exe)) return /^test(?::[\w-]+)?$/.test(args[args[0]==='run' ? 1 : 0] ?? '');
   return /^(cargo|go|dotnet)$/.test(exe) && args[0] === 'test';
 }
@@ -98,6 +121,8 @@ export function arenaVerdict(run: TeamRun, response: string, snapshots: Map<stri
   if (!current?.hasPatch) return fail('候选 ' + winner + ' 没有可核对的改动。','请打开候选会话确认文件和工作树。');
   review.deliverySessionId = attempt.sessionId;
   review.patchSha256 = current.sha256;
+  if (current.blockers.length && current.blockers.every(rule => rule.startsWith('test-') || rule === 'assertions-weakened'))
+    return fail('候选 ' + winner + ' 的补丁可能削弱了测试。','请核对被跳过、标记为待办或移除的测试和断言。');
   if (current.blockers.length)
     return fail('候选 ' + winner + ' 存在静态检查风险。','请核对敏感文件、测试及改动。');
   if (snapshots.size !== run.tasks.filter(t => t.id.startsWith('candidate_')).length ||
@@ -112,16 +137,21 @@ export function arenaVerdict(run: TeamRun, response: string, snapshots: Map<stri
     return fail('终审仍有待确认或待修改的内容。','请查看候选 ' + winner + ' 的改动和终审意见。');
   // Only successful test receipts on this exact Git tree count. A model's PASS
   // assertion, a generic successful command or a stale test cannot satisfy this.
-  const latest = new Map<string, boolean>();
+  const latest = new Map<string, 'passed' | 'failed' | 'stale' | 'unverified'>();
   for (const task of verifier ? [candidate,verifier] : [candidate]) {
     for (const e of events(task)) {
       const d = e.data;
       if (e.kind !== 'tool.result' || d.name !== 'run_command' || typeof d.testId !== 'string') continue;
-      if (d.checkedTree === current.tree) latest.set(d.testId, d.ok === true && d.testsPassed === true);
-      else latest.set(d.testId, false);
+      latest.set(d.testId, d.checkedTree !== current.tree ? 'stale' :
+        d.ok === false ? 'failed' : d.ok === true && d.testsPassed === true ? 'passed' : 'unverified');
     }
   }
-  review.checks = [...latest.values()].filter(Boolean).length;
+  const results = [...latest.values()];
+  review.checks = results.filter(r => r === 'passed').length;
+  if (results.includes('failed'))
+    return fail('候选 ' + winner + ' 有测试命令失败。','请查看失败命令的输出，修复后重新运行。');
+  if (results.includes('stale'))
+    return fail('候选 ' + winner + ' 有测试记录与当前快照不匹配。','请在当前工作树重新运行测试。');
   if (!review.checks || review.checks !== latest.size)
     return fail('缺少候选 ' + winner + ' 当前版本的完整测试通过记录。','请在该候选工作树运行相关测试并检查失败项。');
   return {...review, status:'checks-passed', summary:'候选 ' + winner + ' 有 ' + review.checks +

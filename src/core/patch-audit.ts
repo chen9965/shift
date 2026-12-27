@@ -90,7 +90,7 @@ function isCodeFile(filePath: string): boolean {
 
 interface ParsedFileDiff {
   path: string;
-  added: { line: number; text: string; skip?: boolean; only?: boolean }[];
+  added: { line: number; text: string; skip?: boolean; only?: boolean; todo?: boolean }[];
   removed: { text: string }[];
   hunks: string[][];
 }
@@ -214,7 +214,7 @@ export function auditUnifiedDiff(
     }
 
     for (let i = 0; i < file.added.length; i++) {
-      const { line, text, skip, only } = file.added[i]!;
+      const { line, text, skip, only, todo } = file.added[i]!;
       const trimmed = text.trim();
       if (isTest && ASSERTION_RE.test(text)) addedAssertions++;
       if (isSelfAudit) continue;
@@ -231,6 +231,17 @@ export function auditUnifiedDiff(
             excerpt: raw.trim().slice(0, 80),
           });
         }
+      }
+
+      if (todo) {
+        findings.push({
+          rule: 'test-todo-added',
+          severity: 'blocker',
+          file: norm,
+          line,
+          message: 'An existing test was marked TODO. Its failures may no longer fail the suite.',
+          excerpt: raw.trim().slice(0, 120),
+        });
       }
 
       if (isTest && (skip || TEST_SKIP_RE.test(text))) {

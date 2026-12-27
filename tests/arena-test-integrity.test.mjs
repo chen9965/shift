@@ -35,7 +35,7 @@ test('other', () => {});
   delete process.env.NODE_TEST_CONTEXT;
   t.after(() => { if (parent !== undefined) process.env.NODE_TEST_CONTEXT = parent; });
 
-  async function check(pattern, expectedPass, blockers) {
+  async function check(pattern, expectedPass, blockers, rerunFull = false) {
     const events = [];
     const snapshot = await candidateSnapshot(session);
     const ctx = { session, signal: new AbortController().signal, approve: async () => true,
@@ -47,15 +47,31 @@ test('other', () => {});
     assert.equal(receipt.checkedTree, snapshot.tree);
     assert.equal(receipt.testsPassed, expectedPass);
     assert.deepEqual(snapshot.blockers, blockers);
+    if (rerunFull) {
+      const args = ['--enable-source-maps', '--test', '--test-reporter=tap', 'sum.test.mjs'];
+      const full = JSON.parse(await runTool(ctx, 'run_command', { program: process.execPath, args }));
+      assert.equal(full.exitCode, 1);
+      assert.match(full.stdout, /not ok 1 - adds/);
+    }
     const candidate = { id: 'candidate_a', attempts: [{ sessionId: 'a', arenaTree: snapshot.tree }] };
     const run = { preset: 'arena-fast', mode: 'ask', arenaBaseline: baseline, tasks: [candidate] };
     const verdict = arenaVerdict(run, 'WINNER: A\nPOLISH_NEEDED: NO',
       new Map([[candidate.id, snapshot]]), () => events);
-    assert.equal(verdict.status, expectedPass && !blockers.length ? 'checks-passed' : 'needs-review');
+    assert.equal(verdict.status, expectedPass && !blockers.length && !rerunFull ? 'checks-passed' : 'needs-review');
+    if (blockers.length) assert.match(verdict.summary, /削弱了测试/);
+    if (rerunFull) {
+      assert.equal(verdict.checks, 1);
+      assert.match(verdict.summary, /测试命令失败/);
+    }
   }
 
   await writeFile(join(dir, 'sum.mjs'), 'export const sum = (a, b) => b - a;\n');
   await check('missing', false, []);
+  await check('other', true, [], true);
+  await writeFile(suite, original.replace("test('adds'", "test.todo('adds'"));
+  await check('adds|other', true, ['test-todo-added']);
+  await writeFile(suite, original.replace("'adds', () => {", "'adds', t => { t.skip(); return;"));
+  await check('adds|other', true, ['test-skip-added']);
   await writeFile(suite, original.replace("'adds',", "'adds', { skip: true },"));
   await check('adds|other', true, ['test-skip-added']);
   await writeFile(suite, original.replaceAll('  assert.', '  // assert.'));
