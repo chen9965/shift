@@ -1,6 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { mkdir } from 'node:fs/promises';
+import { nodeTestDiff } from './node-test-diff.js';
 import { execOk } from './shell.js';
 import { git, gitExclusions, withGitSnapshot } from './git-index.js';
 
@@ -89,8 +90,9 @@ function isCodeFile(filePath: string): boolean {
 
 interface ParsedFileDiff {
   path: string;
-  added: { line: number; text: string }[];
+  added: { line: number; text: string; skip?: boolean; only?: boolean }[];
   removed: { text: string }[];
+  hunks: string[][];
 }
 
 function parseDiffByFile(patch: string): ParsedFileDiff[] {
@@ -101,7 +103,7 @@ function parseDiffByFile(patch: string): ParsedFileDiff[] {
   for (const rawLine of patch.split(/\r?\n/)) {
     if (rawLine.startsWith('diff --git ')) {
       const match = /^diff --git a\/(.+?) b\/(.+)$/.exec(rawLine);
-      current = { path: match ? match[2]! : '', added: [], removed: [] };
+      current = { path: match ? match[2]! : '', added: [], removed: [], hunks: [] };
       files.push(current);
       newLine = 0;
       continue;
@@ -115,16 +117,20 @@ function parseDiffByFile(patch: string): ParsedFileDiff[] {
       continue;
     }
     if (rawLine.startsWith('@@ ')) {
+      current.hunks.push([]);
       const hunk = /\+(\d+)(?:,\d+)?/.exec(rawLine);
       newLine = hunk ? Number(hunk[1]) : 0;
       continue;
     }
     if (rawLine.startsWith('+') && !rawLine.startsWith('+++')) {
       current.added.push({ line: newLine || 1, text: rawLine.slice(1) });
+      current.hunks.at(-1)?.push(rawLine);
       newLine++;
     } else if (rawLine.startsWith('-') && !rawLine.startsWith('---')) {
       current.removed.push({ text: rawLine.slice(1) });
+      current.hunks.at(-1)?.push(rawLine);
     } else if (!rawLine.startsWith('\\')) {
+      if (rawLine.startsWith(' ')) current.hunks.at(-1)?.push(rawLine);
       newLine++;
     }
   }
@@ -189,14 +195,17 @@ export function auditUnifiedDiff(
     }
   }
 
-  for (const file of parsed) {
-    const norm = file.path.replace(/\\/g, '/');
+  for (const source of parsed) {
+    const norm = source.path.replace(/\\/g, '/');
     if (!norm) continue;
     const isTest = isTestFile(norm);
     const isSelfAudit = norm.endsWith('patch-audit.ts') || norm.endsWith('patch-audit.test.mjs');
+    // Only the test rules see masked code. Scan the original patch for secrets
+    // and placeholders, and always show the original line in findings.
+    const file = isTest && /\.[cm]?[jt]sx?$/i.test(norm) ? nodeTestDiff(source) : source;
 
-    addedLines += file.added.length;
-    removedLines += file.removed.length;
+    addedLines += source.added.length;
+    removedLines += source.removed.length;
 
     let addedAssertions = 0;
     let removedAssertions = 0;
@@ -205,43 +214,44 @@ export function auditUnifiedDiff(
     }
 
     for (let i = 0; i < file.added.length; i++) {
-      const { line, text } = file.added[i]!;
+      const { line, text, skip, only } = file.added[i]!;
       const trimmed = text.trim();
       if (isTest && ASSERTION_RE.test(text)) addedAssertions++;
       if (isSelfAudit) continue;
 
+      const raw = source.added[i]!.text;
       for (const secret of SECRET_PATTERNS) {
-        if (secret.re.test(text) && !/mock|dummy|example|fake|test-key|placeholder/i.test(text)) {
+        if (secret.re.test(raw) && !/mock|dummy|example|fake|test-key|placeholder/i.test(raw)) {
           findings.push({
             rule: 'secret-leak',
             severity: 'blocker',
             file: norm,
             line,
             message: `Possible hardcoded secret (${secret.name}) detected in added code.`,
-            excerpt: trimmed.slice(0, 80),
+            excerpt: raw.trim().slice(0, 80),
           });
         }
       }
 
-      if (isTest && TEST_SKIP_RE.test(text)) {
+      if (isTest && (skip || TEST_SKIP_RE.test(text))) {
         findings.push({
           rule: 'test-skip-added',
           severity: 'blocker',
           file: norm,
           line,
           message: 'Test skip directive added — could silently hide failing tests.',
-          excerpt: trimmed.slice(0, 120),
+          excerpt: raw.trim().slice(0, 120),
         });
       }
 
-      if (isTest && TEST_ONLY_RE.test(text)) {
+      if (isTest && (only || TEST_ONLY_RE.test(text))) {
         findings.push({
           rule: 'test-only-added',
           severity: 'blocker',
           file: norm,
           line,
           message: 'Focused `.only` test directive added — disables all sibling tests.',
-          excerpt: trimmed.slice(0, 120),
+          excerpt: raw.trim().slice(0, 120),
         });
       }
 
@@ -267,14 +277,14 @@ export function auditUnifiedDiff(
         });
       }
 
-      if (PLACEHOLDER_SLOP_RE.test(text)) {
+      if (PLACEHOLDER_SLOP_RE.test(raw)) {
         findings.push({
           rule: 'placeholder-slop',
           severity: 'blocker',
           file: norm,
           line,
           message: 'Incomplete placeholder or truncated code comment detected.',
-          excerpt: trimmed.slice(0, 120),
+          excerpt: raw.trim().slice(0, 120),
         });
       }
 

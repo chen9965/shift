@@ -25,6 +25,15 @@ export function testRunner(program: string, args: string[]) {
 
 export function testOutputPassed(output: string) {
   const plain = output.replace(/\x1b\[[\d;]*m/g, '');
+  // Node counts files that matched no tests as passes. Only discount top-level
+  // file results: another file in the same run may have run real tests.
+  const nodePass = [...plain.matchAll(/^([#ℹ]) pass (\d+)[ \t]*$/gm)].at(-1);
+  if (nodePass) {
+    const files = nodePass[1] === '#'
+      ? /^(?:1\.\.0\r?\n# Subtest: .+\r?\nok \d+ - .+|ok \d+ - .+\.[cm]?[jt]s)$/gim
+      : /^✔ .+\.[cm]?[jt]s \([\d.]+ms\)$/gim;
+    if (Number(nodePass[2]) <= (plain.match(files)?.length ?? 0)) return false;
+  }
   if (/(?:^(?:#|ℹ) fail [1-9]\d*|\b[1-9]\d* failed\b|^FAIL(?:\s|$)|^FAILED[\s(])/im.test(plain)) return false;
   return /(?:^(?:#|ℹ) pass [1-9]\d*\s*$|\b[1-9]\d* passed\b|^Ran [1-9]\d* tests? in |^ok\s+\S+\s+(?:\d+[\d.]*s|\(cached\))|^Passed!.*Passed:\s*[1-9]|100% tests passed, 0 tests failed out of [1-9])/m.test(plain);
 }
