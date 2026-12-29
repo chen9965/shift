@@ -88,7 +88,7 @@ npx -y https://github.com/chen9965/shift/releases/download/v0.4.0/shift-run-cli-
 
 可复用已登录的原生 CLI，或在启动 Claude Code 的环境中设置服务商密钥。请勿把密钥写入 JSON。[v0.4.0](https://github.com/chen9965/shift/blob/v0.4.0/src/mcp/runtime.ts) 自动识别 `DEEPSEEK_API_KEY`、`OPENROUTER_API_KEY`、`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY` 和 `AIMLAPI_API_KEY`。感谢 [@NikolayAIML](https://github.com/NikolayAIML) 在 [PR #5](https://github.com/chen9965/shift/pull/5) 中加入 AI/ML API 环境变量支持，并将其列入常用服务商。
 
-**v0.4.0 之后的源码构建** · 开始前请调用 `shift_connections`。OpenRouter、AI/ML API 和新增中转预设需要明确指定连接 ID、唯一名称或已保存的默认连接。只有一条连接或账户组含有此类连接时也适用。可在 `shift arena` 中传入 `--connection "OpenRouter (env)"`，或将 MCP 的 `connectionId` 设为 `shift_connections` 返回的 ID。请使用同一数据目录。若 `recommended` 为空，请先选择连接。
+**v0.4.0 之后的源码构建** · 开始前请调用 `shift_connections`。OpenRouter、AI/ML API、[MartLLM](https://martllm.com)（`MARTLLM_API_KEY`）和新增中转预设需要明确指定连接 ID、唯一名称或已保存的默认连接。只有一条连接或账户组含有此类连接时也适用。可在 `shift arena` 中传入 `--connection "OpenRouter (env)"`，或将 MCP 的 `connectionId` 设为 `shift_connections` 返回的 ID。请使用同一数据目录。若 `recommended` 为空，请先选择连接。
 
 无界面运行优先使用明确指定的连接，其次使用已保存的默认连接。默认连接不可用时需重新选择。两者均未指定时，依次考虑符合条件且使用 `SHIFT_API_KEY` 的自定义连接、DeepSeek、OpenAI、Anthropic、Gemini 直连预设、其他已配置 API、账户组及已有模型的原生客户端。同级并列需明确选择，仅覆盖模型名不会改变连接。详见[服务商准入规范](docs/provider-policy.md#中文)。
 

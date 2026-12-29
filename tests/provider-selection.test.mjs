@@ -49,7 +49,7 @@ test('only approved preset roots and protocols get automatic priority', () => {
   assert.equal(priorities.size, 4);
 });
 
-for (const key of ['AIMLAPI_API_KEY', 'OPENROUTER_API_KEY']) {
+for (const key of ['AIMLAPI_API_KEY', 'OPENROUTER_API_KEY', 'MARTLLM_API_KEY']) {
   test(key + ' remains visible but needs an explicit selection, including after restart', async t => {
     const open = await fixture(t, { [key]: 'offline-test-key' });
     let runtime = await open();
