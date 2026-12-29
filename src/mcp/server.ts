@@ -1,5 +1,5 @@
 import readline from 'node:readline';
-import { HeadlessShift, type HeadlessShiftOptions, type RunStatusPayload } from './runtime.js';
+import { HeadlessShift, previewPrefix, type HeadlessShiftOptions, type RunStatusPayload } from './runtime.js';
 
 interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -170,7 +170,7 @@ export function formatRunMarkdown(result: RunStatusPayload): string {
         ...d.files.map((f) => `- \`${f.status}\` ${f.path}`),
         '',
         '```diff',
-        d.patch.slice(0, 16000),
+        previewPrefix(d.patch, 16000),
         '```',
         ...(d.truncated || d.patch.length > 16000 ? ['Diff preview truncated. Inspect the worktree before applying.'] : []),
       );
