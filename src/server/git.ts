@@ -80,6 +80,7 @@ interface Diff {
   truncated: boolean;
   baseline: string | null;
   comparisonRef: string | null;
+  applicationStatus?: 'applied' | 'changed' | 'unverified';
 }
 const empty: Diff = {
   isGit: false, files: [], patch: '', truncated: false, baseline: null, comparisonRef: null,
@@ -129,7 +130,7 @@ export async function resolveReviewBase(s: StoredSession, ref: string | null) {
     throw e;
   }
 }
-export async function diff(s: StoredSession, tmp = os.tmpdir()): Promise<Diff> {
+export async function diff(s: StoredSession, tmp = os.tmpdir(), originalRef?: string): Promise<Diff> {
   const dir = s.executionPath;
   if (!dir || !(await rootOf(dir))) return { ...empty };
   const base = s.baseline || (await baseOf(dir));
@@ -150,9 +151,23 @@ export async function diff(s: StoredSession, tmp = os.tmpdir()): Promise<Diff> {
     } finally {
       await file.close();
     }
+    const baseline = base + ':' + tree;
+    let applicationStatus: Diff['applicationStatus'];
+    if (s.mode === 'isolated' && s.applied === baseline) {
+      applicationStatus = 'unverified';
+      if (originalRef && s.workspacePath) {
+        try {
+          const moved = await movedTarget(s.workspacePath, base, originalRef);
+          const matches = !moved && await matchesPatch(s.workspacePath, tree, files, env);
+          applicationStatus = matches ? 'applied' : 'changed';
+        } catch {
+          // Keep the isolated diff readable if the original checkout is unavailable.
+        }
+      }
+    }
     return {
       isGit: true, files, patch, truncated: size > 450000,
-      baseline: base + ':' + tree, comparisonRef: s.baseline,
+      baseline, comparisonRef: s.baseline, applicationStatus,
     };
   });
 }
@@ -249,6 +264,7 @@ async function previewPatchedTree(
   baseTree: string,
   patchFile: string,
   tempDir: string,
+  whitespaceArgs: string[],
 ): Promise<string | null> {
   const scratch = await mkdtemp(path.join(tempDir, 'recover-'));
   try {
@@ -266,7 +282,7 @@ async function previewPatchedTree(
         .join(path.delimiter),
     };
     await git(repo, ['read-tree', baseTree], env);
-    await git(repo, ['apply', '--cached', '--binary', '--', patchFile], env);
+    await git(repo, ['apply', '--cached', ...whitespaceArgs, '--binary', '--', patchFile], env);
     return (await git(repo, ['write-tree'], env)).trim() || null;
   } catch {
     return null;
@@ -299,37 +315,57 @@ async function runGitApply(original: string, args: string[]) {
   }
 }
 
-async function idempotentApplyResult(
-  s: StoredSession,
-  expected: string,
-  tmp: string,
-  options?: ApplyOptions,
-): Promise<ApplyResult> {
-  const original = s.workspacePath!;
-  const base = s.baseline!;
-  const expectedTree = expected.startsWith(base + ':') ? expected.slice(base.length + 1) : '';
-  const indexTree = (await currentIndexTree(original)) ?? options?.acceptedIndexTree ?? expectedTree;
-  let files: string[] = [];
-  if (s.executionPath) {
+export async function movedTarget(dir: string, base: string, originalRef: string) {
+  const [head, ref] = (await git(dir, ['rev-parse', 'HEAD', '--symbolic-full-name', 'HEAD'])).trim().split(/\r?\n/);
+  if (head !== base) return 'moved_base';
+  if (ref !== originalRef) return 'moved_branch';
+  return null;
+}
+
+// Compare only this candidate's paths. Other candidates can be staged on top.
+// Use the private object directory for the candidate tree, but the original
+// checkout's real index for both comparisons. Never run git apply on a retry.
+async function matchesPatch(dir: string, tree: string, files: Diff['files'], env?: NodeJS.ProcessEnv) {
+  const paths = new Set(touchedFiles(files));
+  if (!paths.size) return false;
+  const args = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z'];
+  const indexEnv = env && { ...env, GIT_INDEX_FILE: process.env.GIT_INDEX_FILE };
+  const staged = await git(dir, [...args, '--cached', tree, '--', '.'], indexEnv);
+  if (staged.split('\0').some(file => paths.has(file))) return false;
+  const unstaged = await git(dir, [...args, '--', '.']);
+  if (unstaged.split('\0').some(file => paths.has(file))) return false;
+  // A restored deletion (including a rename source) is now untracked, so
+  // neither diff above can see it. This also covers ignored files.
+  for (const file of files) {
+    const removed = file.status === 'D' ? file.path : file.status.startsWith('R') ? file.from : undefined;
+    if (!removed) continue;
     try {
-      if (await rootOf(s.executionPath)) {
-        files = await withGitSnapshot(s.executionPath, base, tmp, async (tree, _temp, env) =>
-          base + ':' + tree === expected ? snapshotFiles(s.executionPath!, base, tree, env) : [],
-        );
-      }
-    } catch {
-      files = [];
+      if (!(await lstat(path.join(dir, removed))).isDirectory()) return false;
+    } catch (e) {
+      if (!['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e;
     }
   }
-  if (!files.length && expectedTree) {
-    try {
-      await git(original, ['cat-file', '-e', expectedTree + '^{tree}']);
-      files = await snapshotFiles(original, base, expectedTree);
-    } catch {
-      // Tree object is unavailable in original repo (e.g. stacked apply followed by worktree cleanup).
-    }
+  return true;
+}
+
+async function verifyReplay(dir: string, original: string, base: string, tree: string, tmp: string): Promise<ApplyResult> {
+  const changed = () => fail(409, 'applied_patch_changed', '无法确认原补丁仍在工作区和暂存区。请核对改动，未重新写入文件。');
+  const verify = async (env?: NodeJS.ProcessEnv) => {
+    const files = parseNameStatus(await git(original, [...diffArgs, '--name-status', '-z', base, tree, '--', '.'], env));
+    if (!await matchesPatch(original, tree, files, env)) return changed();
+    const indexTree = await currentIndexTree(original);
+    if (!indexTree) return changed();
+    return { applied: true as const, indexTree, files: touchedFiles(files) };
+  };
+  // A standalone apply writes its tree into the original repository. A stacked
+  // apply may only have stored the combined tree, so rebuild the private one.
+  try {
+    await git(original, ['cat-file', '-e', tree + '^{tree}']);
+  } catch {
+    if (!(await rootOf(dir).catch(() => null))) return changed();
+    return withGitSnapshot(dir, base, tmp, (current, _, env) => current === tree ? verify(env) : changed());
   }
-  return { applied: true, indexTree, files };
+  return verify();
 }
 
 export async function apply(
@@ -342,16 +378,25 @@ export async function apply(
 ): Promise<ApplyResult> {
   if (s.mode !== 'isolated' || !s.baseline || !s.workspacePath || !s.executionPath)
     fail(409, 'isolated_required', '此会话没有独立的 Git 工作区。');
-  if (s.applied === expected) return idempotentApplyResult(s, expected, tmp, options);
   const dir = s.executionPath,
     original = s.workspacePath,
     base = s.baseline;
+  const checkTarget = async () => {
+    const moved = await movedTarget(original, base, intent.originalRef);
+    if (moved === 'moved_base') fail(409, moved, '原分支基线已改变。');
+    if (moved === 'moved_branch') fail(409, moved, '原工作区已经切换分支。');
+  };
+  if (s.applied === expected) {
+    await checkTarget();
+    return verifyReplay(dir, original, base, expected.slice(base.length + 1), tmp);
+  }
   return withGitSnapshot(dir, base, tmp, async (tree, temp, env) => {
     if (expected !== base + ':' + tree) fail(409, 'stale_patch', '补丁已更新，请重新审阅。');
-    if ((await headCommit(original)) !== base) fail(409, 'moved_base', '原分支基线已改变。');
-    if ((await git(original, ['symbolic-ref', 'HEAD'])).trim() !== intent.originalRef)
-      fail(409, 'moved_branch', '原工作区已经切换分支。');
+    await checkTarget();
     const files = await snapshotFiles(dir, base, tree, env);
+    // Keep the reviewed bytes intact, including Markdown hard breaks. Honor reject-only policies.
+    const policy = (await git(original, ['config', '--default=warn', '--get', 'apply.whitespace'])).trim();
+    const whitespaceArgs = /^(fix|strip)$/i.test(policy) ? ['--whitespace=warn'] : [];
     let patchFile: string | null = null;
     const ensurePatch = async () => {
       if (patchFile) return patchFile;
@@ -380,6 +425,7 @@ export async function apply(
               options.acceptedIndexTree,
               candidatePatch,
               temp,
+              whitespaceArgs,
             );
             if (
               expectedStacked &&
@@ -414,9 +460,9 @@ export async function apply(
     }
     const patch = await ensurePatch();
     if (!(await stat(patch)).size) fail(409, 'empty_patch', '没有可以应用的改动。');
-    await runGitApply(original, ['apply', '--check', '--index', '--binary', '--', patch]);
+    await runGitApply(original, ['apply', '--check', '--index', ...whitespaceArgs, '--binary', '--', patch]);
     recordIntent();
-    await runGitApply(original, ['apply', '--index', '--binary', '--', patch]);
+    await runGitApply(original, ['apply', '--index', ...whitespaceArgs, '--binary', '--', patch]);
     const indexTree = (await git(original, ['write-tree'])).trim();
     return { applied: true, indexTree, files };
   });

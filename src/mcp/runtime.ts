@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { headCommit } from '../core/worktree.js';
+import { inspectDelivery, originalRef } from '../server/arena-delivery.js';
 import { Store } from '../server/store.js';
 import { Connections } from '../server/connections.js';
 import { ENV_PROVIDER_PRESETS, type EnvPreset } from '../server/provider-presets.js';
@@ -11,7 +11,7 @@ import { SkillMarket } from '../server/market.js';
 import { Engine } from '../server/engine.js';
 import { Teams } from '../server/teams.js';
 import { diff } from '../server/git.js';
-import { candidateSnapshot, isArena } from '../server/team-arena.js';
+import { isArena } from '../server/team-arena.js';
 import type { ApprovalPolicy, Connection, SecretStorage } from '../server/protocol.js';
 import type { TeamPreset, TeamRun } from '../shared/team.js';
 import { parseVerdictFromRun, type VerdictData } from '../shared/verdict.js';
@@ -424,28 +424,9 @@ export class HeadlessShift {
     const arena = isArena(run);
     let arenaReview = run.arenaReview ?? null;
     const selected = arenaReview?.deliverySessionId;
-    let reviewValidity: RunStatusPayload['reviewValidity'] = selected ? 'unavailable' : 'not-applicable';
-    let application: RunStatusPayload['application'] = selected ? 'unknown' : 'not-applicable';
-    let selectedTree: string | null = null;
-    if (selected && arenaReview?.patchSha256) {
-      try {
-        const task = run.tasks.find(t => t.attempts.at(-1)?.sessionId === selected);
-        const session = this.store.session(selected);
-        if (task?.status === 'completed' && session.teamId === run.id &&
-            task.id === 'candidate_' + arenaReview.winner?.toLowerCase()) {
-          const snapshot = await candidateSnapshot(session);
-          selectedTree = snapshot.baseline + ':' + snapshot.tree;
-          application = session.applied === selectedTree ? 'applied' : 'unapplied';
-          reviewValidity = snapshot.hasPatch && arenaReview.patchSha256 === snapshot.sha256 &&
-            snapshot.baseline === run.arenaBaseline && snapshot.tree === task.attempts.at(-1)?.arenaTree &&
-            run.workspacePath && !path.relative(run.workspacePath, await realpath(run.workspacePath)) &&
-            await headCommit(run.workspacePath) === snapshot.baseline
-              ? 'current' : 'changed';
-        }
-      } catch {
-        // An absent worktree cannot substantiate an old review.
-      }
-    }
+    const delivery = await inspectDelivery(this.store, run);
+    let { validity: reviewValidity, application } = delivery;
+    const selectedTree = delivery.baseline;
     const diffs: RunDiffArtifact[] = [];
     if (includeDiff && run.workspacePath) {
       const writeTasks = run.tasks.filter(t => t.access !== 'read' && t.attempts.at(-1)?.sessionId);
@@ -463,7 +444,8 @@ export class HeadlessShift {
               path.relative(session.executionPath, await realpath(session.executionPath)))) {
             throw new Error('Independent worktree unavailable.');
           }
-          const d = await diff(session, tmpDir);
+          const d = (selected === sid && delivery.preview) ||
+            await diff(session, tmpDir, session.applied ? originalRef(this.store, sid) : undefined);
           if (arena && !d.isGit) throw new Error('Candidate worktree unavailable.');
           if (selected === sid && selectedTree && selectedTree !== d.baseline) {
             reviewValidity = 'changed';
@@ -471,7 +453,8 @@ export class HeadlessShift {
           }
           if (arena || (d.isGit && d.files.length > 0)) {
             diffs.push({ ...base, files: d.files, patch: d.patch, truncated: d.truncated,
-              ...(arena ? { selected: sid === selected, applied: !!d.baseline && session.applied === d.baseline } : {}) });
+              ...(arena ? { selected: sid === selected,
+                applied: d.applicationStatus === 'unverified' ? null : d.applicationStatus === 'applied' } : {}) });
           }
         } catch {
           if (selected === sid) {

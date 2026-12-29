@@ -165,7 +165,8 @@ export function formatRunMarkdown(result: RunStatusPayload): string {
         '',
         `### ${d.title} (\`${d.taskId}\`, ${d.files.length} file(s))`,
         ...(d.selected ? ['**Selected candidate**'] : []),
-        ...(d.error ? [d.error] : d.applied !== undefined ? [d.applied ? 'Applied' : 'Not applied'] : []),
+        ...(d.error ? [d.error] : d.applied === null ? ['Application unknown'] :
+          d.applied !== undefined ? [d.applied ? 'Applied' : 'Not applied'] : []),
         ...(d.files.length || d.error ? [] : ['No changes']),
         ...d.files.map((f) => `- \`${f.status}\` ${f.path}`),
         '',

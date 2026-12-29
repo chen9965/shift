@@ -12,6 +12,7 @@ import { providerGuides } from './provider-endpoints.js';
 import { discoverMagpie } from './magpie.js';
 import { Engine } from './engine.js';
 import { Teams } from './teams.js';
+import { deliveryMode, originalRef, reviewDetails } from './arena-delivery.js';
 import { executionDirectory, openWorkSession } from './work-session.js';
 import { legacySessions } from './legacy.js';
 import { activity, activityKinds } from './activity.js';
@@ -287,7 +288,7 @@ export async function startShift(options: ServiceOptions) {
       else if (route === '/api/teams')
         data = post ? await teams.create(input, workspace) : teams.list();
       else if (resource[0] === 'teams' && resource[1] && resource.length === 2)
-        data = post ? await teams.act(resource[1], input) : teams.details(resource[1]);
+        data = post ? await teams.act(resource[1], input) : await reviewDetails(store, teams.details(resource[1]));
       else if (post && resource[0] === 'teams' && resource[1] && resource[2] === 'approval-policy' && resource.length === 3) {
         const { policy } = z.object({ policy: approvalPolicy }).strict().parse(input);
         data = teams.setApprovalPolicy(resource[1], policy);
@@ -509,8 +510,12 @@ export async function startShift(options: ServiceOptions) {
           data = await writtenArtifact(store, s, resource[3]!);
         else if (!post && action === 'changes/preview')
           data = await previewChange(s, u.searchParams.get('path') ?? '', u.searchParams.get('baseline') ?? '', dir);
-        else if (!post && action === 'diff') data = await diff(s, dir);
-        else if (!post && action === 'legacy') data = await legacySessions(s.workspacePath);
+        else if (!post && action === 'diff') {
+          const preview = await diff(s, dir, s.applied ? originalRef(store, id) : undefined);
+          const arenaDelivery = s.teamId && s.mode === 'isolated'
+            ? await deliveryMode(store, teams.get(s.teamId), s, preview.baseline) : undefined;
+          data = { ...preview, arenaDelivery };
+        } else if (!post && action === 'legacy') data = await legacySessions(s.workspacePath);
         else if (post && ['workspace', 'apply', 'review', 'review-base'].includes(action)) {
           if (engine.active(id) || busy.has(id)) fail(409, 'session_busy', '请等待当前操作结束。');
           busy.add(id);
@@ -536,7 +541,9 @@ export async function startShift(options: ServiceOptions) {
                 });
               data = result;
             } else if (action === 'apply') {
-              const { baseline } = z.object({ baseline: z.string() }).parse(input);
+              const { baseline, arenaDelivery } = z.object({
+                baseline: z.string(), arenaDelivery: z.enum(['current', 'manual']).optional(),
+              }).parse(input);
               const key = workspaceKey(s.workspacePath || '.');
               if (applying.has(key)) fail(409, 'workspace_busy', '工作区正在应用其他补丁。');
               applying.add(key);
@@ -545,6 +552,10 @@ export async function startShift(options: ServiceOptions) {
                   .prepare('SELECT originalRef,pending FROM git_intents WHERE sessionId=?')
                   .get(id);
                 if (!intent) fail(409, 'isolated_required', '此会话没有登记原分支。');
+                const run = s.teamId ? teams.get(s.teamId) : undefined;
+                const delivery = run && await deliveryMode(store, run, s, baseline);
+                if (delivery === 'changed' || (arenaDelivery && delivery !== arenaDelivery))
+                  fail(409, 'arena_stale_review', '无法确认当前补丁与 Arena 终审版本一致。请恢复终审版本或重新验收。');
                 const wsKey = s.workspacePath ? workspaceKey(s.workspacePath) : null;
                 const priorRow =
                   wsKey && s.baseline
@@ -576,6 +587,8 @@ export async function startShift(options: ServiceOptions) {
                     pending: intent.pending ? String(intent.pending) : null,
                   },
                   () => {
+                    if (delivery && run && teams.get(run.id).revision !== run.revision)
+                      fail(409, 'arena_stale_review', 'Arena 任务已更新，请刷新后重新核对。');
                     store.db
                       .prepare('UPDATE git_intents SET pending=? WHERE sessionId=?')
                       .run(baseline, id);

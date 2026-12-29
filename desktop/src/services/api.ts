@@ -501,10 +501,10 @@ export const shiftApi = {
     );
   },
 
-  applySessionDiff(sessionId: string, baseline: string): Promise<{ applied: boolean }> {
+  applySessionDiff(sessionId: string, baseline: string, arenaDelivery?: 'current' | 'manual'): Promise<{ applied: boolean }> {
     return requestApi<{ applied: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}/apply`, {
       method: 'POST',
-      body: JSON.stringify({ baseline }),
+      body: JSON.stringify({ baseline, arenaDelivery }),
     });
   },
 

@@ -157,9 +157,23 @@ test('Current selected worktree appears first, other diffs remain visible and an
     runtime.store.db.prepare('UPDATE sessions SET applied=? WHERE id=?')
       .run(run.arenaBaseline + ':' + run.tasks.find(task=>task.id==='candidate_b').attempts[0].arenaTree,
            run.arenaReview.deliverySessionId);
+    // A recorded apply alone cannot prove that the original checkout still matches.
+    const undone = await runtime.getRunStatus(run.id);
+    assert.equal(undone.application, 'unapplied');
+    assert.equal(undone.diffs[0].applied, false);
+    await writeFile(path.join(dir,'file.txt'),'candidate_b\n');
+    const original = (...args) => execFileSync('git', args, {cwd:dir, windowsHide:true});
+    original('add','file.txt');
     const applied = await runtime.getRunStatus(run.id, false);
     assert.equal(applied.application,'applied');
     assert.doesNotMatch(formatRunMarkdown(applied),/before applying/);
+    await writeFile(path.join(dir,'file.txt'),'user edit\n');
+    assert.equal((await runtime.getRunStatus(run.id, false)).application,'unapplied');
+    original('switch','-qc','other');
+    const moved = await runtime.getRunStatus(run.id, false);
+    assert.equal(moved.reviewValidity, 'changed');
+    assert.equal(moved.arenaReview.checks, 0);
+    original('switch','-q','fixture');
     await writeFile(selectedPath,'edited\n');
     const changed=await runtime.getRunStatus(run.id);
     assert.equal(changed.reviewValidity,'changed');

@@ -100,6 +100,7 @@ test('HTTP stacked apply (POST /api/sessions/:id/apply + workspace_applied): seq
   await runWriteTurn(client, s4.id, 'WRITE_BRANCH_4');
 
   const d1 = await client.getJson(`/api/sessions/${s1.id}/diff`);
+  assert.equal(d1.applicationStatus, undefined);
   const d2 = await client.getJson(`/api/sessions/${s2.id}/diff`);
   const d3 = await client.getJson(`/api/sessions/${s3.id}/diff`);
   const d4 = await client.getJson(`/api/sessions/${s4.id}/diff`);
@@ -129,6 +130,21 @@ test('HTTP stacked apply (POST /api/sessions/:id/apply + workspace_applied): seq
   // Idempotent replay of Branch 2 succeeds safely without clobbering workspace_applied.
   const a2Replay = await client.postJson(`/api/sessions/${s2.id}/apply`, { baseline: d2.baseline });
   assert.equal(a2Replay.applied, true);
+  // Both original patches are present even though neither tree equals the combined index.
+  const first = `/api/sessions/${s1.id}`;
+  const replay = () => client.post(first + '/apply', { baseline: d1.baseline });
+  assert.equal((await replay()).data?.applied, true);
+  const file = path.join(grantedRepo, 'branch-1.txt');
+  const index = await git(grantedRepo, ['write-tree']);
+  await writeFile(file, 'my unstaged edit\n');
+  const edited = await replay();
+  assert.equal(edited.status, 409);
+  assert.equal(edited.error.code, 'applied_patch_changed');
+  assert.equal(await readFile(file, 'utf8'), 'my unstaged edit\n');
+  assert.equal(await git(grantedRepo, ['write-tree']), index);
+  assert.equal((await client.getJson(first + '/diff')).applicationStatus, 'changed');
+  await writeFile(file, 'content from branch 1\n');
+  assert.equal((await client.getJson(first + '/diff')).applicationStatus, 'applied');
 
   // 3. Apply overlapping Branch 3 (also touches branch-1.txt) -> 409 patch_conflict & staged index untouched.
   const a3 = await client.post(`/api/sessions/${s3.id}/apply`, { baseline: d3.baseline });
@@ -169,6 +185,17 @@ test('HTTP stacked apply (POST /api/sessions/:id/apply + workspace_applied): seq
     .filter(Boolean)
     .sort();
   assert.deepEqual(stagedFinal, ['branch-1.txt', 'branch-2.txt', 'branch-4.txt']);
+  await unlink(file);
+  await git(grantedRepo, ['add', '-u', '--', 'branch-1.txt']);
+  const undone = await replay();
+  assert.equal(undone.status, 409);
+  assert.equal(undone.error.code, 'applied_patch_changed');
+  assert.equal((await client.getJson(first + '/diff')).applicationStatus, 'changed');
+  await assert.rejects(access(file), { code: 'ENOENT' });
+  assert.equal((await client.postJson(`/api/sessions/${s2.id}/apply`, { baseline: d2.baseline })).applied, true);
+  assert.equal((await client.getJson(`/api/sessions/${s2.id}/diff`)).applicationStatus, 'applied');
+  await git(grantedRepo, ['switch', '-c', 'other']);
+  assert.equal((await client.getJson(`/api/sessions/${s2.id}/diff`)).applicationStatus, 'changed');
 });
 
 test('GET /api/teams/:id/overlaps accurately reports cross-branch overlapping paths and involved child session IDs', async (t) => {
