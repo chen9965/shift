@@ -169,6 +169,7 @@ test('mcp: JSON-RPC handler executes initialize, tools/list, shift_connections, 
   });
   assert.ok(!solveResp.result.isError, `Unexpected MCP tool error: ${JSON.stringify(solveResp.result)}`);
   const runData = solveResp.result.structuredContent;
+  assert.equal(runData.workspacePath, null);
   assert.equal(runData.preset, 'arena-fast');
   assert.equal(runData.status, 'completed');
   assert.equal(runData.progress.done, 5);
@@ -183,6 +184,34 @@ test('mcp: JSON-RPC handler executes initialize, tools/list, shift_connections, 
   });
   assert.equal(statusResp.result.structuredContent.runId, runData.runId);
   assert.equal(statusResp.result.structuredContent.status, 'completed');
+});
+
+test('MCP distinguishes --no-workspace from an omitted default for tools and prompts', async () => {
+  const explicit = path.resolve('explicit');
+  const configured = path.resolve('configured');
+  for (const [fallback, supplied, expected] of [
+    [null, undefined, null], [null, '  ', null], [undefined, undefined, process.cwd()],
+    [configured, undefined, configured], [null, explicit, explicit], [configured, explicit, explicit],
+  ]) {
+    const handle = createMcpHandler({
+      async runParallel(options) {
+        return { status: 'running', progress: { done: 0, total: 1 }, tasks: [], diffs: [], ...options };
+      },
+    }, 'test', fallback);
+    const args = { goal: 'Compare designs', workspacePath: supplied, readOnly: true };
+    for (const name of ['shift_arena_solve', 'shift_parallel_run']) {
+      const response = await handle({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
+      assert.equal(response.result.structuredContent.workspacePath, expected);
+    }
+    const prompt = await handle({ jsonrpc: '2.0', id: 2, method: 'prompts/get',
+      params: { name: 'shift-arena-fast', arguments: args } });
+    const text = prompt.result.messages[0].content.text;
+    if (expected) assert.ok(text.includes(expected));
+    else {
+      assert.match(text, /readOnly=true/);
+      assert.doesNotMatch(text, /workspacePath=/);
+    }
+  }
 });
 
 test('cli & skills: shift mcp stdio subprocess responds cleanly and shift setup --install-skills installs valid SKILL.md', async (t) => {

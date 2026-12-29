@@ -15,6 +15,7 @@ import {
 } from '../experiments/parallel-eval/runner.mjs';
 import {
   generateReport,
+  median,
   scoreDirectory,
   wilson95,
 } from '../experiments/parallel-eval/report.mjs';
@@ -26,6 +27,33 @@ const EXPECTED_CATEGORIES = [
   'dependent-repair',
   'convergent-delivery',
 ];
+const PARALLEL_CATEGORIES = EXPECTED_CATEGORIES.filter((cat) => cat !== 'direct-small');
+
+function representativeTaskIds(categories) {
+  return categories.map((cat) => {
+    const found = tasks.find((task) => task.category === cat);
+    assert.ok(found, `Missing task for category ${cat}`);
+    return found.id;
+  });
+}
+
+function assertWorkerOverlap(t, rows, reps) {
+  for (const category of PARALLEL_CATEGORIES) {
+    for (let rep = 1; rep <= reps; rep++) {
+      const pair = rows.filter((r) => r.category === category && r.rep === rep);
+      const serial = pair.find((r) => r.arm === 'B_fixed_serial');
+      const parallel = pair.find((r) => r.arm === 'C_fixed_parallel');
+      const label = `${category} rep ${rep}`;
+      assert.ok(serial && parallel, `Missing B/C rows for ${label}`);
+      t.diagnostic(`${label}: B=${serial.wallMs}ms (peak ${serial.maxOverlapPeak}), C=${parallel.wallMs}ms (peak ${parallel.maxOverlapPeak})`);
+      assert.ok(serial.wallMs > 0 && parallel.wallMs > 0, `Missing latency for ${label}`);
+      assert.equal(serial.maxOverlapPeak, 1, `B must stay serial on ${label}`);
+      assert.equal(serial.overlapProven, false);
+      assert.ok(parallel.maxOverlapPeak >= 2, `C must overlap on ${label}`);
+      assert.equal(parallel.overlapProven, true);
+    }
+  }
+}
 
 test('Parallel Eval Baseline: all 12 frozen tasks fail on starterFiles and 100% pass on referenceFiles', async () => {
   assert.deepEqual(CATEGORIES, EXPECTED_CATEGORIES);
@@ -56,11 +84,7 @@ test('Parallel Eval E2E (--mock): freeze -> run -> resume -> score -> report acr
   });
 
   // Select 1 representative task from each of the 4 categories.
-  const selectedTasks = EXPECTED_CATEGORIES.map((cat) => {
-    const found = tasks.find((task) => task.category === cat);
-    assert.ok(found, `Missing task for category ${cat}`);
-    return found.id;
-  });
+  const selectedTasks = representativeTaskIds(EXPECTED_CATEGORIES);
 
   const protocol = await freezeStudy(studyDir, {
     reps: 1,
@@ -89,14 +113,12 @@ test('Parallel Eval E2E (--mock): freeze -> run -> resume -> score -> report acr
   assert.equal(protocolText.includes('mock-pool-key-1'), false);
   assert.equal(protocolText.includes('mock-pool-key-2'), false);
 
-  // Run full study in --mock mode through real startShift().
-  // Avoid intra-test concurrency contention on 2-vCPU CI runners during wall-clock checks.
-  const isConstrained = process.platform === 'win32' || Boolean(process.env.CI);
+  // Exercise concurrent assignments here. Measure latency separately with isolated B/C pairs.
   const firstRun = await runStudy(studyDir, {
     mock: true,
-    concurrency: isConstrained ? 1 : 2,
+    concurrency: 2,
     mockOptions: {
-      branchDelayMs: isConstrained ? 550 : 380,
+      branchDelayMs: 220,
       writeStepDelayMs: 50,
       directDelayMs: 220,
       planningSmallDelayMs: 90,
@@ -136,31 +158,7 @@ test('Parallel Eval E2E (--mock): freeze -> run -> resume -> score -> report acr
     assert.deepEqual(summary.arms[armId].acceptRateWilson95, wilson95(4, 4));
   }
 
-  // On all 3 parallelizable categories, C_fixed_parallel must achieve real peak overlap >= 2
-  // and beat B_fixed_serial on wall-clock latency, while B stays strictly serial (peak <= 1).
-  let fasterCount = 0;
-  for (const cat of ['parallel-investigate', 'dependent-repair', 'convergent-delivery']) {
-    const bRow = summary.rows.find((r) => r.category === cat && r.arm === 'B_fixed_serial');
-    const cRow = summary.rows.find((r) => r.category === cat && r.arm === 'C_fixed_parallel');
-    assert.ok(bRow && cRow, `Missing B/C rows for category ${cat}`);
-    assert.ok(bRow.maxOverlapPeak <= 1, `B_fixed_serial must stay serial on ${cat} (got peak=${bRow.maxOverlapPeak})`);
-    assert.equal(bRow.overlapProven, false);
-    assert.ok(cRow.maxOverlapPeak >= 2, `C_fixed_parallel must prove overlap >= 2 on ${cat} (got peak=${cRow.maxOverlapPeak})`);
-    assert.equal(cRow.overlapProven, true);
-    if (cRow.wallMs < bRow.wallMs) {
-      fasterCount++;
-    } else if (!isConstrained) {
-      assert.fail(`C_fixed_parallel (${cRow.wallMs}ms) must finish faster than B_fixed_serial (${bRow.wallMs}ms) on ${cat}`);
-    }
-  }
-  assert.ok(
-    fasterCount >= 2,
-    `Expected C_fixed_parallel to beat B_fixed_serial on at least 2/3 parallel categories (got ${fasterCount}/3)`,
-  );
-  assert.ok(
-    summary.paired.C_vs_B.speed.parallelCategoriesMedianSpeedup > 1.15,
-    `Expected meaningful parallel speedup C vs B, got ${summary.paired.C_vs_B.speed.parallelCategoriesMedianSpeedup}`,
-  );
+  assertWorkerOverlap(t, summary.rows, 1);
 
   // Verify Arm D planner separation: D_free_strong plans with mock-deepseek-reasoner, executes with mock-deepseek-chat.
   const dStrongRows = summary.rows.filter((r) => r.arm === 'D_free_strong');
@@ -205,8 +203,55 @@ test('Parallel Eval E2E (--mock): freeze -> run -> resume -> score -> report acr
   assert.equal(videoJson.arms.length, 5);
   assert.equal(videoJson.categories.length, 4);
   assert.ok(videoJson.highlights.peakConcurrencyC >= 2);
-  assert.ok(videoJson.highlights.speedupCvsB > 1.15);
+  assert.equal(videoJson.highlights.speedupCvsB, summary.paired.C_vs_B.speed.parallelCategoriesMedianSpeedup);
   assert.equal(videoJson.highlights.costPerAcceptedC, null);
+});
+
+test('Parallel Eval latency (--mock): fixed parallel beats serial across repeated paired runs', async (t) => {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'shift-peval-latency-')));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+
+  // One host stall can outweigh the single branch saved by parallel execution.
+  // Predeclare three pairs per category so a single outlier cannot decide its median.
+  const reps = 3;
+  const constrained = process.platform === 'win32' || Boolean(process.env.CI);
+  await freezeStudy(dir, {
+    mode: 'mock',
+    arms: ['B', 'C'],
+    taskIds: representativeTaskIds(PARALLEL_CATEGORIES),
+    reps,
+    seed: 20261205,
+    concurrency: 1,
+    timeoutSec: 60,
+    quiet: true,
+  });
+  const { summary } = await runStudy(dir, {
+    mock: true,
+    mockOptions: { branchDelayMs: constrained ? 550 : 380, writeStepDelayMs: 50 },
+    quiet: true,
+  });
+
+  assert.equal(summary.status, 'complete');
+  for (const row of summary.rows) {
+    const label = `${row.category} rep ${row.rep} ${row.arm}`;
+    assert.equal(row.status, 'completed', label);
+    assert.equal(row.accepted, true, `Verification failed for ${label}`);
+  }
+  assertWorkerOverlap(t, summary.rows, reps);
+  const { byCategory, speed } = summary.paired.C_vs_B;
+  const categorySpeedups = PARALLEL_CATEGORIES.map((cat) => {
+    const { pairs, medianSpeedup } = byCategory[cat];
+    assert.equal(pairs, reps);
+    t.diagnostic(`${cat}: median speedup ${medianSpeedup}x`);
+    return medianSpeedup;
+  });
+  const fasterCount = categorySpeedups.filter((value) => value > 1).length;
+  const required = constrained ? 2 : PARALLEL_CATEGORIES.length;
+  assert.ok(fasterCount >= required, `Expected C to beat B on at least ${required}/3 categories, got ${fasterCount}/3`);
+  const overall = speed.parallelCategoriesMedianSpeedup;
+  t.diagnostic(`Median speedup across all pairs: ${overall}x`);
+  assert.ok(overall > 1.15, `Expected paired speedup > 1.15x, got ${overall}x`);
+  assert.ok(median(categorySpeedups) > 1.15, `Expected median category speedup > 1.15x, got ${categorySpeedups}`);
 });
 
 test('Pool config priority, secret redaction, automatic delegate_tasks + 429 routing-group failover, and crash-safety lock', async (t) => {
