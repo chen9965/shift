@@ -2,10 +2,11 @@ import path from 'node:path';
 import os from 'node:os';
 import { accessSync, constants, statSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { connectionInput, groupInput, fail, type Kind, type Connection, type ConnectionGroup, type Readiness, type SecretStorage } from './protocol.js';
+import { connectionInput, groupInput, fail, type Kind, type Connection, type ConnectionGroup, type ModelSelection, type Readiness, type SecretStorage } from './protocol.js';
 import { apiRoot } from './provider-endpoints.js';
 import type { Store } from './store.js';
 import { viewState } from './view-state.js';
+import { automaticPriority as profilePriority } from './provider-presets.js';
 import { publicProfile } from './provider-directory.js';
 export interface CatalogModel { id: string; label: string; toolCall?: boolean; multiplier?: number }
 const names = { codex: 'Codex', claude: 'Claude Code', antigravity: 'Google Antigravity', opencode: 'OpenCode' } as const;
@@ -233,6 +234,16 @@ export class Connections {
     const published = p.baseUrl ? publicProfile(p.kind, p.baseUrl) : null;
     return (published ? ids.find(id => published.models.includes(id)) : ids[0]) || null;
   }
+  automaticPriority(id: string): number | null {
+    const profile = this.get(id);
+    // Any group member may receive a failover request.
+    if (profile.kind === 'routing-group' &&
+        this.group(id)!.connectionIds.some(member => profilePriority(this.get(member)) === null)) return null;
+    return profilePriority(profile);
+  }
+  savedSelection(): ModelSelection | null {
+    return viewState(this.store, 'selection:new').value;
+  }
   defaultSelection() {
     const saved = viewState(this.store, 'selection:new');
     const current = saved.value;
@@ -242,7 +253,7 @@ export class Connections {
       return model ? { connectionId: String(current.connectionId), model: String(model) } : null;
     }
     if (saved.revision) return null;
-    const usable = all.filter(c => c.available && (c.readiness.catalog === 'discovered' || c.readiness.lastSuccessAt !== null || c.model));
+    const usable = all.filter(c => c.available && this.automaticPriority(c.id) !== null && (c.readiness.catalog === 'discovered' || c.readiness.lastSuccessAt !== null || c.model));
     if (usable.length !== 1) return null;
     const model = this.chooseModel(usable[0]!.id);
     return model ? { connectionId: usable[0]!.id, model } : null;
@@ -270,9 +281,9 @@ export class Connections {
     const group = p.kind === 'routing-group' ? this.group(p.id) : null;
     const available = group ? group.connectionIds.some((id) => {
       const member = this.get(id);
-      return (!member.envName || !!process.env[member.envName]) && (!member.secret || !!this.secrets);
+      return (!member.envName || !!process.env[member.envName]?.trim()) && (!member.secret || !!this.secrets);
     }) : api
-      ? (!p.envName || !!process.env[p.envName]) && (!p.secret || !!this.secrets)
+      ? (!p.envName || !!process.env[p.envName]?.trim()) && (!p.secret || !!this.secrets)
       : !!executable(p.kind as Runner);
     const detail = group ? '按所选顺序使用同一模型，首次请求遇到限流时切换。' : api
       ? available
@@ -395,7 +406,7 @@ export class Connections {
     }
     if (p.envName) {
       const key = process.env[p.envName];
-      if (!key) fail(409, 'missing_key', '未设置 ' + p.envName);
+      if (!key?.trim()) fail(409, 'missing_key', '未设置 ' + p.envName);
       return key;
     }
     return undefined;

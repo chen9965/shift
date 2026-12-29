@@ -39,7 +39,7 @@ const MCP_TOOLS = [
         },
         connectionId: {
           type: 'string',
-          description: 'Optional Shift connection ID, label, or provider kind (uses the configured selection if omitted).',
+          description: 'Shift connection ID or unique label. Only select an opt-in connection when the user has chosen it.',
         },
         model: {
           type: 'string',
@@ -66,7 +66,7 @@ const MCP_TOOLS = [
       properties: {
         goal: { type: 'string', description: 'Goal to decompose and run in parallel.' },
         workspacePath: { type: 'string', description: 'Optional workspace directory path.' },
-        connectionId: { type: 'string', description: 'Optional Shift connection ID or label.' },
+        connectionId: { type: 'string', description: 'Shift connection ID or unique label. Only select an opt-in connection when the user has chosen it.' },
         model: { type: 'string', description: 'Optional model ID override.' },
         readOnly: { type: 'boolean', description: 'Run in read-only plan mode.' },
         wait: { type: 'boolean', description: 'Wait for completion or an approval request (default: true).' },
@@ -90,7 +90,7 @@ const MCP_TOOLS = [
   {
     name: 'shift_connections',
     description:
-      'List all available model connections detected by Shift (native subscriptions like Claude Code / Codex / OpenCode / Antigravity, configured APIs like DeepSeek / OpenRouter, local Ollama, and 429 failover routing groups) along with the recommended default for cheap parallel execution.',
+      'List model connections and their availability. If recommended is null, ask the user to choose a connection. Entries with requiresExplicitSelection need a user choice or a saved default.',
     inputSchema: {
       type: 'object',
       properties: {},

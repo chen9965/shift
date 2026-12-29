@@ -2,6 +2,12 @@
 
 Shift 是面向 macOS / Linux / Windows 的多 Agent 并行编程工作台。前端使用 Vue，本机服务负责模型连接、会话、技能和并行任务，Electron 壳层负责桌面集成与系统加密凭据存储。
 
+## 模型服务商接入 / Model provider integrations
+
+提交前请阅读[服务商准入规范与检查清单](docs/provider-policy.md#中文)。请披露商业关系、上游与隐私边界，附上脱敏实测和离线测试。自动选路与推荐展示单独审批。
+
+Read the [provider policy and checklist](docs/provider-policy.md#english) before submitting. Disclose affiliations, upstream routing and data handling. Include redacted live evidence and offline tests. Automatic routing and featured placement require separate review.
+
 ## 设计和实现
 
 开发重要功能时，先沿用户的实际操作流程走一遍 Shift，确保状态切换、错误提示与返回路径清晰一致。实现协议、调度和存储时，优先保持接口简洁、边界条件完整且可复测。
