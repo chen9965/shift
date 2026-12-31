@@ -51,6 +51,13 @@ export const ENV_PROVIDER_PRESETS: readonly EnvPreset[] = [
     baseUrl: 'https://api.aimlapi.com/v1',
     model: 'deepseek/deepseek-chat',
   },
+  {
+    envName: 'TRUSTEDROUTER_API_KEY',
+    label: 'TrustedRouter (env)',
+    kind: 'openai-compatible',
+    baseUrl: 'https://api.trustedrouter.com/v1',
+    model: 'deepseek/deepseek-v4.1-flash',
+  },
 ];
 
 // Discovery alone never grants automatic routing. Keep this order separate from
