@@ -35,4 +35,4 @@ const environment: Record<string, string[]> = {
   'https://api.trustedrouter.com/v1': ['TRUSTEDROUTER_API_KEY'],
 };
 export function credentialNameHint(url: string) { return environment[url]?.[0]; }
-export function credentialVariable(url: string) { return environment[url]?.find(key => !!process.env[key]); }
+export function credentialVariable(url: string) { return environment[url]?.find(key => !!process.env[key]?.trim()); }
