@@ -85,19 +85,38 @@ export const providerGuides = [
     docs: 'https://lmstudio.ai/docs/developer/openai-compat',
   },
 ];
-function privateHost(host: string) {
-  const name = host.replace(/^\[|\]$/g, '').toLowerCase();
-  if (name === 'localhost' || name === '::1' || name.endsWith('.local')) return true;
-  if (isIP(name) === 6) return /^f[cd][0-9a-f]{2}:/i.test(name);
-  if (isIP(name) !== 4) return false;
-  const [a, b] = name.split('.').map(Number);
+function privateIpv4(a: number, b: number) {
   return (
     a === 127 ||
     a === 10 ||
-    (a === 172 && b! >= 16 && b! <= 31) ||
+    (a === 172 && b >= 16 && b <= 31) ||
     (a === 192 && b === 168) ||
-    (a === 100 && b! >= 64 && b! <= 127)
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254)
   );
+}
+function privateHost(host: string) {
+  const name = host.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+  if (name === 'localhost' || name.endsWith('.localhost') || name === '::1' || name.endsWith('.local'))
+    return true;
+  if (isIP(name) === 6) {
+    // Unique-local fc00::/7 and link-local fe80::/10.
+    if (/^f[cd][0-9a-f]{2}:/.test(name) || /^fe[89ab][0-9a-f]:/.test(name)) return true;
+    // An IPv4-mapped address carries its IPv4 address in the last 32 bits. The
+    // URL parser writes it in hex, as in ::ffff:7f00:1 for 127.0.0.1, so decode
+    // that form (and the dotted form) and judge the address inside it. A mapped
+    // public address stays public.
+    const mapped = /^::ffff:([0-9a-f]{1,4}):[0-9a-f]{1,4}$/.exec(name);
+    if (mapped) {
+      const high = Number.parseInt(mapped[1]!, 16);
+      return privateIpv4(high >> 8, high & 0xff);
+    }
+    const dotted = /^::ffff:(\d+)\.(\d+)\.\d+\.\d+$/.exec(name);
+    return dotted ? privateIpv4(Number(dotted[1]), Number(dotted[2])) : false;
+  }
+  if (isIP(name) !== 4) return false;
+  const [a, b] = name.split('.').map(Number);
+  return privateIpv4(a!, b!);
 }
 export function apiRoot(raw: string, kind: Kind) {
   const url = new URL(raw);

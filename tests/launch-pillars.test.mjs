@@ -194,6 +194,17 @@ test('api hardening: apiRoot normalization, sameOriginFetch redirect guard, and 
   assert.equal(apiRoot('https://openrouter.ai/api', 'openai-compatible'), 'https://openrouter.ai/api/v1');
   assert.equal(apiRoot('http://100.64.10.2:11434', 'openai-compatible'), 'http://100.64.10.2:11434/v1');
   assert.equal(apiRoot('http://macstudio.local:8080/v1', 'openai-compatible'), 'http://macstudio.local:8080/v1');
+  // The same local server written as a mapped, link-local, or localhost name is
+  // still local, while a mapped public address stays public.
+  assert.equal(apiRoot('http://[::ffff:127.0.0.1]:11434/v1', 'openai-compatible'), 'http://[::ffff:7f00:1]:11434/v1');
+  assert.equal(apiRoot('http://[::ffff:10.0.0.5]/v1', 'openai-compatible'), 'http://[::ffff:a00:5]/v1');
+  assert.equal(apiRoot('http://[fe80::1]:8080/v1', 'openai-compatible'), 'http://[fe80::1]:8080/v1');
+  assert.equal(apiRoot('http://169.254.10.2:8080/v1', 'openai-compatible'), 'http://169.254.10.2:8080/v1');
+  assert.equal(apiRoot('http://localhost.:8080/v1', 'openai-compatible'), 'http://localhost.:8080/v1');
+  assert.equal(apiRoot('http://foo.localhost:8080/v1', 'openai-compatible'), 'http://foo.localhost:8080/v1');
+  assert.equal(apiRoot('http://printer.local.:8080/v1', 'openai-compatible'), 'http://printer.local.:8080/v1');
+  assert.throws(() => apiRoot('http://[::ffff:8.8.8.8]/v1', 'openai-compatible'));
+  assert.throws(() => apiRoot('http://example.com/v1', 'openai-compatible'));
 
   // Redacted 401/403/429 error bodies (both JSON and plain-text)
   const secretKey = 'sk-super-secret-9999';
